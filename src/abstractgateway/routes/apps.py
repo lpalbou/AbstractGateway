@@ -319,32 +319,6 @@ async def apps_launch_tui(request: Request, app_id: str):
         return _error(exc)
 
 
-@router.post("/{app_id}/tui-command")
-def apps_tui_command(request: Request, app_id: str):
-    """Terminal parity for launch-tui (`abstractgateway apps tui-command`):
-    the same one-use, self-deleting launcher with a single-use handover code,
-    but no window is opened; the caller runs `signin_command` in a terminal on
-    this machine. Same machine-only rule as launch-tui."""
-    principal = _admin(request)
-    try:
-        tui = tui_for(app_id)
-    except AppsError as exc:
-        return _error(exc)
-    gateway_url = _browser_gateway_url(request)
-    if not _caller_on_gateway_machine(request):
-        return _error(
-            NotOnGatewayMachine(
-                f"A one-time sign-in for {tui.name}'s terminal app can only be made for the gateway machine itself.",
-                hint=f"On another computer run the command below and sign in there once with `{tui.binary} login`.",
-                extra={"command": tui_command(tui, gateway_url), "signin_command": f"{tui.binary} login {tui.gateway_flag} {gateway_url} --token <your token>"},
-            )
-        )
-    try:
-        return get_apps_manager().tui_signin_command(app_id, principal=principal, gateway_url=gateway_url)
-    except AppsError as exc:
-        return _error(exc)
-
-
 @router.post("/{app_id}/launch")
 async def apps_launch(request: Request, app_id: str):
     """Start a browser app; for a desktop app (the Assistant), open it on the

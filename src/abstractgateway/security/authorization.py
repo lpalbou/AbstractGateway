@@ -223,7 +223,7 @@ GATEWAY_ROUTE_POLICIES: tuple[GatewayRoutePolicy, ...] = (
     GatewayRoutePolicy(
         resource="apps",
         reason_code="admin_required",
-        pattern=r"^/api/gateway/apps/(?:runtime/install|[^/]+/(?:install|update|launch|stop|install-tui|launch-tui|tui-command)|jobs/[^/]+/cancel)$",
+        pattern=r"^/api/gateway/apps/(?:runtime/install|[^/]+/(?:install|update|launch|stop|install-tui|launch-tui)|jobs/[^/]+/cancel)$",
         methods=("POST",),
     ),
     # The HOST's capability-defaults store: which provider/model serves each

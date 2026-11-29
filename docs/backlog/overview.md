@@ -22,12 +22,13 @@ can trust without importing local gateway packages.
 ## Counts
 
 - Planned: 28
-- Proposed: 59
+- Proposed: 60
 - Completed: 69
 - Deprecated: 5
 - Recurrent: 0
 
 2026-11-07: 1012 proposed (lean entity tile read + card cache, operator ask): proposed 56.
+2026-11-29: 1217 proposed (on Windows the gateway binds its port exclusively; security review of the local terminal sign-in): proposed 60.
 2026-11-07: 1011 completed (operator scope G4 for 0.21.0, unreleased): proposed 54, completed 71.
 2026-11-07: 1012 completed (operator scope G5 for 0.21.0: GET /entities/{name}/tile + card cache, unreleased): proposed 54, completed 72.
 2026-11-07: 1147 planned (P0: every installed workflow version stays loadable; new runs take the latest; a session resumes on its own version): planned 23.
@@ -169,6 +170,7 @@ Priority P1: push every registered device (0940) — the phone-first rule leaves
 
 | Item | Promotion criteria |
 | --- | --- |
+| [1217 On Windows the gateway binds its port exclusively](proposed/1217_on_windows_the_gateway_binds_its_port_exclusively.md) | P2 security hardening; promote with a Windows CI job (no Windows machine here); inferred by the 2026-11-29 security review, not reproduced. |
 | [1156 Run listing stays fast under load](proposed/1156_run_listing_stays_fast_under_load.md) | P1 investigation; the 3-hour-old process answered the listing in >60 s under swap pressure, a fresh one in 0.15 s (2026-11-08). |
 | [0989 Native stack capture](proposed/0989_native_stack_capture_crash.md) | Isolate native exit 139 coinciding with signal dumping before modifying diagnostics; existing supervisor recovered. |
 | [0990 Console startup contention](proposed/0990_console_startup_workflow_contention.md) | Measure workflow compilation/GIL and initial discovery work before choosing cold-start improvements; warm catalog fix delivered in 0986. |

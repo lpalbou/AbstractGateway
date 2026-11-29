@@ -159,6 +159,54 @@ def ephemeral_loopback_identity(token: str, *, peer_ip: Optional[str]) -> Option
     return found
 
 
+# The local terminal credential (local_terminal.py) is one entry of this
+# registry under LOCAL_TERMINAL_LABEL. Its token lives in a file and outlives a
+# terminal session, so it carries two more conditions than the other entries
+# (GatewaySecurityMiddleware._authenticate_token): the request comes STRAIGHT
+# from this computer (`_direct_from_this_machine`: no relaying proxy, such as
+# the `tailscale serve` the gateway runs in front of itself), and the account
+# it acts as is still active at that request.
+LOCAL_TERMINAL_LABEL = "local-terminal"
+# Its public proof route (routes/local_terminal.py): no sign-in, no audit line.
+LOCAL_TERMINAL_PROOF_PATH = "/api/gateway/local-terminal/proof"
+
+# Every header a relaying HTTP proxy adds (never one a local client sends):
+# `tailscale serve` sets X-Forwarded-For/-Host/-Proto (and Tailscale-User-*,
+# Tailscale-Headers-Info, Tailscale-App-Capabilities for a tailnet user);
+# Cloudflare Tunnel (cloudflared) Cf-Connecting-Ip, Cf-Ray, Cf-Visitor, CDN-Loop
+# and X-Forwarded-*; nginx configs X-Real-IP, X-Forwarded-*, X-Client-IP,
+# True-Client-IP, ingress-nginx X-Original-Forwarded-For, X-Forwarded-Scheme,
+# X-Scheme; Caddy, Apache and others Forwarded or Via; the framework's app
+# servers their marker. One of them on a request = it was relayed, whoever sits
+# behind the proxy.
+_RELAY_HEADERS = frozenset({
+    b"forwarded", b"via", b"x-real-ip", b"x-client-ip", b"true-client-ip",
+    b"x-forwarded-for", b"x-forwarded-host", b"x-forwarded-proto", b"x-forwarded-port", b"x-forwarded-server",
+    b"x-forwarded-scheme", b"x-scheme", b"x-original-forwarded-for",
+    b"cf-connecting-ip", b"cf-ray", b"cf-visitor", b"cdn-loop",
+    b"x-abstractframework-app-proxy",
+    b"tailscale-user-login", b"tailscale-user-name", b"tailscale-user-profile-pic", b"tailscale-app-capabilities",
+    b"tailscale-headers-info",
+})
+
+
+def _is_loopback_authority(value: str) -> bool:
+    """A Host header that names this computer's loopback: `127.0.0.1[:port]`
+    (any 127/8 address), `[::1][:port]` or `localhost[:port]`, nothing else."""
+    h = str(value or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        if end < 0:
+            return False
+        name, rest = h[1:end], h[end + 1:]
+    else:
+        name, sep, port = h.partition(":")
+        rest = sep + port
+    if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+        return False
+    return name == "localhost" or _is_loopback_address(name)
+
+
 def ephemeral_loopback_token_valid(token: str, *, peer_ip: Optional[str]) -> bool:
     """Constant-time membership check, gated on a loopback SOCKET peer."""
     if not token or not _is_loopback_ip(str(peer_ip or "")):
@@ -686,6 +734,47 @@ class GatewaySecurityMiddleware:
             return client[0]
         return "unknown"
 
+    @classmethod
+    def _direct_from_this_machine(cls, scope: dict) -> bool:
+        """The request came straight from a program on this computer: the
+        socket peer is a loopback IP address, no header a relaying proxy adds
+        is present (`_RELAY_HEADERS`), and the one Host header names loopback.
+
+        A proxy on this computer connects from 127.0.0.1, so the peer alone
+        proves nothing. `serve` lets uvicorn believe X-Forwarded-For from a
+        loopback peer: a request `tailscale serve` relays already reaches here
+        with the remote address as peer; and it also carries X-Forwarded-*
+        and the remote Host (`<name>.ts.net`). Each of the three refuses it."""
+        if not _is_loopback_address(cls._socket_peer_ip(scope)):
+            return False
+        host: Optional[str] = None
+        for k, v in scope.get("headers") or []:
+            name = bytes(k).lower()
+            if name in _RELAY_HEADERS:
+                return False
+            if name == b"host":
+                if host is not None:
+                    return False
+                host = bytes(v).decode("latin-1")
+        return host is not None and _is_loopback_authority(host)
+
+    def _active_account(self, principal: Any) -> Optional[GatewayPrincipal]:
+        """The registry account `principal` names, as it is NOW (its roles
+        included); None once it is gone, disabled or archived. The registry
+        is read again only when its file changed (as `_registry_file_identity`)."""
+        key = (self._registry_file_identity(), str(principal.tenant_id), str(principal.user_id))
+        hit = getattr(self, "_active_account_hit", None)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        try:
+            rec = GatewayUserRegistry().get_user(str(principal.user_id), tenant_id=str(principal.tenant_id))
+        except Exception as e:  # noqa: BLE001 - an unreadable registry refuses, uncached
+            logger.warning("Gateway user registry unreadable for the local terminal credential: %s", e)
+            return None
+        live = rec.to_principal() if rec is not None and rec.enabled and not rec.archived else None
+        self._active_account_hit = (key, live)
+        return live
+
     def _origin_allowed(self, origin: str) -> bool:
         o = str(origin or "").strip()
         if not o:
@@ -798,7 +887,7 @@ class GatewaySecurityMiddleware:
                 principal = dataclasses.replace(rec.to_principal(token_fingerprint_value=key_item.fingerprint),
                                                 source="openai-key")
         elif token:
-            principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope))
+            principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
         if token and principal is None and named is None:
             wait = self._lockouts.check_locked(ip)
             if wait:
@@ -898,6 +987,9 @@ class GatewaySecurityMiddleware:
             if principal is not None:
                 entry["principal_user_id"] = str(principal.user_id)
                 entry["principal_tenant_id"] = str(principal.tenant_id)
+                # Where the credential came from: `loopback-ephemeral:local-terminal` for this
+                # computer's terminal sign-in, `user-registry` for the account's own token, ...
+                entry["principal_source"] = str(principal.source)
             elif note.get("run_as"):
                 # Open mode: the request ran as the account the admin chose; it is that account's.
                 entry["principal_user_id"] = str(note["run_as"])
@@ -975,7 +1067,7 @@ class GatewaySecurityMiddleware:
         except Exception:
             return ("unreadable",)
 
-    def _authenticate_token(self, token: str, *, peer_ip: Optional[str] = None) -> Optional[GatewayPrincipal]:
+    def _authenticate_token(self, token: str, *, peer_ip: Optional[str] = None, scope: Optional[dict] = None) -> Optional[GatewayPrincipal]:
         if not token:
             return None
         # Ephemeral loopback token (tray helper): checked FIRST and never
@@ -987,6 +1079,15 @@ class GatewaySecurityMiddleware:
             import dataclasses
 
             label, bound = ephemeral
+            if label == LOCAL_TERMINAL_LABEL:
+                # The local terminal credential: straight from this computer
+                # only, and as the account is now (LOCAL_TERMINAL_LABEL).
+                if scope is None or bound is None or not self._direct_from_this_machine(scope):
+                    return None
+                live = self._active_account(bound)
+                if live is None:
+                    return None
+                return dataclasses.replace(live, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
             if bound is not None:
                 # A terminal app opened for a signed-in caller (apps_manager
                 # launch-tui): that caller's own identity, never more.
@@ -1068,6 +1169,10 @@ class GatewaySecurityMiddleware:
         if method == "POST" and p == "/api/gateway/apps/desktop-handover":
             # The desktop Assistant has no credentials yet: the route itself
             # answers direct loopback callers only, with a one-time code.
+            return True
+        if method == "POST" and p == LOCAL_TERMINAL_PROOF_PATH:
+            # routes/local_terminal.py: answers only a request straight from this computer
+            # (404 otherwise), from memory, with a proof that never reveals the token.
             return True
         if method in {"GET", "HEAD"} and p == "/api/gateway/about":
             # Versions and project links only: no paths, no secrets.
@@ -1215,7 +1320,7 @@ class GatewaySecurityMiddleware:
             await send(message)
 
         def _finalize_audit() -> None:
-            if not is_write:
+            if not is_write or path == LOCAL_TERMINAL_PROOF_PATH:
                 return
             if not self._audit_enabled:
                 return
@@ -1238,6 +1343,9 @@ class GatewaySecurityMiddleware:
             if principal is not None:
                 entry["principal_user_id"] = str(principal.user_id)
                 entry["principal_tenant_id"] = str(principal.tenant_id)
+                # Where the credential came from: `loopback-ephemeral:local-terminal` for this
+                # computer's terminal sign-in, `user-registry` for the account's own token, ...
+                entry["principal_source"] = str(principal.source)
 
             origin = self._header(scope, "origin")
             if origin:
@@ -1334,7 +1442,7 @@ class GatewaySecurityMiddleware:
                         token = ""
                 if token:
                     presented_token_fp = _sha256_hex(token)[:12]
-                    principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope))
+                    principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
                 else:
                     session_auth = self._authenticate_session_header(
                         self._header(scope, gateway_session_header_name())

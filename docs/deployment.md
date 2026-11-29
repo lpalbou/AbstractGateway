@@ -338,11 +338,18 @@ is busy, and an admin can change the port). Clients that cannot ask
 ```
 
 - `abstractgateway serve` writes it (mode 0600, atomically) once its listener
-  is bound, with the port it bound, but only when the file is absent and the
-  gateway uses the default data folder, or when the file names this
-  gateway's own data folder. A test or second gateway with its own data
-  folder never changes it. The installer writes it too
+  is bound, with the port it bound, when there is no file (whatever its data
+  folder: a gateway run as a service from a source checkout is found too),
+  when the file names this gateway's own data folder, or when the file cannot
+  be read and the gateway uses the default data folder, or when the folder the
+  file names no longer exists. A pointer that names another data folder that
+  exists is never taken over. "Gone" is `Path(data_dir).expanduser().exists()` being
+  false: a dangling link, an unmounted volume or a relative path count as gone
+  (a known limit). The installer writes it too
   (`"written_by": "installer"`), and its uninstall deletes this one file.
+- AbstractCode finds this computer's terminal sign-in through `data_dir`
+  (`<data_dir>/auth/local-terminal.json`,
+  [security.md](./security.md#the-local-terminal-credential)).
 - `network set` does not change it: clients move when the gateway does, at the
   restart that binds the new port. `serve` never deletes it.
 - It holds no token and no liveness information. Readers accept it only with

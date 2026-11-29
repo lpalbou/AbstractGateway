@@ -3752,32 +3752,6 @@ class AppsManager:
         code = self.mint_tui_handover(tui.id, principal, gateway_url=gateway_url)
         return self.write_tui_launcher(tui=tui, binary=str(st["path"]), gateway_url=gateway_url, code=code), code
 
-    def tui_signin_command(self, app_id: str, *, principal: Any, gateway_url: str) -> Dict[str, Any]:
-        """Terminal parity for "Open in Terminal" (`abstractgateway apps
-        tui-command`): the same one-use launcher, WITHOUT opening a window.
-        Returns the line to run in a terminal on this machine (it signs the
-        app in once, within 2 minutes) and the plain launch command. Never a
-        token: the launcher holds only the single-use code."""
-        tui = tui_for(app_id)
-        st = self.tui_status(tui)
-        if not st["installed"]:
-            raise NotInstalled(
-                f"{tui.name}'s terminal app is not installed on this computer.",
-                hint=f"Install it with `abstractgateway apps install-tui {tui.id}`.",
-                extra={"command": tui_command(tui, gateway_url), "install_command": tui.install_command},
-            )
-        script, _code = self._prepare_tui_launcher(tui, st, principal=principal, gateway_url=gateway_url)
-        win = sys.platform.startswith("win")
-        return {
-            "ok": True,
-            "app_id": tui.id,
-            "interface": "tui",
-            "version": st["version"],
-            "signin_command": _quote_cmd(str(script)) if win else _quote_posix(str(script)),
-            "command": tui_command(tui, gateway_url, binary=None if self.runs_by_name(st["path"]) else str(st["path"])),
-            "expires_in_s": int(HANDOVER_TTL_S),
-        }
-
     def launch_tui(
         self,
         app_id: str,
@@ -3860,6 +3834,15 @@ class AppsManager:
         # The full path when this computer's copy is not reachable by name
         # (<data>/apps/bin, or ~/.cargo/bin missing from PATH).
         here = local and installed and not self.runs_by_name(st["path"])
+        # The local terminal credential (local_terminal.py): typed in a
+        # terminal on this computer, AbstractCode signs in by itself.
+        local_terminal_line = None
+        if tui.id == CODE_TUI.id and installed and local:
+            from . import local_terminal
+
+            if local_terminal.active():
+                run = st["path"] if here else tui.binary
+                local_terminal_line = f"A terminal on this computer runs {run} with nothing to set up: it signs in as the gateway's admin account."
         return {
             "kind": "tui",
             "name": f"{tui.name} in the terminal",
@@ -3880,6 +3863,7 @@ class AppsManager:
             "launch_mode": "terminal" if launch_available else "copy",
             "command": tui_command(tui, gw, binary=st["path"] if here else None),
             "signin_command": None if launch_available else f"{tui.binary} login {tui.gateway_flag} {gw} --token <your token>",
+            "local_terminal": local_terminal_line,
             "active_job": job.to_dict() if job is not None else None,
         }
 

@@ -8,13 +8,20 @@ Assistant). One small file, no token, no pid, no liveness:
      "data_dir": "/home/me/.local/share/abstractgateway",
      "updated_at": "2026-09-27T12:00:00Z", "written_by": "installer|serve"}
 
+AbstractCode finds this computer's terminal credential through `data_dir`
+(`<data_dir>/auth/local-terminal.json`, local_terminal.py); the pointer itself
+never holds it.
+
 Writers: the installer (always: it owns the install) and `abstractgateway
 serve`, once its listener is bound, with the port it bound. Serve writes only
-under the OWNERSHIP RULE, so a test or second gateway never takes the file
-over:
-- the file is absent (or unreadable) and serve's data dir is the OS default
-  data dir (`host_paths.user_data_dir()`); or
-- the file's `data_dir` is serve's own data dir.
+under the OWNERSHIP RULE, so a second gateway never takes the file over:
+- there is no file, whatever serve's data dir (a gateway run as a service from
+  a source checkout with its own data dir is the computer's gateway too); or
+- the file is unreadable and serve's data dir is the OS default data dir
+  (`host_paths.user_data_dir()`); or
+- the file's `data_dir` is serve's own data dir; or
+- the file's `data_dir` no longer exists (a folder that is gone).
+A pointer that names ANOTHER data dir that exists is never taken over.
 Paths are compared resolved, never by where the data dir came from (the
 service unit always exports ABSTRACTGATEWAY_DATA_DIR, even for the default).
 
@@ -61,14 +68,23 @@ def _same_dir(a: Any, b: Any) -> bool:
         return False
 
 
-def serve_owns_pointer(data_dir: Path, *, existing: Optional[Dict[str, Any]], default_data_dir: Path) -> Tuple[bool, str]:
-    """(may serve write, why) by the ownership rule (module docstring)."""
+def serve_owns_pointer(data_dir: Path, *, existing: Optional[Dict[str, Any]], default_data_dir: Path, present: bool = True) -> Tuple[bool, str]:
+    """(may serve write, why) by the ownership rule (module docstring).
+    `present`: a file is at the pointer's path (`existing` is None when it is
+    absent AND when it cannot be read)."""
+    if not present:
+        return True, "no pointer yet"
     if existing is None:
         if _same_dir(data_dir, default_data_dir):
-            return True, "no pointer yet and this gateway uses the default data directory"
-        return False, f"no pointer yet and this gateway's data directory is not the default ({default_data_dir})"
+            return True, "the pointer is unreadable and this gateway uses the default data directory"
+        return False, f"the pointer is unreadable and this gateway's data directory is not the default ({default_data_dir})"
     if _same_dir(existing.get("data_dir"), data_dir):
         return True, "the pointer names this gateway's data directory"
+    named = existing.get("data_dir")
+    if isinstance(named, str) and named.strip() and not Path(named).expanduser().exists():
+        # A test or dev gateway that claimed an absent pointer, its folder since removed:
+        # the computer's gateway takes it back (else clients follow a dead address for good).
+        return True, f"the pointer names a data directory that no longer exists ({named!r})"
     return False, f"the pointer belongs to the gateway with data directory {existing.get('data_dir')!r}"
 
 
@@ -120,7 +136,8 @@ def record_serve_pointer(*, host: str, port: int, data_dir: Path, path: Optional
     url = browser_base_url(host, int(port))
     if url.split("://", 1)[-1].rsplit(":", 1)[0] not in _LOOPBACK_HOSTS:
         return False, f"gateway pointer not written: this gateway listens on {host} only, not on this computer's loopback"
-    owns, why = serve_owns_pointer(Path(data_dir), existing=read_gateway_pointer(p), default_data_dir=default_data_dir or user_data_dir())
+    owns, why = serve_owns_pointer(Path(data_dir), existing=read_gateway_pointer(p), default_data_dir=default_data_dir or user_data_dir(),
+                                   present=os.path.lexists(p))
     if not owns:
         return False, f"gateway pointer {p} left unchanged: {why}"
     write_gateway_pointer(url=url, port=int(port), data_dir=Path(data_dir), written_by="serve", path=p)
