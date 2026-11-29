@@ -27,6 +27,8 @@ execution owner's local resources. See [configuration](docs/configuration.md#ope
 Start here: [docs/first-run.md](docs/first-run.md) on your own machine, or
 [docs/getting-started.md](docs/getting-started.md) for an explicit setup.
 
+**What's new in 0.25.0** ([CHANGELOG](CHANGELOG.md#0250---2026-11-29)): a failure never turns an automation off (a run that cannot start or fails is recorded as a failed run, the automation tries again at its next scheduled time, and one that stopped on an error comes back by itself); a workflow that exists is used whatever copy of the gateway's code runs (the data folder remembers its workflow folder, set with the optional `serve --flows-dir`; the `ABSTRACTGATEWAY_FLOWS_DIR` variable and its two aliases are no longer read); and a terminal on the gateway's computer runs `abstractcode` with nothing to set up. `abstractgateway apps tui-command` is removed. Pins: Runtime 0.22.0.
+
 **What's new in 0.24.1** ([CHANGELOG](CHANGELOG.md#0241---2026-11-25)): on Windows, Update works from the tray, the
 web console, the terminal console and `abstractgateway update`: the AbstractFramework installer runs in its own PowerShell window,
 stops the gateway, updates everything and starts it again, and the gateway that comes back says how it went.
