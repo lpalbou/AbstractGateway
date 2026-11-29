@@ -1962,7 +1962,7 @@ sentence-transformer embeddings on the Gateway host.</p>
 - <code>abstractgateway[docs]</code>: MkDocs site tooling
 - <code>abstractgateway[dev]</code>: local dev/test deps</p>
 <p>AbstractFramework dependencies are exact pins (<code>==</code>) of the versions this release was validated with, in the base install and in every extra (see <code>pyproject.toml</code>); third-party dependencies keep floors. The notes say what each version brought:
-- <code>AbstractRuntime==0.21.0</code> (the command-sandbox facade names the drives the Windows sandbox cannot protect; 0.20.0: an own-time loop freezes while its host is paused; on Windows a read-only default holds, own time runs and local helper commands keep their paths; 0.19.7: Windows: file saves while the file is read elsewhere and local image and video generation; 0.19.6: cancellation-safe state publication and resolution replay; 0.19.3: own time withdrawn: the turn in flight finishes, then nothing runs; 0.19.2: the visit ledger's activity fields and the membership-only topic read; 0.19.1: the self-knowledge brief served at <code>/entities/{name}/self-brief</code>; 0.19.0: the Stop fence every entity state write carries, the five-state life cycle's seams: the home state lock, the lifecycle generation, the job queue; the cognition profile and its sleep thresholds; who spoke on every turn; the one iteration default, 50; registered skill roots; authored titles and summaries and the authoring drain; tool results kept as artifacts of the entity's home; the digital identity record of each entity and the identity reference on the replay view's public updates; the idle unload setting and Keep loaded across restarts, <code>set_model_idle_unload</code> / <code>set_model_residency_locks</code>; a gateway stop interrupts a run instead of failing it, <code>update_kind</code> in replay, the slot-pool listing fields, the discovery facade's model errors; decisions through <code>run_facade.decide</code>, the history bundle's voice transport rule, the AbstractMemory facade and ledger rows by address for <code>/api/gateway/memory/*</code>, the session tool policy, the voice library and per-account voice stores, publishing to a channel, trigger connections for feeds and webhooks, the CloudEvents trigger envelope, run origin, <code>schedule_run</code> wakes, several mailboxes per user, and the run stores' mailbox index; per-user email, live replies and the built-in tool deny rules)
+- <code>AbstractRuntime==0.22.0</code> (a failure never turns an automation off: an automation that stopped on an error comes back by itself; 0.21.0: the command-sandbox facade names the drives the Windows sandbox cannot protect; 0.20.0: an own-time loop freezes while its host is paused; on Windows a read-only default holds, own time runs and local helper commands keep their paths; 0.19.7: Windows: file saves while the file is read elsewhere and local image and video generation; 0.19.6: cancellation-safe state publication and resolution replay; 0.19.3: own time withdrawn: the turn in flight finishes, then nothing runs; 0.19.2: the visit ledger's activity fields and the membership-only topic read; 0.19.1: the self-knowledge brief served at <code>/entities/{name}/self-brief</code>; 0.19.0: the Stop fence every entity state write carries, the five-state life cycle's seams: the home state lock, the lifecycle generation, the job queue; the cognition profile and its sleep thresholds; who spoke on every turn; the one iteration default, 50; registered skill roots; authored titles and summaries and the authoring drain; tool results kept as artifacts of the entity's home; the digital identity record of each entity and the identity reference on the replay view's public updates; the idle unload setting and Keep loaded across restarts, <code>set_model_idle_unload</code> / <code>set_model_residency_locks</code>; a gateway stop interrupts a run instead of failing it, <code>update_kind</code> in replay, the slot-pool listing fields, the discovery facade's model errors; decisions through <code>run_facade.decide</code>, the history bundle's voice transport rule, the AbstractMemory facade and ledger rows by address for <code>/api/gateway/memory/*</code>, the session tool policy, the voice library and per-account voice stores, publishing to a channel, trigger connections for feeds and webhooks, the CloudEvents trigger envelope, run origin, <code>schedule_run</code> wakes, several mailboxes per user, and the run stores' mailbox index; per-user email, live replies and the built-in tool deny rules)
 - <code>abstractcore==2.39.0</code> (the Windows command sandbox for every workspace setting, and the drives it cannot protect; 2.38.0: the Windows command sandbox: agents' commands run on Windows; 2.37.0: streamed native tool calls arrive once and complete; 2.36.0: the recommended embeddings route and the NVIDIA text recommendation by total GPU memory; 2.35.2: bounded cached Hugging Face discovery; AbstractRuntime 0.19.0's original floor added: an unreachable model endpoint parks a run, <code>EndpointUnreachableError</code>; a settings file that cannot be parsed is never replaced by defaults, <code>ConfigParseError</code>; the idle unload of unused models and its log line; the key probe for endpoints whose model list is public, <code>ModelNotDownloadedError</code>, the <code>decision</code> output modality, mail, media capabilities, request-scoped authentication for the managed OpenAI-compatible endpoint, and the voice library: languages, cloned voices, voice design, the capability catalog)
 - <code>abstractvoice==0.21.1</code> (AbstractCore 2.39.0's own floor; 0.20.0: segment offsets on streamed speech for the exact read-aloud resume; the voice listings import <code>abstractvoice.engine_runtime</code>; languages, voice design and cloned-voice management for the voice library; personal voices per account need AbstractVoice 0.19.0 or later)
 - <code>abstractagent==0.6.1</code> (the default iteration budget read from AbstractRuntime, a delegated child never wider than its parent, and an empty reply taken as the answer when the message is addressed to entities; public updates typed <code>progress</code> or <code>finding</code>; ReAct honours <code>_runtime.conversation</code>: public conversation updates and questions on entity visits and task starts; the <code>schedule_run</code> tool for ReAct agents, and Python execution inside the run's command sandbox)
@@ -2018,13 +2018,26 @@ token hash in <code>auth/users.json</code>, and can write the raw bootstrap toke
   cannot open those secrets. What it protects:
   <a href="../security/#sealed-secrets-one-key-file-per-data-folder">security.md</a>.
   Evidence: <code>src/abstractgateway/security/sealing.py</code></li>
-<li><code>ABSTRACTGATEWAY_FLOWS_DIR</code>: workflows directory. When unset, Gateway uses the
-  packaged shipped bundle directory, which carries <code>basic-agent</code>,
-  <code>coding-agent</code>, <code>deep-research</code>, <code>co-scientist</code>, and more
-  (<a href="../shipped-workflows/">shipped-workflows.md</a>). If the shipped bundles are
-  unavailable, Gateway fails clearly instead of starting with an empty default
-  registry. Setting this replaces the shipped registry with your own directory.
-  Evidence: <code>src/abstractgateway/config.py</code></li>
+<li>The workflow folder is a parameter, not an environment variable:
+  <code>abstractgateway serve --flows-dir &lt;folder&gt;</code> (and <code>runner --flows-dir
+  &lt;folder&gt;</code>), optional. Without it, Gateway uses the workflow folder this data
+  folder remembers, else the packaged shipped bundle directory next to the
+  running code, which carries <code>basic-agent</code>, <code>coding-agent</code>, <code>deep-research</code>,
+  <code>co-scientist</code>, and more (<a href="../shipped-workflows/">shipped-workflows.md</a>). If
+  the shipped bundles are unavailable, Gateway fails clearly instead of starting
+  with an empty default registry. Naming your own folder replaces the shipped
+  registry with your own directory.
+  The gateway remembers the workflow folder it uses in
+  <code>&lt;data dir&gt;/config/workflow-folder.json</code> and keeps using it whatever copy of
+  the code is running: a later start without <code>--flows-dir</code> keeps it, a start
+  with <code>--flows-dir</code> changes it. <code>abstractgateway-config init --flows-dir
+  &lt;folder&gt;</code> remembers one before the first start. If the remembered folder is
+  missing at a start, that start serves the folder next to the running code,
+  says so in one log line, and keeps the record, so the folder is served again
+  as soon as it is back. The environment variables
+  <code>ABSTRACTGATEWAY_FLOWS_DIR</code>, <code>ABSTRACTFRAMEWORK_WORKFLOWS_DIR</code> and
+  <code>ABSTRACTFLOW_FLOWS_DIR</code> are no longer read.
+  Evidence: <code>src/abstractgateway/cli.py</code>, <code>src/abstractgateway/config.py</code>, <code>src/abstractgateway/workflow_folder.py</code></li>
 <li><code>ABSTRACTGATEWAY_WORKFLOW_SOURCE</code>: <code>bundle</code> (the default and only
   supported source)<br />
   Evidence: <code>src/abstractgateway/service.py</code> (<code>create_default_gateway_service</code>)</li>
@@ -2051,6 +2064,11 @@ state refuses to start. When any auth setting is present, <code>serve</code> kee
   the first-run guide is completed, a one-time sign-in link
   (<code>/console#claim=...</code>, 10 minutes, single use, loopback only) is printed
   instead</li>
+<li><code>abstractgateway serve</code>: while <code>default/admin</code> is active, keeps the local
+  terminal credential in <code>&lt;ABSTRACTGATEWAY_DATA_DIR&gt;/auth/local-terminal.json</code>
+  (mode <code>0600</code>; accepted only from this computer, as <code>default/admin</code>), which
+  <code>abstractcode</code> on this computer signs in with:
+  <a href="../security/#the-local-terminal-credential">security.md</a></li>
 <li><code>POST /api/gateway/session/claim</code>: redeems a one-time link code for an admin
   browser session; accepted only from a loopback peer without proxy headers.
   The response carries <code>claimed: true</code>, <code>first_run</code> (the guide state) and
@@ -3958,7 +3976,7 @@ abstractgateway<span class="w"> </span>serve<span class="w"> </span>--model-host
   never unloads", "In use now" or "Stays loaded: unloading unused models is off". Applies to the models
   loaded in the gateway's own process (MLX, HuggingFace, embeddings); an external engine (Ollama,
   LM Studio, llama.cpp server) keeps its own rule. The underlying idle-unload API needs
-  AbstractRuntime 0.18 or later; this Gateway requires 0.21.0 or later.</li>
+  AbstractRuntime 0.18 or later; this Gateway requires 0.22.0 or later.</li>
 <li><strong>Supervision</strong>: the child reports ready within 60 s; the gateway pings it every 5 s and kills it
   after three unanswered pings; it restarts it after 0.5, 1, 2, 4, 8, 16 then 30 s, at most 5 times in
   10 minutes, then stops restarting (<code>model_host.state: failed</code>, <code>status: degraded</code>) until the gateway
@@ -4090,7 +4108,7 @@ abstractgateway<span class="w"> </span>serve<span class="w"> </span>--no-runner<
 <h2 id="cli-flags">CLI flags<a class="headerlink" href="#cli-flags" title="Permanent link">&para;</a></h2>
 <p><code>abstractgateway --help</code> shows all subcommands (serve/runner/migrate/triage/…).</p>
 <p>Most-used:
-- <code>abstractgateway serve [--host H] [--port P] [--data-dir DIR] [--no-runner] [--model-host process|in-process] [--model-host-memory-gb GB] [--model-host-nice N] [--model-idle-unload MINUTES] [--keep-awake on|off] [--reload] [--no-tray] [--tailscale-https on|off] [--watchdog-seconds N] [--unsandboxed-commands] [--push-relay URL|off] [--pool-light N] [--pool-heavy N] [--pool-watchers N] [--run-index trusted|verify] [--gc-tuning on|off]</code>.
+- <code>abstractgateway serve [--host H] [--port P] [--data-dir DIR] [--flows-dir FOLDER] [--no-runner] [--model-host process|in-process] [--model-host-memory-gb GB] [--model-host-nice N] [--model-idle-unload MINUTES] [--keep-awake on|off] [--reload] [--no-tray] [--tailscale-https on|off] [--watchdog-seconds N] [--unsandboxed-commands] [--push-relay URL|off] [--pool-light N] [--pool-heavy N] [--pool-watchers N] [--run-index trusted|verify] [--gc-tuning on|off]</code>.
   Host and port default to the <a href="#network-exposure-localhost--local-network--internet">network exposure</a>
   setting; with none stored, <code>--host</code> defaults to <code>127.0.0.1</code> when no auth is configured, else
   <code>0.0.0.0</code>, and <code>--port</code> to <code>8080</code>. Explicit flags override the setting.
@@ -4100,6 +4118,8 @@ abstractgateway<span class="w"> </span>serve<span class="w"> </span>--no-runner<
   gateway runs</em> is off; closing the lid or choosing Sleep still sleeps it.
   - <code>--keep-awake on|off</code>: that setting for this run only (default: the saved <code>host.keep_awake</code>, else on);
     see <a href="#host-control-pause-desktop-tray-restart-update">Host control</a>.
+  - <code>--flows-dir FOLDER</code>: the workflow folder to serve, remembered for the data folder
+    (<a href="#paths--workflow-source">Paths + workflow source</a>); <code>runner</code> takes it too.
   - <code>--no-runner</code>: serve the HTTP API only, next to <code>abstractgateway runner</code>
     (<a href="#split-mode-api-and-runner-in-two-processes-opt-in">split mode</a>).
   - <code>--model-host process|in-process</code>: where the models run (default <code>process</code> on every OS,

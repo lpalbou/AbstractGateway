@@ -564,6 +564,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#typed-in-a-terminal-on-the-gateways-computer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Typed in a terminal on the gateway's computer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#signed-in-without-a-token-anywhere-it-could-leak" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1295,6 +1306,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#typed-in-a-terminal-on-the-gateways-computer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Typed in a terminal on the gateway's computer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#signed-in-without-a-token-anywhere-it-could-leak" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1430,7 +1452,9 @@ it, the gateway serves the note read API under <code>/api/gateway/note/</code> (
 <a href="../api/#abstractnote-optional">api.md</a>), binds the note tools to each user's own notebook
 (<code>abstractnote/</code> under the user's data plane, auto-approved: they touch nothing but that
 notebook), and
-loads the <code>abstractnote</code> workflows as framework bundles. Without the package the app can still
+loads the <code>abstractnote</code> workflows as framework bundles: the installed version, and every
+older version packed in this data folder before (<code>&lt;data dir&gt;/extensions/abstractnote/</code>), so an
+AbstractNote upgrade does not unload the version a run or an automation points at. Without the package the app can still
 be installed and started, but every <code>/api/gateway/note/</code> request answers 404 and the
 <code>abstractnote</code> workflows are absent: install the package, then restart the gateway.</p>
 <p>A card shows the app's illustration, its mark, name and status badge, its
@@ -1919,7 +1943,9 @@ second entry of kind <code>"tui"</code>:</p>
 <span class="w"> </span><span class="nt">"install_command"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cargo install abstractcode"</span><span class="p">,</span><span class="w"> </span><span class="nt">"download_page"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://github.com/lpalbou/abstractcode/releases"</span><span class="p">,</span>
 <span class="w"> </span><span class="nt">"launch_available"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"launch_blocked_reason"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nt">"launch_mode"</span><span class="p">:</span><span class="w"> </span><span class="s2">"terminal"</span><span class="p">,</span>
 <span class="w"> </span><span class="nt">"command"</span><span class="p">:</span><span class="w"> </span><span class="s2">"abstractcode --gateway http://127.0.0.1:8080"</span><span class="p">,</span>
-<span class="w"> </span><span class="nt">"signin_command"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span><span class="w"> </span><span class="nt">"active_job"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">}</span>
+<span class="w"> </span><span class="nt">"signin_command"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w"> </span><span class="nt">"local_terminal"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"sentence"</span><span class="p">:</span><span class="w"> </span><span class="s2">"A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account."</span><span class="p">,</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">},</span>
+<span class="w"> </span><span class="nt">"active_job"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">}</span>
 </code></pre></div>
 <ul>
 <li><strong>One folder, shared with the installer.</strong> Terminal apps go where uv put
@@ -1959,17 +1985,43 @@ second entry of kind <code>"tui"</code>:</p>
   Then <code>install_available</code> is <code>false</code>, <code>install_blocked_reason</code> starts with
   "Needs the Rust toolchain" and <code>install_command</code> is the exact command to
   copy; the console shows no Install button.</li>
-<li><strong>Open (<code>launch_mode</code>).</strong> <code>terminal</code>: the caller is an admin on the gateway
-  machine itself, and "Open in Terminal" opens a new terminal window there
+<li><strong>Open (<code>launch_mode</code>).</strong> <code>terminal</code>: the caller (anyone signed in) is on the
+  gateway machine itself, and "Open in Terminal" opens a new terminal window there,
+  signed in as that caller
   (macOS Terminal; on Linux the first of <code>x-terminal-emulator</code>,
   <code>gnome-terminal</code>, <code>konsole</code>, <code>xfce4-terminal</code>, <code>kitty</code>, <code>alacritty</code>, <code>xterm</code>
   when a desktop session exists; Windows <code>cmd</code>). <code>copy</code>: the browser is on
-  another computer (or the caller is not an admin); with <strong>Technical
+  another computer; with <strong>Technical
   details</strong> on, the card shows <code>command</code> (this gateway's address as the
   browser reaches it) and <code>signin_command</code> (<code>abstractcode login --gateway
-  &lt;url&gt; --token &lt;your token&gt;</code>) to copy. A terminal is never opened for a
-  remote browser. How the card presents each case: <a href="../console/#apps-tab">console.md</a>.</li>
+  &lt;url&gt; --token &lt;your token&gt;</code>) to copy; signing in there with an account name and
+  password instead takes <code>--account &lt;name&gt;</code> in place of <code>--token &lt;your token&gt;</code>. A
+  terminal is never opened for a remote browser. How the card presents each
+  case: <a href="../console/#apps-tab">console.md</a>.</li>
+<li><strong>Typed in a terminal here (<code>local_terminal</code>).</strong> For an ADMIN on the gateway's
+  computer, once Code's terminal app 0.16.0 or newer is installed (the first that
+  signs in by itself), <code>{sentence, path}</code>: one plain line on the card, a terminal
+  on this computer runs <code>abstractcode</code> with nothing to set up, signed in as the
+  gateway's admin account; <code>path</code> is where it is when it is not on <code>PATH</code> (the
+  card shows it below the line, one line with the whole path on hover), else
+  <code>null</code>. The field is <code>null</code> for everyone else (it names the admin account), for
+  a browser on another computer, before the terminal app is installed or while it
+  is older (or its version unknown), and while this computer's sign-in is off (below).</li>
 </ul>
+<h3 id="typed-in-a-terminal-on-the-gateways-computer">Typed in a terminal on the gateway's computer<a class="headerlink" href="#typed-in-a-terminal-on-the-gateways-computer" title="Permanent link">&para;</a></h3>
+<p><code>abstractcode</code>, typed in any terminal on the gateway's computer, signs in by
+itself: it finds the gateway through the local gateway pointer
+(<code>~/.abstractframework/gateway.json</code>, its <code>data_dir</code>) and reads the gateway's
+<strong>local terminal credential</strong>, <code>&lt;data dir&gt;/auth/local-terminal.json</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"schema"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"token"</span><span class="p">:</span><span class="w"> </span><span class="s2">"aglocal_&lt;random&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:8080"</span><span class="p">,</span>
+<span class="w"> </span><span class="nt">"acts_as"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"tenant_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"default"</span><span class="p">,</span><span class="w"> </span><span class="nt">"user_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"admin"</span><span class="p">}}</span>
+</code></pre></div>
+<p>It acts as the gateway's admin account (<code>default/admin</code>, the account a new
+gateway creates), and only from this computer; who can read it, what it
+refuses and how to change it: <a href="../security/#the-local-terminal-credential">security.md</a>.
+To use another account in that terminal, sign in there with
+<code>abstractcode login</code> (your token, or <code>--account &lt;name&gt;</code> for your account name and password),
+or use "Open in Terminal", which signs in as the person who clicked.</p>
 <h3 id="signed-in-without-a-token-anywhere-it-could-leak">Signed in, without a token anywhere it could leak<a class="headerlink" href="#signed-in-without-a-token-anywhere-it-could-leak" title="Permanent link">&para;</a></h3>
 <p>The terminal window runs a small launcher script
 (<code>&lt;data dir&gt;/apps/terminal/open-code-&lt;random&gt;.command</code>, mode 0700) that holds
@@ -1981,24 +2033,39 @@ token and then becomes the terminal app with the token in the app's
 saved login). The token</p>
 <ul>
 <li>is new for each launch and is not the admin token;</li>
-<li>acts as the person who clicked (their identity and role, never more);</li>
+<li>acts as the person who clicked, as their account is at each request: it
+  stops when the account is disabled or archived, and a role change applies at
+  once;</li>
 <li>is accepted only from this machine (a loopback socket peer);</li>
 <li>lives in the gateway's memory only, so it stops working when the gateway
-  restarts (open the app again from the console);</li>
+  restarts (open the app again from the console); a person holds at most three
+  (a fourth drops their oldest);</li>
 <li>is never in a command line, a file, the page, or a URL.</li>
 </ul>
+<p>Who can open it: anyone signed in whose browser is on the gateway's computer
+(the strict rule of <a href="../security/#the-local-terminal-credential">security.md</a>:
+a loopback peer, no proxy header, one Host header naming a loopback address),
+never an entity's account or an account that is not active. One window opens
+at a time per person: while that person's one-time code is unused, another
+"Open in Terminal" answers 409 <code>terminal_opening</code>.</p>
+<p>What the launcher trusts: nothing from the request. Its gateway address is the
+gateway's own loopback address (<code>http://127.0.0.1:&lt;the port it listens on&gt;</code>),
+never the browser's Host header; every value in the script (Python, the
+helper, the terminal app's path, the app id, the one-time code) comes from the
+gateway itself, quoted for the shell (<code>%</code> doubled in a Windows <code>.cmd</code>).
+<code>tui_signin.py</code> contacts only that loopback address, without proxy or
+redirect, takes only the token from the answer (refused unless it has the
+shape the gateway mints), and starts the app with its own fixed variable
+(<code>ABSTRACTCODE_GATEWAY_TOKEN</code>, <code>ABSTRACTCODE_GATEWAY_URL</code>) and flag
+(<code>--gateway</code>).</p>
 <h3 id="from-a-terminal">From a terminal<a class="headerlink" href="#from-a-terminal" title="Permanent link">&para;</a></h3>
 <p>Everything above works without the console:</p>
 <div class="highlight"><pre><span></span><code>abstractgateway<span class="w"> </span>apps<span class="w"> </span>list<span class="w">                 </span><span class="c1"># each app; Code also gets a "terminal:" line (installed, where, what to run)</span>
 abstractgateway<span class="w"> </span>apps<span class="w"> </span>install-tui<span class="w"> </span>code<span class="w">     </span><span class="c1"># the same job: release binary, SHA256SUMS + GitHub digest, --version check</span>
-abstractgateway<span class="w"> </span>apps<span class="w"> </span>tui-command<span class="w"> </span>code<span class="w">     </span><span class="c1"># the one-time sign-in line for THIS machine (2 minutes, works once) + the plain command</span>
+abstractcode<span class="w">                              </span><span class="c1"># on the gateway's computer: signed in as its admin account (above)</span>
 </code></pre></div>
 <p><code>install-tui</code> prints the job's progress; when there is no prebuilt binary for
-the computer it prints the reason and <code>cargo install abstractcode</code> and exits 2.
-<code>tui-command</code> makes the same one-use, self-deleting launcher as "Open in
-Terminal" (it holds a single-use code, never a token) but opens no window: run
-the printed line in a terminal on the gateway machine. From another computer
-it prints the command and the <code>abstractcode login</code> line instead.</p>
+the computer it prints the reason and <code>cargo install abstractcode</code> and exits 2.</p>
 <p><code>/apps/tui-handover</code> sits outside <code>/api/gateway</code> like the browser handover:
 the code in its body is its only credential, it answers only loopback socket
 peers without proxy headers, and a browser handover code does not work there
@@ -2065,7 +2132,6 @@ abstractgateway<span class="w"> </span>apps<span class="w"> </span>update<span c
 abstractgateway<span class="w"> </span>apps<span class="w"> </span>stop<span class="w"> </span>observer
 abstractgateway<span class="w"> </span>apps<span class="w"> </span>runtime<span class="w">              </span><span class="c1"># install Node.js only</span>
 abstractgateway<span class="w"> </span>apps<span class="w"> </span>install-tui<span class="w"> </span>code<span class="w">     </span><span class="c1"># Code's terminal version (see "Terminal versions")</span>
-abstractgateway<span class="w"> </span>apps<span class="w"> </span>tui-command<span class="w"> </span>code<span class="w">     </span><span class="c1"># one-time signed-in launch line for this machine</span>
 abstractgateway<span class="w"> </span>apps<span class="w"> </span><span class="nb">jobs</span><span class="w"> </span><span class="o">[</span>JOB_ID<span class="o">]</span>
 </code></pre></div>
 <p><code>--url</code>, <code>--token</code> and <code>--data-dir</code> work as for <code>abstractgateway models</code>: by
@@ -2236,13 +2302,8 @@ Python environment as the gateway; a gateway-only install may not.</p>
 </tr>
 <tr>
 <td><code>POST /apps/{id}/launch-tui</code></td>
-<td>admin, on the gateway machine</td>
+<td>anyone signed in, on the gateway machine</td>
 <td>Open the terminal version in a new terminal window, signed in as the caller: <code>{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}</code>. From another computer (non-loopback peer or <code>Host</code>, or any proxy header): 409 <code>not_on_gateway_machine</code> with <code>command</code> and <code>signin_command</code>, and nothing opens.</td>
-</tr>
-<tr>
-<td><code>POST /apps/{id}/tui-command</code></td>
-<td>admin, on the gateway machine</td>
-<td>The same one-use launcher as launch-tui without opening a window: <code>{ok, app_id, interface, version, signin_command, command, expires_in_s}</code>. From another computer: 409 <code>not_on_gateway_machine</code> with <code>command</code> and <code>signin_command</code>.</td>
 </tr>
 <tr>
 <td><code>POST /apps/tui-handover</code> <code>{"code"}</code> (outside <code>/api/gateway</code>)</td>

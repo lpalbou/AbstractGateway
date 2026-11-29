@@ -1258,7 +1258,7 @@ migration.</p>
 <h2 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Python <code>&gt;=3.10</code> (see <code>pyproject.toml</code>)</li>
-<li>AbstractRuntime 0.21.0 (an exact pin), installed with the gateway; the gateway
+<li>AbstractRuntime 0.22.0 (an exact pin), installed with the gateway; the gateway
   refuses to start on an older runtime and names the version to install</li>
 <li>Workflows: none needed to start. The gateway serves its shipped bundles
   (<a href="../shipped-workflows/">shipped-workflows.md</a>); you can point it at your
@@ -1297,13 +1297,12 @@ The rest of this guide uses explicit configuration.</p>
 <p>File-backed stores are the default and easiest for development.</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">ABSTRACTGATEWAY_DATA_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/runtime/gateway"</span>
 
-<span class="c1"># Optional: set only for a custom bundle registry. When unset, Gateway uses</span>
-<span class="c1"># the packaged shipped bundle directory containing basic-agent.</span>
-<span class="c1"># export ABSTRACTGATEWAY_FLOWS_DIR="/path/to/bundles"</span>
-
 <span class="c1"># User accounts: the sign-in path for the console and the browser apps.</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ABSTRACTGATEWAY_USER_AUTH</span><span class="o">=</span><span class="m">1</span>
 
+<span class="c1"># Optional: `--flows-dir /path/to/bundles` serves your own workflow folder.</span>
+<span class="c1"># Without it, Gateway uses the folder this data folder remembers, else the</span>
+<span class="c1"># packaged shipped bundle directory containing basic-agent.</span>
 abstractgateway<span class="w"> </span>serve<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
 </code></pre></div>
 <p>On first local start, Gateway creates <code>default/admin</code>, writes the browser-login
@@ -1325,8 +1324,8 @@ curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span
 </code></pre></div>
 <p>If the bundle response's <code>items</code> list is empty (see also
 <a href="../troubleshooting/#get-apigatewaybundles-returns-no-bundles">troubleshooting.md</a>), either:
-- point <code>ABSTRACTGATEWAY_FLOWS_DIR</code> at the shipped bundle directory or another
-  directory containing <code>*.flow</code> files (or a single <code>.flow</code> file), or
+- start the gateway with <code>--flows-dir</code> naming the shipped bundle directory or
+  another directory containing <code>*.flow</code> files (or a single <code>.flow</code> file), or
 - upload a bundle via the API:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="k">$(</span>cat<span class="w"> </span><span class="s2">"</span><span class="nv">$ABSTRACTGATEWAY_DATA_DIR</span><span class="s2">/auth/bootstrap-admin-token"</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"file=@./my-bundle@0.1.0.flow"</span><span class="w"> </span><span class="se">\</span>

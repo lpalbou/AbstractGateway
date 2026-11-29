@@ -1237,7 +1237,7 @@ the server. The default env keeps user auth enabled and bootstraps
 docker<span class="w"> </span>compose<span class="w"> </span>--env-file<span class="w"> </span>docker/abstractgateway-server/.env<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>docker/abstractgateway-server/compose.yml<span class="w"> </span>up<span class="w"> </span>-d
 </code></pre></div>
-<p>The Compose files default to Gateway 0.24.1 for both the image tag and PyPI build version.
+<p>The Compose files default to Gateway 0.25.0 for both the image tag and PyPI build version.
 To pin another release, set both <code>ABSTRACTGATEWAY_IMAGE_TAG</code> and <code>ABSTRACTGATEWAY_VERSION</code>
 in the env file; for the experimental NVIDIA overlay also set <code>ABSTRACTGATEWAY_NVIDIA_IMAGE_TAG</code>.</p>
 <p>For the experimental NVIDIA image on a GPU host with the NVIDIA Container
@@ -1252,12 +1252,20 @@ serves the workflows the image ships with — <code>basic-agent</code>, <code>co
 <code>deep-research</code>, <code>co-scientist</code>, and more
 (<a href="../shipped-workflows/">shipped-workflows.md</a>).</p>
 <p>To serve your own bundles instead, point <code>ABSTRACTGATEWAY_HOST_FLOWS_DIR</code> at
-your bundle directory (mounted read-only at <code>/data/flows</code>) and set
-<code>ABSTRACTGATEWAY_FLOWS_DIR=/data/flows</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="nv">ABSTRACTGATEWAY_HOST_FLOWS_DIR</span><span class="o">=</span>/path/to/bundles<span class="w"> </span><span class="se">\</span>
-<span class="nv">ABSTRACTGATEWAY_FLOWS_DIR</span><span class="o">=</span>/data/flows<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/abstractgateway-server/compose.yml<span class="w"> </span>up<span class="w"> </span>-d
+your bundle directory (mounted read-only at <code>/data/flows</code>) and start the
+gateway with <code>--flows-dir /data/flows</code>: the image's command is
+<code>abstractgateway serve --host … --port …</code>, so give the service that command
+with the parameter added, in a second compose file (not run in a container):</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># my-flows.yml</span>
+<span class="nt">services</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">abstractgateway</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"sh"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"-c"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"abstractgateway</span><span class="nv"> </span><span class="s">serve</span><span class="nv"> </span><span class="s">--host</span><span class="nv"> </span><span class="s">\"$${HOST:-0.0.0.0}\"</span><span class="nv"> </span><span class="s">--port</span><span class="nv"> </span><span class="s">\"$${PORT:-8080}\"</span><span class="nv"> </span><span class="s">--flows-dir</span><span class="nv"> </span><span class="s">/data/flows"</span><span class="p p-Indicator">]</span>
 </code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="nv">ABSTRACTGATEWAY_HOST_FLOWS_DIR</span><span class="o">=</span>/path/to/bundles<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/abstractgateway-server/compose.yml<span class="w"> </span>-f<span class="w"> </span>my-flows.yml<span class="w"> </span>up<span class="w"> </span>-d
+</code></pre></div>
+<p>The data volume then remembers <code>/data/flows</code> as its workflow folder for later
+starts (<a href="../configuration/#paths--workflow-source">configuration.md</a>).</p>
 <p>Smoke checks:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>http://127.0.0.1:8080/api/health
 
@@ -1435,11 +1443,18 @@ is busy, and an admin can change the port). Clients that cannot ask
 </code></pre></div>
 <ul>
 <li><code>abstractgateway serve</code> writes it (mode 0600, atomically) once its listener
-  is bound, with the port it bound, but only when the file is absent and the
-  gateway uses the default data folder, or when the file names this
-  gateway's own data folder. A test or second gateway with its own data
-  folder never changes it. The installer writes it too
+  is bound, with the port it bound, when there is no file (whatever its data
+  folder: a gateway run as a service from a source checkout is found too),
+  when the file names this gateway's own data folder, or when the file cannot
+  be read and the gateway uses the default data folder, or when the folder the
+  file names no longer exists. A pointer that names another data folder that
+  exists is never taken over. "Gone" is <code>Path(data_dir).expanduser().exists()</code> being
+  false: a dangling link, an unmounted volume or a relative path count as gone
+  (a known limit). The installer writes it too
   (<code>"written_by": "installer"</code>), and its uninstall deletes this one file.</li>
+<li>AbstractCode finds this computer's terminal sign-in through <code>data_dir</code>
+  (<code>&lt;data_dir&gt;/auth/local-terminal.json</code>,
+  <a href="../security/#the-local-terminal-credential">security.md</a>).</li>
 <li><code>network set</code> does not change it: clients move when the gateway does, at the
   restart that binds the new port. <code>serve</code> never deletes it.</li>
 <li>It holds no token and no liveness information. Readers accept it only with
@@ -1464,7 +1479,7 @@ CachedSession persistence system.</p>
 <h2 id="local-source-image">Local-source image<a class="headerlink" href="#local-source-image" title="Permanent link">&para;</a></h2>
 <p>Before a version is published to PyPI, build from the checkout:</p>
 <div class="highlight"><pre><span></span><code><span class="nv">ABSTRACTGATEWAY_INSTALL_MODE</span><span class="o">=</span><span class="nb">local</span><span class="w"> </span><span class="se">\</span>
-<span class="nv">ABSTRACTGATEWAY_IMAGE_TAG</span><span class="o">=</span><span class="m">0</span>.24.1-local<span class="w"> </span><span class="se">\</span>
+<span class="nv">ABSTRACTGATEWAY_IMAGE_TAG</span><span class="o">=</span><span class="m">0</span>.25.0-local<span class="w"> </span><span class="se">\</span>
 docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> </span>docker/abstractgateway-server/compose.yml<span class="w"> </span>up<span class="w"> </span>-d<span class="w"> </span>--build
 </code></pre></div>
 <p>Release automation builds the published image from the PyPI package after the

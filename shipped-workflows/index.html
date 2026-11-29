@@ -1215,9 +1215,10 @@ be archived either (<code>409</code>); an admin hides one from users with the <s
 to users</strong> switch on the console's Workflows page.</p>
 <h2 id="customizing-the-registry">Customizing the registry<a class="headerlink" href="#customizing-the-registry" title="Permanent link">&para;</a></h2>
 <ul>
-<li>The shipped registry is used when <code>ABSTRACTGATEWAY_FLOWS_DIR</code> is unset;
-  point it at your own bundle directory to serve a custom set
-  (<a href="../configuration/">configuration.md</a>).</li>
+<li>The shipped registry is used when no other workflow folder is named
+  (<code>serve --flows-dir &lt;folder&gt;</code>) or remembered by the data folder; name your
+  own bundle directory to serve a custom set
+  (<a href="../configuration/#paths--workflow-source">configuration.md</a>).</li>
 <li>Shipped bundle versions are immutable pins; newer versions install alongside
   them through the normal bundle upload or workflow catalog routes.</li>
 <li>The editable sources for the shipped workflows are VisualFlow JSON files in
