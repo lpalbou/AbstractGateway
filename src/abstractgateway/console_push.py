@@ -47,7 +47,7 @@ PUSH_DEVICES_JS = r"""
       const list = $("my-push-devices-list"), note = $("my-push-devices-state");
       if (!list || !note) throw new Error("The account email UI has no Devices card (console_push.py).");
       if (error) { list.innerHTML = ""; note.textContent = `Could not list your devices: ${error}`; note.hidden = false; return; }
-      if (rows === null) { list.innerHTML = ""; note.textContent = "Reading your devices…"; note.hidden = false; return; }
+      if (rows === null) { list.innerHTML = ""; loadingNote(note, "Reading your devices…"); note.hidden = false; return; }
       list.innerHTML = rows.map(pushDeviceRow).join("");
       note.textContent = rows.length ? "" : "No watch or iPhone yet. Sign in to the AbstractAssistant app on one and allow notifications.";
       note.hidden = !note.textContent;
@@ -151,7 +151,7 @@ PUSH_DEVICES_JS = r"""
       $("push-forwarder-cancel").onclick = closePushForwarderEdit;
       $("push-forwarder-save").onclick = savePushForwarder;
       $("push-forwarder-mode").onchange = pushForwarderModeChanged;
-      $("push-forwarder-value").textContent = "Reading…";
+      loadingNote($("push-forwarder-value"), "Reading…");
       $("push-forwarder-note").hidden = true;
       let out;
       try {

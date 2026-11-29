@@ -163,6 +163,8 @@ CONSOLE_UI_CSS = r"""
     @media (prefers-reduced-motion: reduce) { .ui-app-card, .ui-app-card:hover { transition: none; transform: none; } }
     /* The Apps toolbar: icon buttons at the top right of the page content. */
     .ui-apps-toolbar { justify-content: flex-end; gap: 8px; }
+    /* The toolbar's line of words: it wraps inside the page however long one word of its reason is. */
+    .ui-apps-note { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; text-align: right; }
     .ui-icon-btn.is-loading svg { animation: afspin .8s linear infinite; }
     @media (prefers-reduced-motion: reduce) { .ui-icon-btn.is-loading svg { animation: none; } }
     /* Node.js when it is ready (Technical details on): one quiet line, no card. */
@@ -1318,7 +1320,7 @@ CONSOLE_UI_JS = r"""
     }
     function engineLocationChoice(e) {
       const p = engineStore.plans.get(e.id);
-      if (!p || p.loading) return `<p class="ui-card__note ui-working">Checking where ${esc(e.name || e.id)} can go on this computer...</p>`;
+      if (!p || p.loading) return `<p class="ui-card__note" role="status">${loadingMarkup(`Checking where ${e.name || e.id} can go on this computer…`)}</p>`;
       if (p.error) return `<div class="ui-alert tone-warn"><strong>Could not check the install locations.</strong><span>${esc(p.error)}</span>`
         + `<span>Install still works: the gateway picks /Applications when the account it runs as can write it, else that account's own Applications folder.</span></div>`;
       const sys = p.system || {};
@@ -1502,7 +1504,7 @@ CONSOLE_UI_JS = r"""
         return `<div class="ui-alert tone-warn" role="alert"><strong>This gateway cannot list its engines right now.</strong><span>${esc(engineStore.error)}${esc(upgrade)}</span></div>`
           + `<div class="ui-card-grid">${links}</div>`;
       }
-      if (!engineStore.data) return `<div class="ui-empty">Looking at this computer's engines...</div>`;
+      if (!engineStore.data) return uiLoading("Looking at this computer's engines…");
       const engines = (engineStore.data.engines || []).filter(Boolean);
       const rank = (e) => (e.supported === false ? 3 : e.installed === true ? 0 : 1);
       const ordered = engines.slice().sort((a, b) => rank(a) - rank(b));
@@ -1523,6 +1525,8 @@ CONSOLE_UI_JS = r"""
     }
     async function engineRefresh() {
       engineStore.loading = true;
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!engineStore.data) engineStore.error = "";
       engineRender();
       try {
         const data = await api("/api/gateway/engines?probe=1", { slow: true });
@@ -1713,7 +1717,7 @@ CONSOLE_UI_JS = r"""
       not_installed: ["Not installed", "muted"], stopped: ["Stopped", "muted"], starting: ["Starting", "info tone-busy"],
       running: ["Running", "ok"], stopping: ["Stopping", "info tone-busy"], crashed: ["Stopped unexpectedly", "err"], crash_loop: ["Keeps crashing", "err"],
     };
-    const appStore = { data: null, error: "", loading: false, views: new Map(), jobs: new Map(), polling: false, message: "", busy: new Set(), pending: new Map(), notices: new Map(), logs: new Map(), linkHandled: false };
+    const appStore = { data: null, error: "", loading: false, checking: false, checkError: null, refreshing: null, refreshNext: null, views: new Map(), jobs: new Map(), polling: false, message: "", busy: new Set(), pending: new Map(), notices: new Map(), logs: new Map(), linkHandled: false };
     const APP_PENDING = { install: "Starting the install...", launch: "Starting...", stop: "Stopping...", update: "Starting the update...", cancel: "Cancelling...", open: "Opening...", "runtime-install": "Starting...", "tui-open": "Opening the terminal...", "tui-install": "Starting the install...", "tui-cancel": "Cancelling...", "desktop-open": "Opening..." };
     const APP_LOG_TAIL = 200;
     const APP_LOG_MAX = 5000;  // the route's own ceiling (routes/apps.py), said out loud in the panel
@@ -1864,7 +1868,7 @@ CONSOLE_UI_JS = r"""
       if (!L || !L.open) return "";
       const lines = Array.isArray(L.lines) ? L.lines : [];
       let head;
-      if (L.loading && !lines.length) head = "Reading the log...";
+      if (L.loading && !lines.length) head = "Reading the log…";
       else if (L.error) head = "Could not read the log";
       else if (!lines.length) head = "The log is empty";
       else if (lines.length < L.tail) head = `The whole log · ${lines.length} line${lines.length === 1 ? "" : "s"}`;
@@ -1872,7 +1876,7 @@ CONSOLE_UI_JS = r"""
       const more = !L.error && lines.length >= L.tail && L.tail < APP_LOG_MAX;
       const capped = !L.error && lines.length >= APP_LOG_MAX;
       return `<section class="ui-logpanel" data-app-log="${esc(app.id)}" aria-label="${esc(app.name || app.id)} log">`
-        + `<div class="ui-logpanel__head"><strong>${esc(head)}</strong><span class="ui-spacer"></span>`
+        + `<div class="ui-logpanel__head"><strong>${L.loading && !lines.length ? loadingMarkup(head) : esc(head)}</strong><span class="ui-spacer"></span>`
         + `<button type="button" class="ui-btn is-quiet" data-app-action="log-refresh" data-app="${esc(app.id)}"${L.loading ? " disabled" : ""}>${L.loading ? "Reading..." : "Refresh"}</button>`
         + (more ? `<button type="button" class="ui-btn is-quiet" data-app-action="log-more" data-app="${esc(app.id)}"${L.loading ? " disabled" : ""}>Show more</button>` : "")
         + (lines.length ? `<button type="button" class="ui-btn is-quiet" data-app-action="log-copy" data-app="${esc(app.id)}">Copy</button>` : "")
@@ -2230,12 +2234,20 @@ CONSOLE_UI_JS = r"""
       if (appStore.error && !appStore.data) {
         return `<div class="ui-alert tone-warn" role="alert"><strong>This gateway cannot manage apps right now.</strong><span>${esc(appStore.error)}</span></div>`;
       }
-      if (!appStore.data) return `<div class="ui-empty">Looking for the apps...</div>`;
+      if (!appStore.data) return uiLoading("Looking for the apps…");
       const d = appStore.data;
       const node = ((d.runtime || {}).node) || {};
       // ONE line, top right, as on every list page: Refresh (spinning while it
       // reads) and the Apps settings gear. Nothing explanatory.
+      // The newest versions come from the registries (npm, GitHub): asked AFTER the page is drawn
+      // (appRefresh), and said here, in their own place, while the answer is on its way.
       let intro = `<div class="ui-toolbar ui-apps-toolbar">`
+        + (appStore.checking ? `<span class="ui-apps-note" role="status" data-apps-checking>${loadingMarkup("Checking for updates…")}</span>`
+          // What is true: the list was just read and only the newest versions are missing, or the
+          // whole read failed (the gateway did not answer) and what is shown is what was read before.
+          : appStore.checkError ? `<span class="ui-apps-note" role="status" data-apps-check-failed>${appStore.checkError.stale
+            ? "This list could not be refreshed: what is shown may be out of date."
+            : "Could not check for updates."} ${esc(appStore.checkError.reason)}</span>` : "")
         + `<button type="button" class="ui-btn is-ghost ui-icon-btn${appStore.loading ? " is-loading" : ""}" data-app-action="refresh" aria-label="Refresh" data-af-tip="Check installed apps and updates again"${appStore.loading ? ' disabled aria-busy="true"' : ""}><span class="button-icon" aria-hidden="true">${ICONS.refresh}</span></button>`
         + (state.principal && state.principal.admin ? `<button type="button" class="ui-btn is-ghost ui-icon-btn" data-app-action="apps-settings" aria-label="Apps settings" data-af-tip="Settings shared by every app (Node.js, ports, registries)"><span class="button-icon" aria-hidden="true">${ICONS.gear}</span></button>` : "")
         + `</div>`;
@@ -2268,22 +2280,71 @@ CONSOLE_UI_JS = r"""
         appRender();
       }
     }
-    async function appRefresh() {
-      appStore.loading = true;
-      appRender();
-      try {
-        appStore.data = await api("/api/gateway/apps?latest=true", { slow: true });
-        appStore.error = "";
-        for (const app of (appStore.data.apps || [])) {
-          if (app && app.active_job) appStore.jobs.set(app.id, app.active_job);
-          const t = appTuiOf(app);
-          if (t && t.active_job) appStore.jobs.set(`tui:${app.id}`, t.active_job);
+    function appOverviewApply(data) {
+      appStore.data = data;
+      appStore.error = "";
+      for (const app of (appStore.data.apps || [])) {
+        if (app && app.active_job) appStore.jobs.set(app.id, app.active_job);
+        const t = appTuiOf(app);
+        if (t && t.active_job) appStore.jobs.set(`tui:${app.id}`, t.active_job);
+      }
+      const nodeJob = ((appStore.data.runtime || {}).node || {}).active_job;
+      if (nodeJob && !appStore.jobs.has("__node__")) appStore.jobs.set("__node__", nodeJob);
+    }
+    // One refresh at a time. The page's own load (`join`) rides on a refresh already on its way (a
+    // direct load of `#apps` mounts the tab twice: it used to run two interleaved chains, four
+    // requests). A refresh asked after an action waits for the one on its way and then reads again
+    // (once, with every other refresh asked meanwhile), so it never shows what was read before the action.
+    async function appRefresh(opts) {
+      const running = appStore.refreshing;
+      if (running) {
+        if (opts && opts.join) return running;
+        // Everyone who asks while one is on its way shares ONE read after it (five asked at once
+        // used to read five times in a row).
+        if (!appStore.refreshNext) {
+          appStore.refreshNext = running.then(() => {
+            appStore.refreshNext = null;
+            if (appStore.refreshing === running) appStore.refreshing = null;
+            return appRefresh();
+          });
         }
-        const nodeJob = ((appStore.data.runtime || {}).node || {}).active_job;
-        if (nodeJob && !appStore.jobs.has("__node__")) appStore.jobs.set("__node__", nodeJob);
+        return appStore.refreshNext;
+      }
+      const run = appRefreshRun();
+      appStore.refreshing = run;
+      try { await run; } finally { if (appStore.refreshing === run) appStore.refreshing = null; }
+    }
+    async function appRefreshRun() {
+      appStore.loading = true;
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!appStore.data) appStore.error = "";
+      appRender();
+      // The first draw never waits for the internet (owner report 2026-11-29, "the apps page was
+      // very slow to load"): what is installed and running is read on this computer
+      // (`latest=false`, milliseconds) and drawn at once; the newest versions are then asked of the
+      // registries (`latest=true`: npm, GitHub, up to several seconds on a slow or absent network)
+      // while the page says "Checking for updates…" in the toolbar.
+      let justRead = false;  // the list itself was read in this refresh: only the update check can be missing
+      if (!appStore.data) {
+        try {
+          appOverviewApply(await api("/api/gateway/apps?latest=false"));
+          justRead = true;
+          appStore.checking = true;
+          appRender();
+        } catch (err) {
+          appStore.error = String((err && err.message) || err);
+        }
+      }
+      try {
+        appOverviewApply(await api("/api/gateway/apps?latest=true", { slow: true }));
+        appStore.checkError = null;
       } catch (err) {
         appStore.error = String((err && err.message) || err);
+        // With the cards on screen the failure is said in the toolbar (appViewMarkup); without
+        // them the whole page is the error.
+        appStore.checkError = { stale: !justRead, reason: appStore.error };
       }
+      appStore.checking = false;
       appStore.loading = false;
       appRender();
       appPoll();
@@ -2527,7 +2588,7 @@ CONSOLE_UI_JS = r"""
         appAction(b.dataset.appAction, b.dataset.app || "", b);
       };
       appRender();
-      appRefresh();
+      appRefresh({ join: true });
     }
     function unmountAppCards(key) { appStore.views.delete(key); }
 
@@ -2585,7 +2646,7 @@ CONSOLE_UI_JS = r"""
         return `<div class="ui-alert tone-err" role="alert"><strong>Could not read this gateway's network settings.</strong><span>${esc(netStore.error)}</span></div>`
           + `<div class="ui-toolbar"><button type="button" class="ui-btn is-ghost" data-net-action="refresh">${netStore.loading ? "Checking..." : "Try again"}</button></div>`;
       }
-      if (!netStore.data) return `<div class="ui-empty">Looking at this computer's network...</div>`;
+      if (!netStore.data) return uiLoading("Looking at this computer's network…");
       const d = netStore.data;
       const conf = d.configured || {};
       const eff = d.effective || {};
@@ -2817,6 +2878,8 @@ CONSOLE_UI_JS = r"""
     async function netRefresh(opts) {
       const o = opts || {};
       netStore.loading = true;
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!netStore.data) netStore.error = "";
       if (!o.quiet) netRender();
       try {
         const data = await api(`/api/gateway/network${o.lookupPublic ? "?lookup_public=1" : ""}`, { slow: !!o.lookupPublic });
@@ -3156,7 +3219,7 @@ CONSOLE_UI_JS = r"""
       if (oaiStore.made) out += oaiMadeMarkup(d);
       if (oaiStore.keysError) out += `<div class="ui-alert tone-err" role="alert"><strong>Could not read your API keys.</strong><span>${esc(oaiStore.keysError)}</span></div>`;
       const keys = Array.isArray(oaiStore.keys) ? oaiStore.keys : null;
-      if (!keys) return out + (oaiStore.keysError ? "" : `<div class="ui-empty">Reading your API keys...</div>`);
+      if (!keys) return out + (oaiStore.keysError ? "" : uiLoading("Reading your API keys…"));
       if (!keys.length) return out + `<div class="ui-empty" data-oai-keys-empty>No API keys yet. Make one with New key: one key can serve every app.</div>`;
       out += `<ul class="oai-keys" data-oai-keys aria-label="Your API keys">`;
       for (const key of keys) {
@@ -3275,7 +3338,7 @@ CONSOLE_UI_JS = r"""
     function oaiDetailMarkup(r) {
       const det = oaiStore.details.get(r.request_id);
       let body;
-      if (!det) body = `<div class="ui-empty">Reading the request...</div>`;
+      if (!det) body = uiLoading("Reading the request…");
       else if (det.error) body = `<div class="ui-alert tone-err" role="alert"><strong>Could not read this request.</strong><span>${esc(det.error)}</span></div>`;
       else {
         const row = det.row;
@@ -3293,7 +3356,7 @@ CONSOLE_UI_JS = r"""
       let out = `<article class="ui-card oai-card oai-card--wide" data-oai-card="logs"><div class="ui-card__head"><div class="ui-card__titles"><h3 class="ui-card__title">Recent requests</h3>`
         + `<p class="ui-card__note">${oaiStore.logsScope === "own" ? "Your requests, newest first." : "Every account's requests, newest first."} Open a row to see the request and the response. Refreshes every 5 s; kept as long as the audit log.</p></div></div>`;
       if (oaiStore.logsError) out += `<div class="ui-alert tone-err" role="alert"><strong>Could not read the request log.</strong><span>${esc(oaiStore.logsError)}</span></div>`;
-      if (!rows) return out + `<div class="ui-empty">Reading the log...</div></article>`;
+      if (!rows) return out + uiLoading("Reading the log…") + `</article>`;
       if (!rows.length) return out + `<div class="ui-empty" data-oai-logs-empty>No requests yet.</div></article>`;
       out += `<div class="oai-table"><table data-oai-logs><thead><tr><th>Time</th><th>Client</th><th>Model</th><th>Tokens</th><th>Latency</th><th>Status</th><th>Run</th></tr></thead><tbody>`;
       for (const r of rows) {
@@ -3317,7 +3380,7 @@ CONSOLE_UI_JS = r"""
           + `<div class="ui-toolbar"><button type="button" class="ui-btn is-ghost" data-oai-action="refresh">Try again</button></div>`;
       }
       const d = oaiStore.data;
-      if (!d) return `<div class="ui-empty">Reading the OpenAI API settings...</div>`;
+      if (!d) return uiLoading("Reading the OpenAI API settings…");
       const admin = d.role === "admin";
       return `<div class="oai-grid">${oaiStatusCard(d)}${oaiConnectCard(d)}</div>${admin ? oaiAccessCard(d) : ""}<div class="oai-grid">${oaiDocsCard(d)}</div>${oaiLogsCard()}`;
     }
@@ -3326,6 +3389,8 @@ CONSOLE_UI_JS = r"""
     }
     async function oaiRefresh() {
       oaiStore.loading = true;
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!oaiStore.data) { oaiStore.error = ""; oaiRender(); }
       try { oaiStore.data = await api("/api/gateway/openai-api"); oaiStore.error = ""; }
       catch (err) { oaiStore.error = String((err && err.message) || err); }
       oaiStore.loading = false;
@@ -3579,7 +3644,7 @@ CONSOLE_UI_JS = r"""
     function appsSettingsMarkup() {
       const st = appsSetStore;
       if (st.error && !st.data) return `<div class="ui-alert tone-err" role="alert"><strong>Could not read the apps settings.</strong><span>${esc(st.error)}</span></div>`;
-      if (!st.data) return `<div class="ui-empty">Reading the apps settings...</div>`;
+      if (!st.data) return uiLoading("Reading the apps settings…");
       // A deprecated row shows only while it still holds a stored value to clear.
       const rows = Object.entries(st.data.apps || {}).filter(([, r]) => !r.deprecated || r.source === "stored");
       if (!rows.length) return "";
@@ -3606,6 +3671,8 @@ CONSOLE_UI_JS = r"""
     }
     function appsSettingsRender() { for (const el of appsSetStore.views.values()) if (el) el.innerHTML = appsSettingsMarkup(); }
     async function appsSettingsRefresh() {
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!appsSetStore.data) { appsSetStore.error = ""; appsSettingsRender(); }
       try {
         appsSetStore.data = await api("/api/gateway/admin/runtime-config");
         appsSetStore.error = "";
@@ -3763,7 +3830,7 @@ CONSOLE_UI_JS = r"""
     function agentDefaultsMarkup() {
       const st = agentDefStore;
       if (st.error && !st.data) return `<div class="ui-alert tone-err" role="alert"><strong>Could not read the default workflows.</strong><span>${esc(st.error)}</span></div>`;
-      if (!st.data) return `<div class="ui-empty">Reading the default workflows...</div>`;
+      if (!st.data) return uiLoading("Reading the default workflows…");
       const block = st.data.agents || {};
       if (block.error) return `<div class="ui-alert tone-err" role="alert"><strong>Could not read the default workflows.</strong><span>${esc(block.error)}</span></div>`;
       const rows = Object.entries(block.default_workflow || {});
@@ -3919,6 +3986,8 @@ CONSOLE_UI_JS = r"""
       if (agentDefStore.data && state.workflows && state.workflows.length && typeof renderWorkflows === "function") renderWorkflows();
     }
     async function agentDefaultsRefresh() {
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!agentDefStore.data) { agentDefStore.error = ""; agentDefaultsRender(); }
       try {
         agentDefStore.data = await api("/api/gateway/admin/runtime-config");
         agentDefStore.error = "";
@@ -4038,7 +4107,7 @@ CONSOLE_UI_JS = r"""
       // status. The why-not and the warnings show below only when they say something.
       const st = skillsShelfStore;
       if (st.error && !st.data) return `<div class="ui-alert tone-err" role="alert"><strong>Could not read the skills shelf setting.</strong><span>${esc(st.error)}</span></div>`;
-      if (!st.data) return `<div class="ui-empty">Reading the skills shelf setting...</div>`;
+      if (!st.data) return uiLoading("Reading the skills shelf setting…");
       const r = ((st.data.skills || {}).shelf) || null;
       if (!r) return `<div class="ui-alert tone-err" role="alert"><strong>This gateway did not report its skills shelf.</strong></div>`;
       const admin = !!st.data.writable;
@@ -4059,6 +4128,8 @@ CONSOLE_UI_JS = r"""
     }
     function skillsShelfRender() { for (const el of skillsShelfStore.views.values()) if (el) el.innerHTML = skillsShelfMarkup(); }
     async function skillsShelfRefresh() {
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!skillsShelfStore.data) { skillsShelfStore.error = ""; skillsShelfRender(); }
       try {
         skillsShelfStore.data = await api("/api/gateway/admin/runtime-config");
         skillsShelfStore.error = "";

@@ -1157,8 +1157,9 @@ def main(argv: list[str] | None = None) -> None:
         default="on",
         choices=["on", "off"],
         dest="gc_tuning",
-        help="Once the boot is done, freeze the objects it built (gc.freeze) and raise the garbage collector's "
-        "thresholds, so a full collection no longer pauses the whole gateway for seconds (default: on). "
+        help="Raise the garbage collector's thresholds when the gateway starts and, once the boot is done, freeze "
+        "the objects it built (gc.freeze), so a full collection no longer pauses the whole gateway for seconds, "
+        "at start or later (default: on). "
         "`off` leaves Python's defaults. Logged at boot. There is no environment variable.",
     )
     serve.add_argument(

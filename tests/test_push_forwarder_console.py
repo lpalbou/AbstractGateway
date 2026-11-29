@@ -34,13 +34,27 @@ def test_the_card_sits_beside_devices_with_three_choices() -> None:
     assert "loadPushForwarder();" in html and "function renderPushForwarder" in html
 
 
+def _loading_note_js() -> str:
+    """The console's shared loading visual (console.py `loadingNote`), as shipped: the push cards call it."""
+    import re
+
+    from abstractgateway.console import gateway_console_html
+    from test_gateway_console_offline import _slice_function
+
+    source = "\n".join(re.findall(r"<script>(.*?)</script>", gateway_console_html(), flags=re.S))
+    return _slice_function(source, "loadingNote") + "\n"
+
+
 HARNESS = r"""
 const vm = require('vm');
 const els = {};
-class El { constructor(id) { this.id = id; this.hidden = false; this.innerHTML = ""; this.textContent = ""; this.value = ""; this.disabled = false; } }
+class El { constructor(id) { this.id = id; this.hidden = false; this.innerHTML = ""; this.textContent = ""; this.value = ""; this.disabled = false; this.className = ""; }
+  append(...nodes) { for (const n of nodes) this.textContent += typeof n === "string" ? n : (n.textContent || ""); }
+  setAttribute() {}
+}
 const $ = (id) => els[id] || (els[id] = new El(id));
 const ctx = {
-  $, els, console, calls: [],
+  $, els, console, document: { createElement: (tag) => new El(tag) }, calls: [],
   emailErrorText: (e) => String(e && e.message || e),
   consoleSeamFailure: (e) => { throw e; },
   own: true, state: { principal: { admin: true } }, answer: null, putAnswer: null, putFail: null,
@@ -111,7 +125,7 @@ def test_row_words_edit_save_and_probe_answers() -> None:
     node = require_node()
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "h.js"
-        path.write_text(f"const JS = {json.dumps(PUSH_DEVICES_JS)};\n" + HARNESS, encoding="utf-8")
+        path.write_text(f"const JS = {json.dumps(_loading_note_js() + PUSH_DEVICES_JS)};\n" + HARNESS, encoding="utf-8")
         proc = subprocess.run([node, str(path)], capture_output=True, text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stderr[-3000:]
     out = json.loads(proc.stdout.strip().splitlines()[-1])

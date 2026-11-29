@@ -1264,7 +1264,7 @@ TRIGGERS_JS = r"""
     }
     function trgCatalogMarkup(m) {
       const cat = trg.feedCatalog;
-      if (!cat) return `<div class="trg-field trg-field--wide"><p class="trg-help">Reading the well-known feeds...</p></div>`;
+      if (!cat) return `<div class="trg-field trg-field--wide"><p class="trg-help">${trgLoadingMarkup("Reading the well-known feeds...")}</p></div>`;
       if (cat.error) return `<div class="trg-field trg-field--wide"><p class="trg-help">Could not read the well-known feeds (${esc(cat.error)}). Type the feed address below.</p></div>`;
       if (!cat.feeds.length) return "";
       const groups = new Map();
@@ -1455,7 +1455,7 @@ TRIGGERS_JS = r"""
       closeTriggerModal();
       const backdrop = $("trigger-modal-backdrop");
       $("trigger-modal-title").textContent = "New connection";
-      $("trigger-modal-body").innerHTML = `<p class="trg-empty">Reading the trigger sources...</p>`;
+      $("trigger-modal-body").innerHTML = `<p class="trg-empty">${trgLoadingMarkup("Reading the trigger sources...")}</p>`;
       $("trigger-modal-note").textContent = "";
       $("trigger-modal-actions").textContent = "";
       backdrop.hidden = false;

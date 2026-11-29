@@ -24,6 +24,7 @@ def test_entity_chat_shared_composer_draft_busy_retry_and_scope() -> None:
     source = "\n".join(re.findall(r"<script>(.*?)</script>", html, flags=re.S))
     functions = "\n".join(_slice_function(source, name) for name in (
         "renderEntityChatComposer", "chatUiState", "entityChatSend", "_resetChatUi", "entityChatClose",
+        "manageStale",  # the entity window's generation check, as shipped: entityChatClose asks it
     ))
     script = r"""
 const state = {chatId:'',chatEntity:'Castor',chatDraft:'',chatBusy:false,manageName:'Castor',manageToken:1};

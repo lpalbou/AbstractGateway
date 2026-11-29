@@ -980,6 +980,17 @@ def _no_external_app_probe(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _each_test_compiles_its_own_bundles() -> None:
+    """`hosts/bundle_host.py` records, per PROCESS, which bundle files it compiled, so a second runtime
+    registers their workflows deferred (`_compiled_here`). A test starts like a new process: its first
+    host compiles its bundle files for real, whatever an earlier test compiled."""
+    import abstractgateway.hosts.bundle_host as _bh
+
+    with _bh._compiled_here_lock:
+        _bh._compiled_here.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_desktop_app(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
     """The Assistant card (apps_desktop.py) looks at /Applications, this
     Python's scripts folder, the importable package and the process list: the

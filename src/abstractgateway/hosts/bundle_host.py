@@ -865,6 +865,108 @@ class _WorkflowCompileCache:
     static_specs: Optional[list] = None
 
 
+# ---------------------------------------------------------------------------
+# One compile of a bundle file per PROCESS; every other runtime gets the graph at first use
+# (owner report 2026-11-29: after a restart every person's runtime compiled every workflow
+# version in the workflow folder again, 283 files / 477 flows = ~0.5 s of CPU each plus the
+# garbage collections it caused, one runtime after the other under `_service_lock`).
+#
+# A compiled workflow cannot be shared between runtimes: the compiler keeps per-run state on the
+# compiled flow (`flow._node_outputs`, `flow._active_run_id`), so two people's runs on one object
+# would read each other's node outputs. What IS the same for every runtime of this process is the
+# VERDICT of compiling one file: whether it compiles, and each flow's workflow id and entry node.
+# The first runtime that meets a bundle file compiles it for real and records that
+# (`_compiled_here`); a later runtime that meets the same file (same path, mtime, size, bundle id
+# and version) registers `_DeferredWorkflowSpec` objects, real `WorkflowSpec`s with their own
+# identity (pinning, `specs`, the registry are unchanged), whose node handlers are compiled, for
+# that runtime alone, the first time a run or a route needs them.
+#
+# Only a compile that SUCCEEDED is recorded: a bundle that failed is compiled again by every
+# runtime, as before (its skip verdict stays each runtime's own). A full rebuild
+# (`reload_bundles_from_disk(full=True)`) recompiles everything for real and renews the records.
+# ---------------------------------------------------------------------------
+_compiled_here_lock = threading.Lock()
+# (bundle file path, host bundle id, version) -> (file signature, {flow id: (workflow id, entry node)})
+_compiled_here: Dict[tuple, tuple] = {}
+
+
+def _compiled_here_get(ckey: tuple) -> Optional[Dict[str, tuple]]:
+    """What this process recorded for (host bundle id, version, file signature), else None."""
+    bid, bver, sig = ckey
+    if sig is None:
+        return None
+    with _compiled_here_lock:
+        hit = _compiled_here.get((sig[0], bid, bver))
+    return hit[1] if hit is not None and hit[0] == sig else None
+
+
+def _compiled_here_put(ckey: tuple, flows: Dict[str, tuple]) -> None:
+    bid, bver, sig = ckey
+    if sig is None:
+        return
+    with _compiled_here_lock:
+        _compiled_here[(sig[0], bid, bver)] = (sig, dict(flows))
+
+
+class _DeferredWorkflowSpec(WorkflowSpec):
+    """A workflow this process already compiled once from the same bundle file, for another
+    runtime: the id and entry node now, this runtime's own node handlers at first use."""
+
+    def __init__(self, workflow_id: str, entry_node: str, nodes: Optional[Dict[str, Any]] = None, *, raw: Optional[Dict[str, Any]] = None) -> None:
+        # `nodes` is what `dataclasses.replace` passes (it reads the three fields, which compiles,
+        # and builds the same class): such a spec is compiled from the start.
+        if nodes is None and raw is None:
+            raise TypeError("_DeferredWorkflowSpec needs the flow to compile (raw) or its compiled nodes")
+        object.__setattr__(self, "workflow_id", workflow_id)
+        object.__setattr__(self, "entry_node", entry_node)
+        object.__setattr__(self, "_raw", raw)
+        object.__setattr__(self, "_nodes", nodes)
+        object.__setattr__(self, "_compile_lock", threading.Lock())
+
+    # The dataclass's own `==` and `repr` read `nodes`: on a deferred spec they would compile it
+    # (a `%r` of a host in a log line would compile every workflow it serves). Identity is what
+    # the registry, `specs` and the in-flight pins compare. Not hashable, like a WorkflowSpec
+    # (whose `nodes` dict makes its generated hash raise).
+    __eq__ = object.__eq__
+    __hash__ = None  # type: ignore[assignment]
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "_DeferredWorkflowSpec":
+        # As for a WorkflowSpec: an independent spec with the same content (the lock is not copied).
+        import copy
+
+        return _DeferredWorkflowSpec(
+            self.workflow_id, self.entry_node, copy.deepcopy(self._nodes, memo), raw=copy.deepcopy(self._raw, memo)
+        )
+
+    def __repr__(self) -> str:
+        return f"_DeferredWorkflowSpec(workflow_id={self.workflow_id!r}, entry_node={self.entry_node!r}, compiled={self.compiled})"
+
+    @property
+    def compiled(self) -> bool:
+        return self._nodes is not None
+
+    @property
+    def nodes(self) -> Dict[str, Any]:  # type: ignore[override]
+        nodes = self._nodes
+        if nodes is not None:
+            return nodes
+        with self._compile_lock:
+            if self._nodes is None:
+                try:
+                    spec = compile_visualflow(self._raw)
+                except Exception as e:
+                    raise WorkflowBundleError(
+                        f"workflow '{self.workflow_id}' compiled when this gateway first read its bundle and fails to compile now: {e}"
+                    ) from e
+                if str(spec.workflow_id) != self.workflow_id or spec.entry_node != self.entry_node:
+                    raise WorkflowBundleError(
+                        f"workflow '{self.workflow_id}' (entry '{self.entry_node}') compiled to "
+                        f"'{spec.workflow_id}' (entry '{spec.entry_node}') this time"
+                    )
+                object.__setattr__(self, "_nodes", spec.nodes)
+            return self._nodes
+
+
 @dataclass
 class _CompiledWorkflows:
     """Everything a host serves that does NOT depend on its runtime."""
@@ -1489,12 +1591,17 @@ class WorkflowBundleGatewayHost:
         dynamic_dir: Path,
         email_tools_listed: bool,
         cache: Optional["_WorkflowCompileCache"] = None,
+        recompile_all: bool = False,
     ) -> "_CompiledWorkflows":
         """Bundles on disk -> specs and a fresh WorkflowRegistry. No runtime is touched.
 
         `cache` (the host's) is read for bundles whose file did not change and
         rewritten with exactly the entries this compile used, so it never grows
         past what is on disk.
+
+        A bundle file this process already compiled for another runtime is not compiled
+        again here: its workflows are registered deferred (`_DeferredWorkflowSpec`).
+        `recompile_all` (a full rebuild) compiles every bundle for real.
         """
         old = cache if cache is not None else _WorkflowCompileCache()
         new_paths: Dict[str, tuple] = {}
@@ -1638,7 +1745,7 @@ class WorkflowBundleGatewayHost:
             except Exception:
                 pass
 
-        def _compile_one(bid: str, bver: str, b: WorkflowBundle) -> Dict[str, Any]:
+        def _compile_one(bid: str, bver: str, b: WorkflowBundle, ckey: tuple) -> Dict[str, Any]:
             bundle_ref = _bundle_ref(bid, bver)
             man = b.manifest
             # min_runtime ENFORCEMENT (flow c5652): a declared floor the
@@ -1678,6 +1785,12 @@ class WorkflowBundleGatewayHost:
             # gateway down. Published good bundles keep serving.
             staged_specs: Dict[str, WorkflowSpec] = {}
             staged_flows: Dict[str, Dict[str, Any]] = {}
+            # This very file compiled in this process before, for another runtime: same
+            # verdict, this runtime's node handlers at first use (see `_compiled_here`).
+            known = None if recompile_all else _compiled_here_get(ckey)
+            if known is not None and set(known) != set(man.flows.keys()):
+                known = None
+            compiled_flows: Dict[str, tuple] = {}
             for flow_id, rel in man.flows.items():
                 raw = b.read_json(rel)
                 if not isinstance(raw, dict):
@@ -1690,11 +1803,18 @@ class WorkflowBundleGatewayHost:
                 )
                 nsid = str(namespaced_raw.get("id") or _namespace(bundle_ref, flow_id))
                 staged_flows[nsid] = namespaced_raw
-                try:
-                    spec = compile_visualflow(namespaced_raw)
-                except Exception as e:
-                    return {"skip": ("compile", f"flow '{flow_id}' failed to compile: {e}")}
+                if known is not None:
+                    wfid, entry_node = known[flow_id]
+                    spec: WorkflowSpec = _DeferredWorkflowSpec(workflow_id=wfid, entry_node=entry_node, raw=namespaced_raw)
+                else:
+                    try:
+                        spec = compile_visualflow(namespaced_raw)
+                    except Exception as e:
+                        return {"skip": ("compile", f"flow '{flow_id}' failed to compile: {e}")}
+                    compiled_flows[flow_id] = (str(spec.workflow_id), spec.entry_node)
                 staged_specs[str(spec.workflow_id)] = spec
+            if known is None:
+                _compiled_here_put(ckey, compiled_flows)
             bundle_needs: set[str] = set()
             for raw in staged_flows.values():
                 if _flow_uses_llm(raw) or _flow_uses_model_residency(raw):
@@ -1710,7 +1830,7 @@ class WorkflowBundleGatewayHost:
                 ckey = (bid, bver, bundle_sigs.get((bid, bver)))
                 entry = old.bundles.get(ckey) if ckey[2] is not None else None
                 if entry is None:
-                    entry = _compile_one(bid, bver, b)
+                    entry = _compile_one(bid, bver, b, ckey)
                 if ckey[2] is not None:
                     new_entries[ckey] = entry
                 skip = entry.get("skip")
@@ -2295,6 +2415,7 @@ class WorkflowBundleGatewayHost:
         ledger_store: Any,
         artifact_store: Any,
         compile_cache: Optional["_WorkflowCompileCache"] = None,
+        recompile_all: bool = False,
     ) -> "WorkflowBundleGatewayHost":
         base = Path(bundles_dir).expanduser().resolve()
         if not base.exists():
@@ -2345,6 +2466,7 @@ class WorkflowBundleGatewayHost:
             dynamic_dir=dynamic_dir,
             email_tools_listed=bool(email_tools_listed),
             cache=cache,
+            recompile_all=bool(recompile_all),
         )
         runtime, memory_store_obj, memory_store_info, memory_journal_obj, capabilities = WorkflowBundleGatewayHost._build_runtime(
             needs=compiled.needs,
@@ -2815,6 +2937,7 @@ class WorkflowBundleGatewayHost:
             ledger_store=self.ledger_store,
             artifact_store=self.artifact_store,
             compile_cache=compile_cache,
+            recompile_all=compile_cache is None,  # full_rebuild: every bundle compiled for real
         )
         # Re-arm the NEW runtime BEFORE the swap publishes it: the factory's
         # post-load arms (entity routing) live on the OLD runtime object and
