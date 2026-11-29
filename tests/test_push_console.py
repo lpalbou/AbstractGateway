@@ -38,13 +38,27 @@ def test_devices_card_is_in_the_notifications_tab_with_nothing_to_configure() ->
     assert "loadMyPushDevices();" in html and "function renderMyPushDevices" in html
 
 
+def _loading_note_js() -> str:
+    """The console's shared loading visual (console.py `loadingNote`), as shipped: the push cards call it."""
+    import re
+
+    from abstractgateway.console import gateway_console_html
+    from test_gateway_console_offline import _slice_function
+
+    source = "\n".join(re.findall(r"<script>(.*?)</script>", gateway_console_html(), flags=re.S))
+    return _slice_function(source, "loadingNote") + "\n"
+
+
 HARNESS = r"""
 const vm = require('vm');
 const els = {};
-class El { constructor(id) { this.id = id; this.hidden = false; this.innerHTML = ""; this.textContent = ""; } }
+class El { constructor(id) { this.id = id; this.hidden = false; this.innerHTML = ""; this.textContent = ""; this.className = ""; }
+  append(...nodes) { for (const n of nodes) this.textContent += typeof n === "string" ? n : (n.textContent || ""); }
+  setAttribute() {}
+}
 const $ = (id) => els[id] || (els[id] = new El(id));
 const ctx = {
-  $, els, console,
+  $, els, console, document: { createElement: (tag) => new El(tag) },
   esc: (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
   emailAgo: (iso) => iso ? "5 min ago" : "",
   emailErrorText: (e) => String(e && e.message || e),
@@ -84,7 +98,7 @@ def test_devices_render_hide_and_fail_in_words() -> None:
     node = require_node()
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "h.js"
-        path.write_text(f"const JS = {json.dumps(PUSH_DEVICES_JS)};\n" + HARNESS, encoding="utf-8")
+        path.write_text(f"const JS = {json.dumps(_loading_note_js() + PUSH_DEVICES_JS)};\n" + HARNESS, encoding="utf-8")
         proc = subprocess.run([node, str(path)], capture_output=True, text=True, timeout=60, check=False)
     assert proc.returncode == 0, proc.stderr[-3000:]
     out = json.loads(proc.stdout.strip().splitlines()[-1])

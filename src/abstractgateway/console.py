@@ -1249,6 +1249,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    .spin-inline { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--ui-border-2); border-top-color: var(--accent); border-radius: 50%; animation: afspin .8s linear infinite; vertical-align: -2px; margin-right: 7px; }
 	    @keyframes afspin { to { transform: rotate(360deg); } }
+	    @media (prefers-reduced-motion: reduce) { .spin-inline { animation: none; } }
 	    .modal.provider-modal {
 	      width: min(720px, 100%);
 	      padding: 14px 14px 0;
@@ -2763,7 +2764,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	              </div>
 	              <div id="gateway-host-message" class="message"></div>
 	              <div class="entity-live-line">
-	                <span id="gateway-host-state" class="state-pill">…</span>
+	                <span id="gateway-host-state" class="state-pill"><span class="spin-inline" aria-hidden="true"></span>Reading…</span>
 	                <button id="gateway-host-pause" type="button" role="switch" class="af-switch af-switch--sm hidden" aria-checked="false" title="On: no new workflow step starts until you switch it off; work already inside a call finishes first"><span class="af-switch__track" aria-hidden="true"><span class="af-switch__thumb"></span></span><span class="af-switch__text"><span class="af-switch__label">Workflows paused</span></span></button>
 	                <span id="gateway-host-detail" class="muted"></span>
 	              </div>
@@ -4134,6 +4135,25 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      tr.append(td);
 	      body.append(tr);
 	    }
+	    // THE console's loading visual, everywhere something is read before it can be drawn (owner
+	    // report 2026-11-29): the spinning ring and what is being read. In a table: tableLoadingRow.
+	    // In any other block: loadingNote (DOM). In a template string: loadingMarkup (the ring + the
+	    // text) or uiLoading (the same inside the page's empty-state box). In a message line:
+	    // inlineState(id, text, "loading"). Data or an error replaces it.
+	    function loadingNote(el, text) {
+	      if (!el) return;
+	      el.textContent = "";
+	      const spin = document.createElement("span");
+	      spin.className = "spin-inline";
+	      spin.setAttribute("aria-hidden", "true");
+	      el.append(spin, String(text || "Loading…"));
+	    }
+	    function loadingMarkup(text) {
+	      return `<span class="spin-inline" aria-hidden="true"></span>${esc(text || "Loading…")}`;
+	    }
+	    function uiLoading(text) {
+	      return `<div class="ui-empty" role="status">${loadingMarkup(text)}</div>`;
+	    }
 	    function renderMarkdownInline(value) {
 	      const renderPlain = (text) => {
 	        const codeParts = [];
@@ -4509,6 +4529,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    // refused to serve. Nothing is re-derived client-side, every user value
 	    // goes through textContent, every write through api().
 	    state.workflows = [];
+	    state.workflowsLoaded = false;  // until the first /bundles answer: the table shows the loading row
 	    state.workflowsSkipped = [];
 	    state.selectedWorkflow = "";
 
@@ -4999,8 +5020,13 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    async function loadWorkflows({ keepMessage = false } = {}) {
 	      // keepMessage: a write just said what happened (import, archive); the reload must not wipe it.
 	      if (!keepMessage) {
-	        $("workflows-message").textContent = "Loading…";
+	        $("workflows-message").textContent = "";
 	        $("workflows-message").className = "message";
+	      }
+	      // The first load shows the console's loading row; a reload keeps the rows it replaces.
+	      if (!state.workflowsLoaded) {
+	        tableLoadingRow($("workflows-table"), workflowColCount(), "Loading workflows…");
+	        workflowsLayout();  // a narrow screen gets the cards layout now, not at the first render
 	      }
 	      try {
 	        const drafts = state.workflowsShowDrafts ? "1" : "0";
@@ -5010,9 +5036,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        state.workflowsSkipped = data.skipped || [];
 	        state.workflowsDefaultId = data.default_bundle_id || "";
 	        state.workflowsInterfaces = data.interfaces || {};
+	        state.workflowsLoaded = true;
 	        if (!keepMessage) $("workflows-message").textContent = "";
 	        renderWorkflows();
 	      } catch (err) {
+	        if (!state.workflowsLoaded) $("workflows-table").textContent = "";
 	        $("workflows-message").textContent = String(err.message || err);
 	        $("workflows-message").className = "message error";
 	      }
@@ -5408,6 +5436,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    async function loadEntities() {
 	      try {
+	        // Before anything is awaited: on the first open the templates, the dropdowns and the
+	        // capability matrix are read before the roster itself.
+	        tableLoadingRow($("entities-table"), 5, "Loading the roster…");
 	        if (!state.entityTemplates.length) {
 	          const g = await api("/api/gateway/entities/templates");
 	          state.entityTemplates = Array.isArray(g.templates) ? g.templates : [];
@@ -5428,7 +5459,6 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	            $("entity-new-matrix").textContent = "capability matrix unavailable: " + (e.message || e);
 	          }
 	        }
-	        tableLoadingRow($("entities-table"), 5, "Loading the roster…");
 	        const listed = await api("/api/gateway/entities");
 	        const rows = Array.isArray(listed.entities) ? listed.entities : [];
 	        const body = $("entities-table");
@@ -5891,6 +5921,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    function closeEntityManage() {
 	      const backdrop = $("entity-manage-backdrop");
+	      // A tool box ticked less than half a second ago is saved now, for the entity of the window
+	      // being left (opening another entity closes this window first).
+	      entityToolsFlush();
 	      state.manageName = "";
 	      state.manageToken = (state.manageToken || 0) + 1; // stops the live poll
 	      _resetChatUi();
@@ -5916,6 +5949,63 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      }
 	      try { if (target) target.focus({ preventScroll: true }); } catch {}
 	    }
+	    // What each panel of the entity window reads before it can draw (openEntityManage).
+	    const ENTITY_MANAGE_LOADING = [
+	      ["entity-cognition-line", "Reading its live state…"],
+	      ["entity-overview", "Reading its card…"],
+	      ["entity-state-current", "Reading its state…"],
+	      ["entity-loop-status", "Reading its life cycle…"],
+	      ["entity-substrate-current", "Reading its mind…"],
+	      ["entity-voice-current", "Reading its voice…"],
+	      ["entity-embedding-status", "Reading its memory index…"],
+	      ["entity-workorder-current", "Reading its work order…"],
+	      ["entity-manage-matrix", "Reading its tools…"],
+	      ["entity-prompt-layers", "Reading its instructions…"],
+	      ["entity-workorder-history", "Reading its finished tasks…"],
+	      ["entity-prompt-preview", "Reading its instructions…"],
+	    ];
+	    // What a person can type in the window: never carried from one entity to the next.
+	    const ENTITY_MANAGE_TYPED = ["entity-workorder-text", "entity-state-reason", "entity-reembed-model", "entity-reembed-reason",
+	      "entity-grant-hours", "entity-loop-tick", "entity-loop-ticks", "entity-loop-rest"];
+	    // The buttons an action disables while it runs: an answer that arrives after another entity was
+	    // opened gives nothing back (manageStale), so each window starts with them usable.
+	    const ENTITY_MANAGE_ACTION_BUTTONS = ["entity-verify", "entity-freeze-now", "entity-reembed-now", "entity-chat-open", "entity-chat-close"];
+	    // Opening an entity's window: nothing of the entity opened before stays on screen, and nothing
+	    // that writes can be used until its own read answered (a save could otherwise send the previous
+	    // entity's work order to this one). Each loader puts back what it read: loadEntityWorkOrder the
+	    // task field and its buttons, loadEntitySubstrate / loadEntityVoice their pickers,
+	    // refreshEntityLive the two switches, the live line and the drives, loadEntityCandidates its box.
+	    function entityManageReset() {
+	      for (const [id, text] of ENTITY_MANAGE_LOADING) loadingNote($(id), text);
+	      for (const id of ENTITY_MANAGE_TYPED) $(id).value = "";
+	      entityScheduleSummary();
+	      $("entity-state-dream").checked = false;
+	      afSwitchSet($("entity-tools-denyall"), { checked: false });
+	      for (const id of ENTITY_MANAGE_ACTION_BUTTONS) $(id).disabled = false;
+	      $("entity-workorder-save").textContent = "Give this task";
+	      $("entity-live-line").textContent = "";
+	      $("entity-drives").textContent = "";
+	      $("entity-drives").classList.add("hidden");
+	      $("entity-stop-banner").classList.add("hidden");
+	      $("entity-candidates-list").textContent = "";
+	      $("entity-candidates-box").classList.add("hidden");
+	      entityWorkOrderLocked(true);
+	      $("entity-workorder-clear").classList.add("hidden");
+	      for (const id of ["entity-state-awake", "entity-owntime-toggle"]) afSwitchSet($(id), { checked: false, reason: "Reading its state…" });
+	      state._cog = null;
+	      state._entityMind = null;
+	      state._entityMindValue = null;
+	      state._entityVoice = null;
+	      state._entityVoiceValue = null;
+	      $("entity-mind-picker").hidden = true;
+	      $("entity-voice-picker").hidden = true;
+	      $("entity-voice-audition").disabled = true;
+	    }
+	    function entityWorkOrderLocked(locked) {
+	      $("entity-workorder-text").disabled = locked;
+	      $("entity-workorder-save").disabled = locked;
+	      $("entity-workorder-clear").disabled = locked;
+	    }
 	    async function openEntityManage(name) {
 	      const backdrop = $("entity-manage-backdrop");
 	      if (!backdrop.hidden) closeEntityManage();
@@ -5940,6 +6030,10 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      // A modal over the Accounts page (round 3 §12): nothing behind it is hidden or scrolled.
 	      backdrop.hidden = false;
 	      state.manageRelease = bindAccountModal(backdrop, closeEntityManage);
+	      // Every panel shows the console's loading visual (never the previous entity's values, never
+	      // a blank) until its own read answers; each loader below replaces it with data or its error.
+	      // What writes is unavailable until then (entityManageReset).
+	      entityManageReset();
 	      // R16.5: who may change its settings decides what renders, so it is read first.
 	      await loadEntityAccess(name, token);
 	      if (manageStale(token)) return;
@@ -5970,8 +6064,14 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        _scheduleLivePoll(name, token);
 	      }, 5000);
 	    }
+	    // THE rule of the entity window: every function that awaits and then paints, enables a control or
+	    // sends takes the window's generation first (`const token = state.manageToken`, bumped by every
+	    // open and close), passes it to every reload it triggers, and asks this before each such act, on
+	    // success and on failure. An answer of the entity opened before never paints in, enables a
+	    // control of, or causes a request to the entity opened now. A reload called without a token
+	    // paints nothing (it used to paint whatever window was open).
 	    function manageStale(token) {
-	      return token !== undefined && token !== state.manageToken;
+	      return token !== state.manageToken;
 	    }
 	    function _entOut(id, text) { const el = $(id); if (el) el.textContent = text; }
 	    async function loadEntityOverview(name, token) {
@@ -6113,12 +6213,15 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        // the line is for everyone else.
 	        _entOut("entity-substrate-current", entityCanConfigure() ? "" : entityMindLine(s));
 	        renderEntityMindPicker(name);
+	        $("entity-mind-picker").hidden = false;
 	      } catch (e) {
 	        if (manageStale(token)) return;
 	        _entOut("entity-substrate-current", "Mind unavailable: " + (e.message || e));
 	      }
 	    }
 	    async function entityMindChanged(name, next) {
+	      if (state.manageName !== name) return;  // a picker of a window that is no longer open
+	      const token = state.manageToken;
 	      state._entityMindValue = next;
 	      renderEntityMindPicker(name);
 	      const provider = String(next.provider || "").trim();
@@ -6136,10 +6239,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      inlineState("entity-substrate-out", "Saving…", "", 0);
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/substrate`, { method: "PUT", body: JSON.stringify(body) });
-	        if (state.manageName !== name) return;
+	        if (manageStale(token)) return;
 	        inlineState("entity-substrate-out", body.clear ? "Saved: it uses the Gateway default." : "Saved", "ok", 3000);
-	        await loadEntitySubstrate(name, state.manageToken);
+	        await loadEntitySubstrate(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-substrate-out", "Not saved: " + String(e.message || e), "error");
 	      }
 	    }
@@ -6194,6 +6298,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        }
 	        _entOut("entity-voice-current", line);
 	        renderEntityVoicePicker(name);
+	        $("entity-voice-picker").hidden = false;
+	        $("entity-voice-audition").disabled = false;
 	      } catch (e) {
 	        if (manageStale(token)) return;
 	        _entOut("entity-voice-current", "Voice unavailable: " + (e.message || e));
@@ -6209,6 +6315,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      return first || "";
 	    }
 	    async function entityVoiceChanged(name, next) {
+	      if (state.manageName !== name) return;  // a picker of a window that is no longer open
+	      const token = state.manageToken;
 	      state._entityVoiceValue = next;
 	      renderEntityVoicePicker(name);
 	      const provider = String(next.provider || "").trim();
@@ -6222,15 +6330,18 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        return; // a provider alone is not a voice yet
 	      } else {
 	        const model = String(next.model || "").trim() || await entityVoiceModelFor(provider);
-	        if (!model) { _entOut("entity-voice-out", `Not saved: ${provider} lists no speech model to speak this voice with.`); return; }
+	        if (!model) { if (!manageStale(token)) _entOut("entity-voice-out", `Not saved: ${provider} lists no speech model to speak this voice with.`); return; }
 	        body = { provider, model, voice };
 	      }
 	      try {
+	        // The choice was made for `name`: it is saved for that entity even when its window was left
+	        // meanwhile; only what is painted is this window's.
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/voice`, { method: "PUT", body: JSON.stringify(body) });
-	        if (state.manageName !== name) return;
+	        if (manageStale(token)) return;
 	        _entOut("entity-voice-out", body.clear ? "Saved: it uses the Gateway default voice." : `Saved: it speaks with ${body.provider} · ${body.voice}.`);
-	        await loadEntityVoice(name, state.manageToken);
+	        await loadEntityVoice(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        _entOut("entity-voice-out", "Not saved: " + String(e.message || e));
 	      }
 	    }
@@ -6239,6 +6350,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      if (!name) return;
 	      const btn = $("entity-voice-audition");
 	      if (btn.disabled) return;
+	      const token = state.manageToken;  // a sample that arrives after another entity was opened is dropped
 	      // The sample speaks the picker's CURRENT choice; on Gateway default
 	      // the entity's own TTS route resolves the default voice.
 	      const pick = state._entityVoiceValue || {};
@@ -6246,6 +6358,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const voice = String(pick.voice || pick.profile || "").trim();
 	      const model = provider ? (String(pick.model || "").trim() || await entityVoiceModelFor(provider)) : "";
 	      const out = $("entity-voice-out");
+	      if (manageStale(token)) return;
 	      btn.disabled = true;
 	      _entOut("entity-voice-out", "Synthesizing… (up to 25s)");
 	      const started = Date.now();
@@ -6258,6 +6371,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        if (model) body.model = model;
 	        if (voice) body.voice = voice;
 	        const res = await api(`/api/gateway/entities/${encodeURIComponent(name)}/voice/tts`, { slow: true, method: "POST", body: JSON.stringify(body) });
+	        if (manageStale(token)) return;
 	        const sec = ((Date.now() - started) / 1000).toFixed(1);
 	        out.textContent = "";
 	        const line = document.createElement("div");
@@ -6268,13 +6382,14 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        out.append(line);
 	        renderSandboxArtifact(out, { runId: res.run_id, ref: res.audio_artifact, mode: "audio", label: "Audition audio" });
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        out.textContent = "";
 	        const line = document.createElement("div");
 	        line.className = "message error";
 	        line.textContent = "No sample: " + (e.message || e);
 	        out.append(line);
 	      } finally {
-	        btn.disabled = false;
+	        if (!manageStale(token)) btn.disabled = false;
 	      }
 	    }
 	    // ---- Work order (the work-phase lane's operator write surface).
@@ -6292,9 +6407,27 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        $("entity-workorder-save").textContent = w.active ? "Give this task instead" : "Give this task";
 	        const hist = $("entity-workorder-history");
 	        if (hist) hist.textContent = w.done_history || "No finished tasks yet.";
+	        entityWorkOrderLocked(false);
 	      } catch (e) {
 	        if (manageStale(token)) return;
-	        _entOut("entity-workorder-current", "Work order unavailable: " + (e.message || e));
+	        // Not read: nothing to show, nothing to save over what could not be read, and a way to
+	        // read it again without closing the window (also after a save whose re-read failed).
+	        const line = $("entity-workorder-current");
+	        line.textContent = "Work order unavailable: " + (e.message || e) + " ";
+	        const again = document.createElement("button");
+	        again.type = "button";
+	        again.className = "secondary";
+	        again.id = "entity-workorder-retry";
+	        again.textContent = "Try again";
+	        again.onclick = () => {
+	          if (manageStale(token)) return;
+	          loadingNote(line, "Reading its work order…");
+	          loadEntityWorkOrder(name, token);
+	        };
+	        line.append(again);
+	        $("entity-workorder-text").value = "";
+	        _entOut("entity-workorder-history", "");
+	        entityWorkOrderLocked(true);
 	      }
 	    }
 	    async function entityWorkOrderSave() {
@@ -6303,14 +6436,18 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const order = $("entity-workorder-text").value.trim();
 	      if (!order) { inlineState("entity-workorder-out", "Write the task first.", "error"); return; }
 	      const btn = $("entity-workorder-save");
+	      // This window's generation: an answer that arrives after another entity was opened paints
+	      // nothing there and gives no button back (that window's own reads decide).
+	      const token = state.manageToken;
 	      btn.disabled = true;
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/work-order`, { method: "PUT", body: JSON.stringify({ order }) });
+	        if (manageStale(token)) return;
 	        inlineState("entity-workorder-out", "Given: it starts on this task at its next day.", "ok", 6000);
-	        await loadEntityWorkOrder(name, state.manageToken);
+	        await loadEntityWorkOrder(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-workorder-out", "Not given: " + String(e.message || e), "error");
-	      } finally {
 	        btn.disabled = false;
 	      }
 	    }
@@ -6318,14 +6455,16 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const name = state.manageName;
 	      if (!name) return;
 	      const btn = $("entity-workorder-clear");
+	      const token = state.manageToken;
 	      btn.disabled = true;
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/work-order`, { method: "PUT", body: JSON.stringify({ clear: true }) });
+	        if (manageStale(token)) return;
 	        inlineState("entity-workorder-out", "Ended: the task is kept under Finished tasks, and personal time returns at its next day.", "ok", 6000);
-	        await loadEntityWorkOrder(name, state.manageToken);
+	        await loadEntityWorkOrder(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-workorder-out", "Not ended: " + String(e.message || e), "error");
-	      } finally {
 	        btn.disabled = false;
 	      }
 	    }
@@ -6408,6 +6547,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      } catch (e) {
 	        if (manageStale(token)) return;
 	        $("entity-prompt-layers").textContent = "Instructions unavailable: " + (e.message || e);
+	        _entOut("entity-prompt-preview", "");
 	      }
 	    }
 	    async function loadEntityEmbedding(name, token) {
@@ -6446,7 +6586,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const armed = Boolean(grant.armed);
 	      const running = Boolean(loop.running);
 	      const stopped = cog.liveness === "stopped";
-	      afSwitchSet(sw, { checked: armed || running, reason: stopped && !(armed || running) ? "Stopped: turn Active on in its Accounts row first." : "" });
+	      if (sw.getAttribute("aria-busy") !== "true") {
+	        afSwitchSet(sw, { checked: armed || running, reason: stopped && !(armed || running) ? "Stopped: turn Active on in its Accounts row first." : "" });
+	      }
 	      let posture;
 	      if (armed && running && loop.stop_requested) posture = "Stopping at the end of its current step.";
 	      else if (armed && running && String(loop.phase || "") === "day") posture = "On: taking steps now, spending tokens.";
@@ -6520,6 +6662,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	              await api(`/api/gateway/entities/${encodeURIComponent(name)}/candidates/${encodeURIComponent(c.record_id)}/${mode}`, { method: "POST", body: JSON.stringify(body) });
 	              await loadEntityCandidates(name, token);
 	            } catch (e) {
+	              if (manageStale(token)) return;
 	              outEl.className = "inline-state error entity-cand-out";
 	              outEl.textContent = (mode === "promote" ? "Not kept: " : "Not rejected: ") + String(e.message || e);
 	            } finally {
@@ -6530,6 +6673,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          list.append(row);
 	        });
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        // Candidates are garnish on the overview — a failed read hides the box.
 	        const box = $("entity-candidates-box");
 	        if (box) box.classList.add("hidden");
@@ -6607,6 +6751,12 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        _entOut("entity-cognition-line", "live state unavailable: " + (e.message || e));
 	        _entOut("entity-state-current", "live state unavailable: " + (e.message || e));
 	        _entOut("entity-loop-status", "live state unavailable: " + (e.message || e));
+	        $("entity-live-line").textContent = "";
+	        for (const id of ["entity-state-awake", "entity-owntime-toggle"]) {
+	          // afSwitchSet without `busy` removes aria-busy: a switch whose own action is still on its
+	          // way is left alone (its handler repaints it when the action answers).
+	          if ($(id).getAttribute("aria-busy") !== "true") afSwitchSet($(id), { reason: "Its state could not be read." });
+	        }
 	        _paintDrives({}); // stale bars on a failed read = the incident class
 	        return;
 	      }
@@ -6713,6 +6863,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      // The Awake switch's two directions. Sleep first asks inline (it closes an open
 	      // visit); the switch only moves once the gateway answered (the live read paints it).
 	      const name = state.manageName; if (!name) return false;
+	      const token = state.manageToken;
 	      const reason = ($("entity-state-reason").value || "").trim();
 	      const dream = target === "asleep" && $("entity-state-dream").checked;
 	      const sw = $("entity-state-awake");
@@ -6721,6 +6872,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        const r = await api(`/api/gateway/entities/${encodeURIComponent(name)}/state`, {
 	          method: "POST", body: JSON.stringify({ state: target, reason, dream }),
 	        });
+	        if (manageStale(token)) return true;
 	        const bits = [target === "asleep" ? `Asleep${dream ? ", with a dream pass" : ""}.` : "Awake."];
 	        if (r && (r.closed_visit || r.closed_visit_run)) {
 	          bits.push("The open visit was closed.");
@@ -6731,10 +6883,17 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        }
 	        inlineState("entity-state-out", bits.join(" "), "ok", 6000);
 	      } catch (e) {
+	        if (manageStale(token)) return true;
 	        inlineState("entity-state-out", (target === "asleep" ? "Still awake: " : "Still asleep: ") + String(e.message || e), "error");
 	      } finally {
-	        afSwitchSet(sw, { busy: false });
-	        await Promise.all([loadEntityOverview(name), refreshEntityLive(name), loadEntities()]).catch(() => {});
+	        // Another entity's window by now: its switch and its panels are its own (the roster below
+	        // the window is everyone's and is read again either way).
+	        if (manageStale(token)) {
+	          loadEntities();
+	        } else {
+	          afSwitchSet(sw, { busy: false });
+	          await Promise.all([loadEntityOverview(name, token), refreshEntityLive(name, token), loadEntities()]).catch(() => {});
+	        }
 	      }
 	      return true;
 	    }
@@ -6756,8 +6915,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      // revoke. Semantics from the RENDERED server truth; the response
 	      // never paints the switch — only the next live read does.
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      const sw = $("entity-owntime-toggle");
 	      if (sw.getAttribute("aria-disabled") === "true" || sw.getAttribute("aria-busy") === "true") return;
+	      // The decision is taken from THIS window's own live read (state._cog is dropped when a window
+	      // opens and only a read of its own generation fills it); every request below names `name`.
 	      const cog = state._cog || {};
 	      const running = Boolean(cog.loop && cog.loop.running);
 	      const armed = Boolean(cog.personal && cog.personal.armed);
@@ -6772,6 +6934,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	            await api(`/api/gateway/entities/${encodeURIComponent(name)}/loop/stop`, { method: "POST", body: JSON.stringify({ mode: "graceful", reason }) });
 	          }
 	          if (armed) await put("disabled");
+	          if (manageStale(token)) return;
 	          inlineState("entity-loop-out", "Personal time is off: it stops at the end of its current step.", "ok", 6000);
 	        } else {
 	          const body = {};
@@ -6788,67 +6951,93 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	            await put("timer", new Date(Date.now() + hours * 3600 * 1000).toISOString());
 	          }
 	          await api(`/api/gateway/entities/${encodeURIComponent(name)}/loop/start`, { method: "POST", body: JSON.stringify(body) });
+	          if (manageStale(token)) return;
 	          inlineState("entity-loop-out", timed ? `Personal time is on for ${hours} h.` : "Personal time is on.", "ok", 6000);
 	        }
 	      } catch (e) {
 	        // The B2 refusal contract: {reason_code, message, loop} — speak the
 	        // message verbatim; the live repaint below adopts the real status,
 	        // so the click that revealed staleness paints the truth.
-	        inlineState("entity-loop-out", "Personal time unchanged: " + String((e.detail && e.detail.message) || e.message || e), "error");
+	        if (!manageStale(token)) inlineState("entity-loop-out", "Personal time unchanged: " + String((e.detail && e.detail.message) || e.message || e), "error");
 	      } finally {
-	        afSwitchSet(sw, { busy: false });
-	        try { await refreshEntityLive(name); } catch {}
+	        if (!manageStale(token)) {
+	          afSwitchSet(sw, { busy: false });
+	          try { await refreshEntityLive(name, token); } catch {}
+	        }
 	      }
 	    }
 	    async function entityLoopFreeze() {
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      const reason = ($("entity-state-reason").value || "").trim();
 	      const btn = $("entity-freeze-now");
 	      btn.disabled = true;
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/loop/stop`, { method: "POST", body: JSON.stringify({ mode: "freeze", reason: reason || "console emergency freeze" }) });
+	        if (manageStale(token)) { loadEntities(); return; }
 	        $("entity-freeze-confirm").hidden = true;
 	        inlineState("entity-state-out", "Frozen: its process was killed and it is stopped. Turn Active on in its Accounts row to bring it back.", "ok", 0);
 	        _resetChatUi(); // freeze tears down any open visit without reflection
-	        await Promise.all([loadEntityOverview(name), refreshEntityLive(name), loadEntities()]).catch(() => {});
+	        await Promise.all([loadEntityOverview(name, token), refreshEntityLive(name, token), loadEntities()]).catch(() => {});
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-state-out", "Not frozen: " + String(e.message || e), "error");
 	      } finally {
-	        btn.disabled = false;
+	        if (!manageStale(token)) btn.disabled = false;
 	      }
 	    }
-	    async function entityToolsSave() {
+	    // What the tools grid says NOW, for the entity whose window is open: taken when a box is ticked,
+	    // so the save half a second later is that entity's and that grid's, whatever window is open then.
+	    function entityToolsCapture() {
 	      // Auto-save (round 3): each tick saves the phases that changed. A phase with
 	      // every box cleared follows the "Empty phase means no tools" switch: on = an
 	      // explicit empty grant, off = back to the framework's default tools (null).
-	      const name = state.manageName; if (!name) return;
+	      const name = state.manageName; if (!name) return null;
 	      const policy = readMatrix($("entity-manage-matrix"));
-	      if (!Object.keys(policy).length) return;
+	      if (!Object.keys(policy).length) return null;
 	      const cleared = Object.keys(policy).filter((p) => policy[p] === null);
 	      const denyAll = afSwitchChecked($("entity-tools-denyall"));
 	      if (denyAll) for (const p of cleared) policy[p] = [];
-	      inlineState("entity-tools-out", "Saving…", "", 0);
+	      return { name, token: state.manageToken, policy, cleared, denyAll };
+	    }
+	    async function entityToolsSave(save = entityToolsCapture()) {
+	      if (!save) return;
+	      const { name, token, policy, cleared, denyAll } = save;
+	      if (!manageStale(token)) inlineState("entity-tools-out", "Saving…", "", 0);
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/tool-policy`, { method: "PUT", body: JSON.stringify({ policy }) });
-	        if (state.manageName !== name) return;
+	        if (manageStale(token)) return;
 	        const note = cleared.length
 	          ? (denyAll ? ` ${cleared.join(", ")}: no tools at all.` : ` ${cleared.join(", ")}: back to the default tools.`)
 	          : "";
 	        inlineState("entity-tools-out", "Saved." + note, "ok", cleared.length ? 8000 : 3000);
-	        await loadEntityToolPolicy(name);
+	        await loadEntityToolPolicy(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-tools-out", "Not saved: " + String(e.message || e), "error");
-	        await loadEntityToolPolicy(name);
+	        await loadEntityToolPolicy(name, token);
 	      }
 	    }
 	    let _entityToolsTimer = null;
+	    let _entityToolsPending = null;
 	    function entityToolsChanged() {
+	      _entityToolsPending = entityToolsCapture();
 	      if (_entityToolsTimer) clearTimeout(_entityToolsTimer);
-	      _entityToolsTimer = setTimeout(() => { _entityToolsTimer = null; entityToolsSave(); }, 500);
+	      _entityToolsTimer = setTimeout(entityToolsFlush, 500);
+	    }
+	    // Send the tick that is still waiting, now: when its half second is over, and when the window is
+	    // closed, which opening another entity does first (it used to be dropped then, silently).
+	    function entityToolsFlush() {
+	      if (_entityToolsTimer) clearTimeout(_entityToolsTimer);
+	      _entityToolsTimer = null;
+	      const save = _entityToolsPending;
+	      _entityToolsPending = null;
+	      if (save) entityToolsSave(save);
 	    }
 	    async function entityPromptSave() {
 	      // Auto-save (round 3): a layer saves when the field is left after a change.
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      const overlay = {};
 	      for (const ta of $("entity-prompt-layers").querySelectorAll("textarea")) {
 	        overlay[ta.dataset.layer] = ta.value || "";
@@ -6856,10 +7045,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      inlineState("entity-prompt-out", "Saving…", "", 0);
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/prompt`, { method: "PUT", body: JSON.stringify({ overlay }) });
-	        if (state.manageName !== name) return;
+	        if (manageStale(token)) return;
 	        inlineState("entity-prompt-out", "Saved", "ok", 3000);
-	        await loadEntityPrompt(name);
+	        await loadEntityPrompt(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-prompt-out", "Not saved: " + String(e.message || e), "error");
 	      }
 	    }
@@ -6871,6 +7061,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    async function entityReembed() {
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      const embedding_model = ($("entity-reembed-model").value || "").trim();
 	      const reason = ($("entity-reembed-reason").value || "").trim();
 	      const btn = $("entity-reembed-now");
@@ -6878,29 +7069,34 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      inlineState("entity-reembed-out", "Rebuilding…", "", 0);
 	      try {
 	        const r = await api(`/api/gateway/entities/${encodeURIComponent(name)}/reembed`, { method: "POST", body: JSON.stringify({ embedding_model, reason }) });
+	        if (manageStale(token)) return;
 	        $("entity-reembed-confirm").hidden = true;
 	        const n = r && (r.reembedded || r.count || r.records);
 	        inlineState("entity-reembed-out", n != null ? `Rebuilt: ${n} memories.` : "Rebuilt.", "ok", 0);
-	        await loadEntityEmbedding(name);
+	        await loadEntityEmbedding(name, token);
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-reembed-out", "Not rebuilt: " + String(e.message || e), "error");
 	      } finally {
-	        btn.disabled = false;
+	        if (!manageStale(token)) btn.disabled = false;
 	      }
 	    }
 	    async function entityVerify() {
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      const btn = $("entity-verify");
 	      btn.disabled = true;
-	      inlineState("entity-verify-out", "Checking…", "", 0);
+	      inlineState("entity-verify-out", "Checking…", "loading", 0);
 	      try {
 	        const v = await api(`/api/gateway/entities/${encodeURIComponent(name)}/verify`);
+	        if (manageStale(token)) return;
 	        if (v.ok || v.verified) inlineState("entity-verify-out", "Intact: nothing was altered.", "ok", 0);
 	        else inlineState("entity-verify-out", "Not intact: " + String(v.error || v.reason || v.message || JSON.stringify(v).slice(0, 200)), "error");
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        inlineState("entity-verify-out", "Not checked: " + String(e.message || e), "error");
 	      } finally {
-	        btn.disabled = false;
+	        if (!manageStale(token)) btn.disabled = false;
 	      }
 	    }
 
@@ -6961,10 +7157,14 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    async function entityChatOpen() {
 	      const name = state.manageName; if (!name) return;
+	      const token = state.manageToken;
 	      $("entity-chat-open").disabled = true;
 	      _entOut("entity-chat-status", "opening the visit (prelude + memory)…");
 	      try {
 	        const r = await api(`/api/gateway/entities/${encodeURIComponent(name)}/chat/open`, { method: "POST", body: "{}" });
+	        // Another entity's window by now: this visit is not its visit (it stays open on the
+	        // gateway for the entity it was opened for, as when its window is left during a visit).
+	        if (manageStale(token)) return;
 	        state.chatId = r.chat_id || "";
 	        state.chatEntity = name;
 	        $("entity-chat-transcript").textContent = "";
@@ -6973,12 +7173,15 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        if (Array.isArray(r.warnings) && r.warnings.length) bits.push(r.warnings.join(" | "));
 	        _entOut("entity-chat-status", bits.join(" — "));
 	        if (r.salvage && r.salvage.reply) chatLine(name, `(salvaged look-back) ${r.salvage.reply}`);
-	        try { await refreshEntityLive(name); } catch {} // yield state changed
+	        try { await refreshEntityLive(name, token); } catch {} // yield state changed
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        _entOut("entity-chat-status", String(e.message || e));
 	      } finally {
-	        $("entity-chat-open").disabled = false;
-	        chatUiState();
+	        if (!manageStale(token)) {
+	          $("entity-chat-open").disabled = false;
+	          chatUiState();
+	        }
 	      }
 	    }
 	    async function entityChatSend() {
@@ -7014,15 +7217,18 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    async function entityChatClose() {
 	      if (!state.chatId) return;
 	      const name = state.chatEntity || state.manageName;
+	      const token = state.manageToken;
 	      $("entity-chat-close").disabled = true;
 	      _entOut("entity-chat-status", "closing (reflection pass)…");
 	      try {
 	        await api(`/api/gateway/entities/${encodeURIComponent(name)}/chat/${encodeURIComponent(state.chatId)}/close`, { slow: true, method: "POST", body: JSON.stringify({ reflect: true }) });
+	        if (manageStale(token)) return;
 	        _entOut("entity-chat-status", "visit closed — reflection ran, the loop (if yielded) wakes.");
 	        state.chatId = "";
 	        state.chatEntity = "";
 	        state.chatBusy = false;  // a send still in flight belongs to the closed visit; its reply is dropped
 	      } catch (e) {
+	        if (manageStale(token)) return;
 	        // Clear only when the server says the session is already gone (a
 	        // 4xx not-open) — a FAILED close must keep the session marked open
 	        // with the retry affordance (a silent clear renders
@@ -7037,10 +7243,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          _entOut("entity-chat-status", "close FAILED — the visit is still open; retry: " + String(e.message || e));
 	        }
 	      } finally {
-	        $("entity-chat-close").disabled = false;
-	        chatUiState();
-	        const nm = state.manageName;
-	        if (nm) { try { await refreshEntityLive(nm); } catch {} }
+	        if (!manageStale(token)) {
+	          $("entity-chat-close").disabled = false;
+	          chatUiState();
+	          try { await refreshEntityLive(state.manageName, token); } catch {}
+	        }
 	      }
 	    }
 
@@ -7093,14 +7300,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      if (!body) return;
 	      // Loading row (a header-only table reads as
 	      // BROKEN while the size walk runs — say what is happening).
-	      body.textContent = "";
-	      const loadingTr = document.createElement("tr");
-	      const loadingTd = document.createElement("td");
-	      loadingTd.colSpan = 6;
-	      loadingTd.className = "empty";
-	      loadingTd.textContent = "Scanning execution planes…";
-	      loadingTr.append(loadingTd);
-	      body.append(loadingTr);
+	      tableLoadingRow(body, 6, "Scanning execution planes…");
 	      try {
 	        const filter = runtimesFilterFromHash();
 	        renderRuntimesFilter(filter);
@@ -7477,7 +7677,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     function inlineState(id, text, tone = "ok", holdMs = 2000) {
       const el = $(id);
       if (!el) return;
-      el.textContent = text || "";
+      if (tone === "loading") loadingNote(el, text); else el.textContent = text || "";
       el.className = `inline-state${tone ? ` ${tone}` : ""}`;
       if (el.__t) clearTimeout(el.__t);
       if (text && tone === "ok" && holdMs > 0 && typeof setTimeout === "function") el.__t = setTimeout(() => { el.textContent = ""; }, holdMs);
@@ -8742,7 +8942,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      $("log-modal-sub").textContent = `from ${home} — newest lines at the bottom`;
 	      $("log-modal-status").textContent = "";
 	      const pre = $("log-modal-pre");
-	      pre.textContent = "Reading tail…";
+	      loadingNote(pre, "Reading tail…");
 	      _openModal("log-modal-backdrop", closeLogModal);
 	      try {
 	        const maxBytes = $("log-modal-tail-size").value || "65536";
@@ -8947,7 +9147,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          // Blob-loaded: the content route serves no byte
 	          // ranges, so a direct <video src> fails on Safari; a typed Blob
 	          // object-URL plays everywhere and octet-stream retypes honestly.
-	          content.textContent = "Loading preview…";
+	          loadingNote(content, "Loading preview…");
 	          const res = await fetch(previewUrl, { credentials: "same-origin" });
 	          if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	          let blob = await res.blob();
@@ -8969,7 +9169,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	            content.textContent = `Too large to preview inline (${_fmtBytes(a.size_bytes)}) — use Open raw.`;
 	            return;
 	          }
-	          content.textContent = "Loading preview…";
+	          loadingNote(content, "Loading preview…");
 	          const { text, clipped } = await _fetchArtifactText(previewUrl);
 	          content.textContent = "";
 	          if (kind === "markdown") {
@@ -9130,7 +9330,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const raw = $("run-modal-raw");
 	      $("run-modal-title").textContent = `Run ${String(runId).slice(0, 12)}`;
 	      $("run-modal-sub").textContent = "";
-	      kv.textContent = "Loading run…";
+	      loadingNote(kv, "Loading run…");
 	      raw.textContent = "";
 	      _openModal("run-modal-backdrop", closeRunModal);
 	      try {
@@ -12889,7 +13089,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
           $("gateway-about-refresh").onclick = () => window.location.reload();
           $("gateway-about-check").onclick = async () => {
             $("gateway-about-check").disabled = true;
-            $("gateway-about-status").textContent = "Checking for updates…";
+            loadingNote($("gateway-about-status"), "Checking for updates…");
             await checkGatewayUpdate();
             renderGatewayAboutUpdate();
           };
@@ -12932,6 +13132,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        _gwMsg("");
 	      } catch (e) {
 	        _gwMsg("Gateway state unavailable: " + String(e.message || e), "error");
+	        // The pill never keeps its loading visual (or an older state) over a failed read.
+	        if (!state.hostRunner) { const pill = $("gateway-host-state"); if (pill) { pill.textContent = "Unavailable"; pill.className = "state-pill off"; } }
 	      }
 	      if (state.principal && state.principal.admin) {
 	        $("gateway-host-login-row").classList.remove("hidden");
@@ -13931,7 +14133,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
           status.className = "inline-state error";
         }
       };
-      list.textContent = "Reading the keys...";
+      loadingNote(list, "Reading the keys…");
       load();
       return box;
     }
@@ -14108,7 +14310,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       body.textContent = "";
       const wait = document.createElement("p");
       wait.className = "ui-empty";
-      wait.textContent = "Reading the preferences...";
+      loadingNote(wait, "Reading the preferences…");
       body.append(wait);
       accountsUi.preferencesFor = a;
       const backdrop = $("account-preferences-backdrop");
@@ -14304,7 +14506,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       if (!a) return;
       const list = $("account-logs-list");
       list.textContent = "";
-      inlineState("account-logs-message", "Loading…", "");
+      inlineState("account-logs-message", "Loading…", "loading", 0);
       let out;
       try {
         out = await api(`/api/gateway/${accountsAdmin() ? "admin" : "me"}/accounts/${encodeURIComponent(a.id)}/activity?limit=100&kind=${encodeURIComponent(accountsUi.logsKind)}`);
@@ -15648,7 +15850,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     function backlogSettingsMarkup() {
       const st = backlogSetStore;
       if (st.error && !st.data) return `<div class="ui-alert tone-err" role="alert"><strong>Could not read the Continuum settings.</strong><span>${esc(st.error)}</span></div>`;
-      if (!st.data) return `<div class="ui-empty">Reading the Continuum settings...</div>`;
+      if (!st.data) return uiLoading("Reading the Continuum settings…");
       const admin = !!st.data.writable;
       const rows = BACKLOG_SET_KEYS.map((k) => [k, st.data[k]]).filter(([, r]) => r && typeof r === "object");
       let out = `<div class="ui-backlog-settings" data-backlog-settings>`;
@@ -15685,6 +15887,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     }
     function backlogSettingsRender() { if (backlogSetStore.el) backlogSetStore.el.innerHTML = backlogSettingsMarkup(); }
     async function backlogSettingsRefresh() {
+      // Nothing read yet (the first read, or a new try after a failed one): the loading visual, now.
+      if (!backlogSetStore.data) { backlogSetStore.error = ""; backlogSettingsRender(); }
       try {
         backlogSetStore.data = await api("/api/gateway/admin/runtime-config");
         backlogSetStore.error = "";
@@ -15956,7 +16160,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     }
     async function loadFirstRunWelcome() {
       const box = $("first-run-host-summary");
-      box.innerHTML = `<div class="ui-empty">Looking at this computer...</div>`;
+      box.innerHTML = `<div class="ui-empty" role="status"><span class="spin-inline" aria-hidden="true"></span>Looking at this computer…</div>`;
       let snap = null;
       try { snap = await api("/api/gateway/host/state"); } catch (err) {
         box.innerHTML = `<div class="ui-alert tone-warn" role="alert"><strong>This computer's summary is not available right now.</strong><span>${esc(String(err.message || err))}</span></div>`;
@@ -16002,7 +16206,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     }
     async function loadFirstRunModel() {
       const box = $("first-run-model-recommended");
-      box.innerHTML = `<p class="subtle">Checking the recommended starter models...</p>`;
+      box.innerHTML = `<p class="subtle" role="status">${loadingMarkup("Checking the recommended starter models…")}</p>`;
       // Simple mode paints first, as a skeleton, while the recommendations load.
       dmUi.loading = true;
       renderFirstRunDefaultModels();
@@ -16216,7 +16420,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
         // The first paint of the step (operator 2026-10-29): Simple mode at once, a skeleton while
         // this computer's recommendations load; never the older layout first.
         return `<section class="dm-hero is-loading" aria-labelledby="dm-hero-title" aria-busy="true"><div class="dm-hero__text"><h3 id="dm-hero-title">Recommended for this computer</h3>`
-          + `<p>Reading what this computer can run…</p></div>`
+          + `<p role="status">${loadingMarkup("Reading what this computer can run…")}</p></div>`
           + `<button type="button" class="ui-btn is-primary dm-hero__btn" data-dm-recommended="1" disabled>Use recommended</button></section>`
           + `<div class="dm-groups">`
           + `<section class="dm-group" aria-labelledby="dm-in-title"><h4 id="dm-in-title">Input <span>what it understands</span></h4><div class="dm-badges">${DM_INPUTS.map(dmBadgeSkeleton).join("")}</div></section>`
@@ -16529,8 +16733,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
         const capRow = findDefaultRow(state.defaults, cap.route);
         const rowReadOnly = Boolean(capRow && defaultRowReadOnly(capRow));
         parts.push(`<section class="dm-choice__part"><h3>Other models that fit</h3>`
-          + (cap.catalog && !dmUi.catalog ? `<p class="muted">${esc(dmUi.catalogError || "Reading the catalog…")}</p>` : "")
-          + (cap.catalog && othersOrNull === null ? `<p class="muted">${esc(engineStore.error ? `Could not check the engines on this computer: ${engineStore.error}` : "Checking the engines on this computer…")}</p>` : "")
+          + (cap.catalog && !dmUi.catalog ? `<p class="muted">${dmUi.catalogError ? esc(dmUi.catalogError) : loadingMarkup("Reading the catalog…")}</p>` : "")
+          + (cap.catalog && othersOrNull === null ? `<p class="muted">${engineStore.error ? esc(`Could not check the engines on this computer: ${engineStore.error}`) : loadingMarkup("Checking the engines on this computer…")}</p>` : "")
           + (others.length ? `<ul class="dm-choice__list">${others.map((o, i) => `<li><span><b>${esc(o.name)}</b> <span class="muted">${esc([dmEngineName(o.provider, o.artifact), o.quant && o.quant !== "unknown" ? o.quant.replace("bit", "-bit") : "", o.bytes ? uiBytes(o.bytes) : "", o.installed ? "downloaded" : ""].filter(Boolean).join(" · "))}</span></span><button type="button" class="secondary" data-dmc="use-other" data-i="${i}"${dmUi.busy.has(cap.route) ? " disabled" : ""}>Use</button></li>`).join("")}</ul>` : "")
           // A read-only row (input.image covered by the text model) has no editor to open (review 1069).
           + (rowReadOnly ? "" : `<div class="modal-actions"><button type="button" class="secondary" data-dmc="any">All engines and models…</button></div>`) + `</section>`);
@@ -16566,20 +16770,21 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       const providers = dmUi.keyProviders || [];
       const head = `<section class="dm-choice__part"><h3>Or use an API key</h3><p class="muted">Billed by the provider per use. The gateway keeps the key as a provider connection (Providers page) and never shows it again.</p>`;
       if (!providers.length) {
-        const note = dmUi.keyProvidersError ? `The cloud providers could not be loaded: ${dmUi.keyProvidersError}` : (dmUi.keyProviders ? "This gateway's AbstractCore lists no cloud provider." : "Loading the cloud providers…");
-        return head + `<p class="inline-state ${dmUi.keyProvidersError ? "error" : ""}" role="status">${esc(note)}</p></section>`;
+        // Not loaded yet (no list, no error): the console's loading visual; else the outcome in words.
+        const note = dmUi.keyProvidersError ? esc(`The cloud providers could not be loaded: ${dmUi.keyProvidersError}`) : (dmUi.keyProviders ? esc("This gateway's AbstractCore lists no cloud provider.") : loadingMarkup("Loading the cloud providers…"));
+        return head + `<p class="inline-state ${dmUi.keyProvidersError ? "error" : ""}" role="status">${note}</p></section>`;
       }
       return head
         + `<div class="af-form"><div class="af-form__field"><label class="af-form__label" for="dm-key-family">Provider</label><select id="dm-key-family">${providers.map((f) => `<option value="${esc(f.id)}"${k.family === f.id ? " selected" : ""}>${esc(f.name)}</option>`).join("")}</select></div>`
         + (k.models && k.models.length
           ? `<div class="af-form__field"><label class="af-form__label" for="dm-key-model">Text model</label><select id="dm-key-model">${k.models.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select></div><div class="modal-actions"><button type="button" data-dmc="key-use">Use for text</button></div>`
           : `<div class="af-form__field"><label class="af-form__label" for="dm-key-value">API key</label><input id="dm-key-value" type="password" autocomplete="off" spellcheck="false"></div><div class="modal-actions"><button type="button" class="secondary" data-dmc="key-check">Check the key</button></div>`)
-        + `<p id="dm-key-message" class="inline-state ${esc(k.tone || "")}" role="status" aria-live="polite">${esc(k.message || "")}</p></div></section>`;
+        + `<p id="dm-key-message" class="inline-state ${esc(k.tone || "")}" role="status" aria-live="polite">${k.tone === "loading" ? loadingMarkup(k.message) : esc(k.message || "")}</p></div></section>`;
     }
     function dmKeySay(message, tone) {
       if (dmUi.choice) dmUi.choice.key = Object.assign({}, dmUi.choice.key || {}, { message, tone });
       const el = $("dm-key-message");
-      if (el) { el.textContent = message; el.className = `inline-state ${tone || ""}`; }
+      if (el) { if (tone === "loading") loadingNote(el, message); else el.textContent = message; el.className = `inline-state ${tone || ""}`; }
     }
     async function dmKeyCheck() {
       const family = $("dm-key-family").value;
@@ -16587,7 +16792,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       const apiKey = String($("dm-key-value").value || "").trim();
       if (!provider) return dmKeySay("Choose a provider first.", "error");
       if (!apiKey) return dmKeySay("Paste the API key first.", "error");
-      dmKeySay("Checking the key…");
+      dmKeySay("Checking the key…", "loading");
       let checked;
       try {
         checked = await dmKeyClient().checkKey(provider, apiKey);
@@ -16869,8 +17074,13 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       if (state.activeTab === "runtimes") loadRuntimes();  // data homes ride along inside loadRuntimes (cached)
       if (state.activeTab === "models") { loadHostState(); startHostStatePoll(); }
       if (state.activeTab === "catalog" || state.activeTab === "providers" || state.activeTab === "apps" || state.activeTab === "network" || state.activeTab === "openai") openCoreTab(state.activeTab);
+      // The Providers page's connections and the Multimodal page's defaults are read one after the
+      // other below: until its own answer (or error) arrives, each shows the console's loading visual.
+      if (!state.endpointProfilesLoaded) $("endpoint-profiles-table").innerHTML = `<tr><td colspan="6" class="empty" role="status">${loadingMarkup("Loading provider connections…")}</td></tr>`;
+      if (!state.defaultsLoaded) $("defaults-table").innerHTML = `<p class="section-note" role="status">${loadingMarkup("Loading the capability defaults…")}</p>`;
       try {
         await loadEndpointProfiles();
+        state.endpointProfilesLoaded = true;
       } catch (err) {
         const tbody = $("endpoint-profiles-table");
         tbody.textContent = "";
@@ -16887,7 +17097,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       try {
         const defaults = await api("/api/gateway/config/capability-defaults");
         await renderDefaults(defaults);
+        state.defaultsLoaded = true;
       } catch (err) {
+        if (!state.defaultsLoaded) $("defaults-table").textContent = "";
         $("defaults-message").textContent = String(err.message || err);
         $("defaults-message").className = "message error";
       }

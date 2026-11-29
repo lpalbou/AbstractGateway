@@ -1831,9 +1831,9 @@ Most-used:
     counted and the summed counters of every plane's run store (`shadow_mismatches` counts the
     listings where the index and the scan differed; 0 means the index would have answered every
     listing the same). Evidence: `src/abstractgateway/stores.py`.
-  - `--gc-tuning on|off` (default `on`): once the boot is done, freeze the objects it built and
-    raise the garbage collector's thresholds, so a full collection no longer pauses the gateway for
-    seconds; `off` keeps Python's defaults. `GET /api/health` reports what was applied under
+  - `--gc-tuning on|off` (default `on`): raise the garbage collector's thresholds when the boot
+    starts and, once it is done, freeze the objects it built, so a full collection no longer pauses
+    the gateway for seconds, while the runtimes are built or later; `off` keeps Python's defaults. `GET /api/health` reports what was applied under
     `gc_tuning`. Evidence: `src/abstractgateway/service.py`.
 
   An account's service (built at the first request of that account, and again when its runner

@@ -259,8 +259,11 @@ browser on this computer from one elsewhere on the network
 - **Account services built off the event loop** (`src/abstractgateway/service.py`): an account's
   service (its runtime, stores and runner) is built once in its own thread, however many requests
   wait for it; requests await the build, and a request that reaches a service still being built
-  answers `503 service_starting` with `Retry-After: 1`. After the boot, `serve --gc-tuning on`
-  freezes the objects the boot built and raises the garbage collector's thresholds.
+  answers `503 service_starting` with `Retry-After: 1`. A bundle file is compiled once per process:
+  the first runtime that reads it compiles it, every other runtime compiles a workflow's node
+  handlers the first time it is used (`hosts/bundle_host.py`). `serve --gc-tuning on` raises the
+  garbage collector's thresholds when the boot starts and freezes the objects the boot built once
+  it is done.
 - **Reading only what changed**: run listings come from AbstractRuntime's run index
   (`serve --run-index verify|trusted`); the runner's scan gate and the mail notification check
   compare the run store's and the ledger's change tokens instead of re-reading the folders; the

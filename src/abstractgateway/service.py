@@ -410,6 +410,10 @@ class ServicePrewarmMiddleware:
     # `/me` (routes/gateway.py `gateway_me`); `/me/accounts` (admin_accounts.list_my_accounts,
     # whose entity census reads the homes without the service: `_entity_registry`);
     # `/workspace/policy` (the gateway-wide policy file and the host's command sandbox state).
+    # NOT `/apps` (routes/apps.py `apps_overview`), although the apps are the gateway's: with the
+    # Entity app installed its card counts the caller's entities through their runtime
+    # (apps_manager.gateway_entities_count -> routes/entities._registry -> get_gateway_service),
+    # which off the wait would build that runtime inline in a worker thread.
     _NO_SERVICE_ROUTES = frozenset({
         ("GET", "/api/gateway/me"), ("GET", "/api/gateway/me/accounts"), ("GET", "/api/gateway/workspace/policy"),
     })
@@ -1347,10 +1351,36 @@ def gateway_boot_state() -> Dict[str, Any]:
 # leaves the interpreter's defaults alone. No environment variable. Only a
 # `serve` process tunes (the flag is recorded by the CLI, default on): an app
 # booted any other way (tests, embedding) keeps its garbage collector as is.
+#
+# The thresholds are raised when the boot STARTS (`raise_gc_thresholds_for_boot`,
+# owner report 2026-11-29), the freeze stays at its end. Building a runtime
+# allocates hundreds of thousands of objects that all stay alive (compiled
+# workflows, the run index): under Python's default thresholds each build ran
+# one to five full collections over everything built before it, 0.3 s each at
+# 2 million objects and growing with every runtime and every stored run
+# (measured: 0.3-0.6 s of a 1.0-1.5 s runtime build, and a pause of the whole
+# process each time, while people's first requests after a restart waited).
 # ---------------------------------------------------------------------------
 GC_TUNED_THRESHOLDS = (50_000, 50, 100)
 _gc_tuning_on: Optional[bool] = None  # None = not started by `serve`: never tune
 _gc_tuning_report: Dict[str, Any] = {}
+_gc_thresholds_before_boot: Optional[tuple] = None  # Python's own, kept for the report line
+
+
+def raise_gc_thresholds_for_boot() -> bool:
+    """`serve --gc-tuning on`: the tuned thresholds from the start of the boot, so building the
+    runtimes does not run full collections over what is already built. False (nothing touched)
+    with `--gc-tuning off` or in a process not started by `serve`."""
+    global _gc_thresholds_before_boot
+    import gc
+
+    if not _gc_tuning_on:
+        return False
+    before = tuple(gc.get_threshold())
+    if before != GC_TUNED_THRESHOLDS:
+        _gc_thresholds_before_boot = before
+        gc.set_threshold(*GC_TUNED_THRESHOLDS)
+    return True
 
 
 def set_gc_tuning(on: bool, *, source: str = "serve") -> None:
@@ -1376,6 +1406,8 @@ def apply_gc_tuning(on: Optional[bool] = None) -> Dict[str, Any]:
 
     enabled = bool(_gc_tuning_on) if on is None else bool(on)
     before = tuple(gc.get_threshold())
+    if enabled and before == GC_TUNED_THRESHOLDS and _gc_thresholds_before_boot is not None:
+        before = _gc_thresholds_before_boot  # raised when the boot started: report Python's own
     if not enabled:
         line = "gc: tuning off (--gc-tuning off): thresholds %s left as they are, nothing frozen" % "/".join(map(str, before))
         out: Dict[str, Any] = {"applied": False, "thresholds_before": before, "thresholds": before,
@@ -1429,6 +1461,7 @@ def begin_gateway_boot() -> None:
     _boot_state = "starting"
     _boot_error = None
     _boot_done.clear()
+    raise_gc_thresholds_for_boot()  # before anything is built (gc tuning block above)
     cancel = threading.Event()
 
     def _boot() -> None:

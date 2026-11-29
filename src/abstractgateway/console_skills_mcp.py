@@ -304,6 +304,8 @@ SKILLS_MCP_JS = r"""
       loadMcpList();
     }
     async function loadSkillsList() {
+      // Nothing listed yet (the first read, or a retry after a failed one): the loading row, now.
+      if (!skmcp.skills) { skmcp.skillsError = ""; renderSkillsList(); }
       try {
         skmcp.skills = await api(`/api/gateway/skills${skmcp.skillsArchived ? "?include_archived=1" : ""}`);
         skmcp.skillsError = "";
@@ -319,12 +321,13 @@ SKILLS_MCP_JS = r"""
         body.innerHTML = `<tr><td colspan="6" class="skmcp-empty">Could not list the skills: ${esc(skmcp.skillsError)}</td></tr>`;
         return;
       }
-      if (!skmcp.skills) { body.innerHTML = `<tr><td colspan="6" class="skmcp-empty">Reading the skills...</td></tr>`; return; }
+      if (!skmcp.skills) { body.innerHTML = `<tr><td colspan="6" class="skmcp-empty" role="status">${loadingMarkup("Reading the skills…")}</td></tr>`; return; }
       body.innerHTML = skillsRowsMarkup(skmcp.skills.skills || [], { admin: skmcpAdmin(), search: skmcp.search });
       const warn = (skmcp.skills.warnings || []).filter((w) => !String(w).startsWith("#FALLBACK"));
       $("skills-warnings").textContent = warn.join(" ");
     }
     async function loadMcpList() {
+      if (!skmcp.mcp) { skmcp.mcpError = ""; renderMcpList(); }
       try {
         skmcp.mcp = await api("/api/gateway/mcp/servers");
         skmcp.mcpError = "";
@@ -337,7 +340,7 @@ SKILLS_MCP_JS = r"""
       const body = $("mcp-table");
       if (!body) return;
       if (skmcp.mcpError) { body.innerHTML = `<tr><td colspan="5" class="skmcp-empty">Could not list the MCP servers: ${esc(skmcp.mcpError)}</td></tr>`; return; }
-      if (!skmcp.mcp) { body.innerHTML = `<tr><td colspan="5" class="skmcp-empty">Reading the MCP servers...</td></tr>`; return; }
+      if (!skmcp.mcp) { body.innerHTML = `<tr><td colspan="5" class="skmcp-empty" role="status">${loadingMarkup("Reading the MCP servers…")}</td></tr>`; return; }
       // The truth sentence comes from the gateway (agents_note), never a client-side claim.
       $("mcp-truth").textContent = String(skmcp.mcp.agents_note || "");
       body.innerHTML = mcpRowsMarkup(skmcp.mcp.servers || [], { admin: skmcpAdmin(), archived: skmcp.mcpArchived, pending: skmcp.agentsPending });
@@ -431,7 +434,7 @@ SKILLS_MCP_JS = r"""
       closeSkillModal();
       const backdrop = $("skill-modal-backdrop");
       $("skill-modal-title").textContent = `Skill — ${name}`;
-      $("skill-modal-body").innerHTML = `<p class="skmcp-empty">Reading ${esc(name)}...</p>`;
+      $("skill-modal-body").innerHTML = `<p class="skmcp-empty" role="status">${loadingMarkup(`Reading ${name}…`)}</p>`;
       $("skill-modal-note").textContent = "";
       $("skill-modal-actions").textContent = "";
       backdrop.hidden = false;
