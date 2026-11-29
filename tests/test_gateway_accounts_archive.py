@@ -44,6 +44,8 @@ def world(gateway, monkeypatch):
     app.include_router(entities_router, prefix="/api")
     registry = EntityRegistry(data_dir=gateway["data_dir"], embedder_factory=lambda: None)
     monkeypatch.setattr(entities_routes, "_registry", lambda: registry)
+    # The Accounts census reads the same registry (admin_accounts lists without building a runtime).
+    monkeypatch.setattr("abstractgateway.admin_accounts._entity_registry", lambda: registry)
     c = TestClient(app)
     _rec, admin_token = GatewayUserRegistry().create_user(user_id="admin", roles=["admin", "user"], runtime_id="default")
     admin = {"Authorization": f"Bearer {admin_token}"}

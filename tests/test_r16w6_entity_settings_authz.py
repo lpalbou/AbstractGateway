@@ -92,6 +92,8 @@ def world(gateway, monkeypatch):
     app.include_router(entity_replay_router, prefix="/api")
     registry = EntityRegistry(data_dir=gateway["data_dir"], embedder_factory=lambda: None)
     monkeypatch.setattr(entities_routes, "_registry", lambda: registry)
+    # The Accounts census reads the same registry (admin_accounts lists without building a runtime).
+    monkeypatch.setattr("abstractgateway.admin_accounts._entity_registry", lambda: registry)
     monkeypatch.setattr(replay_routes, "_registry", lambda: registry)
     real_offered_text_models = esa.offered_text_models
     # The lists the pickers show a member (GET /discovery/providers/{p}/models, GET /voice/voices).

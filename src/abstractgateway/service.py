@@ -318,6 +318,29 @@ def _resolved_service_target() -> tuple[str, Optional[GatewayService], Any]:
     return _GLOBAL_SERVICE_KEY, _service, _build_global_service
 
 
+def current_service_if_ready() -> Optional[GatewayService]:
+    """The service `get_gateway_service()` resolves to for this context when it exists and is
+    fully set up, else None. Never builds and never takes `_service_lock`."""
+    return _resolved_service_target()[1]
+
+
+def current_plane_data_dir() -> Path:
+    """The data dir of the runtime `get_gateway_service()` resolves to for this context (the
+    service's own `config.data_dir`), computed WITHOUT building that service: what a read of the
+    person's files (their entity homes) needs while their runtime is still to be built."""
+    if gateway_multi_user_enabled():
+        principal = current_gateway_principal()
+        target = None
+        if principal is not None:
+            owner = _ENTITY_PLANE_OWNER.get()
+            target = owner if (owner is not None and principal.is_admin()) else principal
+        else:
+            target = _default_runtime_principal()
+        if target is not None:
+            return Path(_config_for_principal(target).data_dir)
+    return Path(GatewayHostConfig.from_env().data_dir)
+
+
 async def ensure_gateway_service() -> GatewayService:
     """The service `get_gateway_service()` resolves to for this context, built off the loop
     (awaited, never blocking it). Returns at once when it exists."""
@@ -380,6 +403,16 @@ class ServicePrewarmMiddleware:
 
     # Paths that never touch a service (health peeks, never builds; static pages).
     _SKIP_PREFIXES = ("/api/health", "/console", "/docs", "/redoc", "/openapi.json", "/favicon")
+    # Routes that read only the account record (users.json) and the person's files, never
+    # their runtime: they answer at once instead of waiting for that runtime to be built (a
+    # build that queues under `_service_lock` behind the boot's warm-up of every plane, owner
+    # report 2026-11-29: the console's first screen and its Accounts tab waited seconds).
+    # `/me` (routes/gateway.py `gateway_me`); `/me/accounts` (admin_accounts.list_my_accounts,
+    # whose entity census reads the homes without the service: `_entity_registry`);
+    # `/workspace/policy` (the gateway-wide policy file and the host's command sandbox state).
+    _NO_SERVICE_ROUTES = frozenset({
+        ("GET", "/api/gateway/me"), ("GET", "/api/gateway/me/accounts"), ("GET", "/api/gateway/workspace/policy"),
+    })
 
     async def __call__(self, scope, receive, send):  # noqa: ANN001 - ASGI signature
         if scope.get("type") not in ("http", "websocket"):
@@ -388,6 +421,11 @@ class ServicePrewarmMiddleware:
         # Every path that can reach a service (round 3, backlog 1054): /api/gateway, the other
         # /api routers, /v1, /apps. The rule used to cover /api/gateway alone.
         if path in ("", "/") or path.startswith(self._SKIP_PREFIXES):
+            return await self._app(scope, receive, send)
+        if (str(scope.get("method") or "GET").upper(), path.rstrip("/") or "/") in self._NO_SERVICE_ROUTES:
+            # Still "pre-warm active": should one of them ever miss a service, it answers 503
+            # "starting" and the build runs off the loop, never inline on it (`_miss_on_loop`).
+            _PREWARM_ACTIVE.set(True)
             return await self._app(scope, receive, send)
         try:
             # Boot gate (c4063 follow-up): while the background boot runs,

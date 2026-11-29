@@ -96,6 +96,10 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
   `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
   account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
   terminal app stay an admin's.
+- **Your account answers at once after a restart** (`service.py`, `admin_accounts.py`): `GET /me`, `GET /me/accounts`
+  and `GET /workspace/policy` waited for the person's whole runtime to be built (and for the gateway's start to
+  finish) although they read only the account and its files: about 5 s on a test gateway with 300 runs, now about
+  half a second. The runtime is still built when something that needs it is asked.
 - **The Accounts page shows that it is loading** (`console.py`): the console's loading row until the list
   arrives, a sentence in the table when it cannot be loaded, and the tint legend only with the rows; the list is
   requested right after sign-in, no longer behind the provider settings, and an admin's two lists at once.
