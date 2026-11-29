@@ -1857,6 +1857,9 @@ class TuiSpec:
         return f"https://github.com/{self.repo}/releases" if self.repo else None
 
 
+# The first AbstractCode that signs in by itself with the local terminal credential
+# (local_terminal.py, gateway 0.25.0): an older one would not, so the card does not say it does.
+LOCAL_TERMINAL_MIN_CODE = "0.16.0"
 CODE_TUI = TuiSpec(
     id="code",
     name="Code",
@@ -3827,22 +3830,26 @@ class AppsManager:
             launch_available, launch_blocked = False, f"{tui.name}'s terminal app is not installed on this computer."
         elif not local:
             launch_available, launch_blocked = False, "Your browser is on another computer: a terminal can only open on the gateway's own screen. Copy the command instead."
-        elif not admin:
-            launch_available, launch_blocked = False, "Only an admin can open a terminal on the gateway computer. Copy the command instead."
         else:
+            # Anyone signed in, at the gateway's own screen: the terminal app opens signed in as
+            # THEM (one-time handover, `issue_tui_token` acts as the caller, never more).
             launch_available, launch_blocked = True, None
         # The full path when this computer's copy is not reachable by name
         # (<data>/apps/bin, or ~/.cargo/bin missing from PATH).
         here = local and installed and not self.runs_by_name(st["path"])
-        # The local terminal credential (local_terminal.py): typed in a
-        # terminal on this computer, AbstractCode signs in by itself.
-        local_terminal_line = None
-        if tui.id == CODE_TUI.id and installed and local:
+        # The local terminal credential (local_terminal.py): typed in a terminal on this computer,
+        # AbstractCode signs in by itself as default/admin. Said to an admin only (it names the
+        # admin account), and only when it is true: the installed AbstractCode knows the
+        # credential (LOCAL_TERMINAL_MIN_CODE or newer) and the credential is active.
+        local_terminal_note = None
+        if tui.id == CODE_TUI.id and installed and local and admin and parse_version(st["version"]) is not None and not version_newer(LOCAL_TERMINAL_MIN_CODE, st["version"]):
             from . import local_terminal
 
             if local_terminal.active():
-                run = st["path"] if here else tui.binary
-                local_terminal_line = f"A terminal on this computer runs {run} with nothing to set up: it signs in as the gateway's admin account."
+                local_terminal_note = {
+                    "sentence": f"A terminal on this computer runs {tui.binary} with nothing to set up: it signs in as the gateway's admin account.",
+                    "path": st["path"] if here else None,  # not on PATH: the console names where it is
+                }
         return {
             "kind": "tui",
             "name": f"{tui.name} in the terminal",
@@ -3863,7 +3870,7 @@ class AppsManager:
             "launch_mode": "terminal" if launch_available else "copy",
             "command": tui_command(tui, gw, binary=st["path"] if here else None),
             "signin_command": None if launch_available else f"{tui.binary} login {tui.gateway_flag} {gw} --token <your token>",
-            "local_terminal": local_terminal_line,
+            "local_terminal": local_terminal_note,
             "active_job": job.to_dict() if job is not None else None,
         }
 

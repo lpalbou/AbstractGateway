@@ -44,7 +44,7 @@ Every row carries `status_control`, the card's status badge as a control
 Terminal apps: each app row carries `interfaces[]` (kind "web"
 and, for Code, kind "tui"). `POST /{id}/install-tui` installs a prebuilt
 terminal app (admin, same "allow engine install" rule). `POST /{id}/launch-tui`
-(admin) opens it in a new terminal window ON THE GATEWAY MACHINE, only when
+(any signed-in person, as themselves) opens it in a new terminal window ON THE GATEWAY MACHINE, only when
 the request comes from that machine (loopback socket peer, loopback Host, no
 proxy headers); from anywhere else it answers 409 `not_on_gateway_machine`
 with the command to copy. The window's launcher holds a one-time code that
@@ -296,9 +296,10 @@ def apps_install_tui(request: Request, app_id: str):
 @router.post("/{app_id}/launch-tui")
 async def apps_launch_tui(request: Request, app_id: str):
     """Open the app's terminal version in a new terminal window on the
-    gateway machine, signed in as the caller. Refused (409, with the command
-    to copy) unless the request comes from the gateway machine itself."""
-    principal = _admin(request)
+    gateway machine, signed in as the caller (any signed-in person: the
+    one-time handover acts as whoever clicked, never more). Refused (409, with
+    the command to copy) unless the request comes from the gateway machine itself."""
+    principal = _principal(request)
     m = get_apps_manager()
     try:
         tui = tui_for(app_id)

@@ -908,7 +908,8 @@ not even under **Technical details**. The words come from the gateway
 
 Code has a terminal version too. Next to Code's **Open in browser**: **Open in Terminal**
 when the terminal version is installed and the browser is on the gateway
-machine (a new terminal window opens there, signed in). The plain view never
+machine (a new terminal window opens there, signed in as the person who clicked,
+admin or not). The plain view never
 installs the terminal version on its own: Code's Install installs both. When
 the terminal version needs the Rust toolchain, or when the browser is on
 another computer, the plain view shows no terminal button (the commands are

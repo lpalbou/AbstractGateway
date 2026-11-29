@@ -1788,7 +1788,10 @@ CONSOLE_UI_JS = r"""
       }
       // Typed in a terminal on this computer, the app signs in by itself
       // (the gateway's local terminal credential): said plainly, always.
-      if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal)}</p>`;
+      // An admin's card only (it names the admin account); the path, when it is not on PATH, as
+      // every path on a card: one line, ellipsis, the whole value on hover.
+      if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal.sentence)}`
+        + (t.local_terminal.path ? ` It is not on this computer's PATH; it is here:</p><code class="ui-ellip is-block" title="${esc(t.local_terminal.path)}">${esc(t.local_terminal.path)}</code>` : `</p>`);
       if (job && job.state === "failed" && !appJobActive(job)) {
         const err = (job.error && typeof job.error === "object") ? job.error : { message: String(job.error || job.message || "") };
         const tail = job.details || (Array.isArray(job.log_tail) ? job.log_tail.join("\n") : "");

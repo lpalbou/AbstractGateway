@@ -20,9 +20,10 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
   AbstractCode finds it through `~/.abstractframework/gateway.json`. It signs in as the gateway's admin account
   (`default/admin`, the account a new gateway creates), and only from this computer: a request relayed by
   `tailscale serve` or any other proxy is refused, and so is one from another computer, even with the token. While the
-  admin account is missing or disabled there is no such sign-in. The Code card says so once its terminal app is
-  installed. Delete the file and restart the gateway for a new token (rotating the admin's token or password does
-  not renew it). "Open in Terminal" still opens AbstractCode signed in as the person who clicked.
+  admin account is missing or disabled there is no such sign-in. An admin's Code card says so once AbstractCode
+  0.16.0 or newer (the first that signs in by itself) is installed. Delete the file and restart the gateway for a
+  new token (rotating the admin's token or password does not renew it). "Open in Terminal" still opens AbstractCode
+  signed in as the person who clicked.
 - **The gateway proves it holds that sign-in before AbstractCode sends it** (`POST /api/gateway/local-terminal/proof`,
   `routes/local_terminal.py`): a program of another account listening on the gateway's port while it is down never
   receives the token. No sign-in needed; it answers only on this computer.
@@ -91,6 +92,13 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ### Fixed
 
+- **"Open in Terminal" is there for everyone signed in on the gateway's computer** (`routes/apps.py`,
+  `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
+  account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
+  terminal app stay an admin's.
+- **The Accounts page shows that it is loading** (`console.py`): the console's loading row until the list
+  arrives, a sentence in the table when it cannot be loaded, and the tint legend only with the rows; the list is
+  requested right after sign-in, no longer behind the provider settings, and an admin's two lists at once.
 - **A run's files are the person's files only** (`automation_files.py`, `routes/automations.py`). An occurrence
   row's `artifacts` listed every artifact stored for the run, named by its id: the runtime's storage offloads
   (the agent's scratchpad, a sub-run's state, a trace copy of the context) showed as

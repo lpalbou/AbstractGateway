@@ -506,30 +506,43 @@ def test_remote_or_non_admin_callers_get_the_command_not_a_launch(mgr, monkeypat
     assert away["launch_available"] is False and away["launch_mode"] == "copy"
     assert away["command"] == "abstractcode --gateway http://10.0.0.5:8080"  # the name, not this machine's path
     assert away["signin_command"] == "abstractcode login --gateway http://10.0.0.5:8080 --token <your token>"
+    # Anyone signed in, at the gateway's own screen, opens it as themselves (operator ruling 2026-11-29).
     user = m.tui_interface(am.CODE_TUI, caller={"local": True, "admin": False, "gateway_url": "http://127.0.0.1:8080"})
-    assert user["launch_available"] is False and "admin" in user["launch_blocked_reason"]
+    assert user["launch_available"] is True and user["launch_mode"] == "terminal" and user["launch_blocked_reason"] is None
+    user_away = m.tui_interface(am.CODE_TUI, caller={"local": False, "admin": False, "gateway_url": "http://10.0.0.5:8080"})
+    assert user_away["launch_available"] is False and user_away["launch_mode"] == "copy"
 
 
 def test_the_code_card_says_a_terminal_here_runs_abstractcode_as_the_admin(mgr, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Contract item 6: one lasting plain line, only when the terminal app is
-    installed, the caller is on the gateway's computer and the local terminal
-    credential is active in this process."""
+    """One lasting plain note, only when it is TRUE and for whom it is: the terminal app is
+    installed and new enough to know the local terminal credential (LOCAL_TERMINAL_MIN_CODE), the
+    caller is an ADMIN on the gateway's computer, and the credential is active. The path, when the
+    command is not on PATH, is a separate field (the console shows it as every card path)."""
     from abstractgateway import local_terminal
 
     m, _net, _ = mgr
-    here_caller = {"local": True, "admin": True, "gateway_url": "http://127.0.0.1:8080"}
-    monkeypatch.setattr(m, "tui_status", lambda tui: {"installed": True, "version": "0.9.9", "source": "gateway", "path": "/data/apps/bin/abstractcode"})
+    admin_here = {"local": True, "admin": True, "gateway_url": "http://127.0.0.1:8080"}
+    status = {"installed": True, "version": "0.16.0", "source": "gateway", "path": "/data/apps/bin/abstractcode"}
+    monkeypatch.setattr(m, "tui_status", lambda tui: dict(status))
     monkeypatch.setattr(local_terminal, "active", lambda: True)
-    line = m.tui_interface(am.CODE_TUI, caller=here_caller)["local_terminal"]
-    assert line == "A terminal on this computer runs /data/apps/bin/abstractcode with nothing to set up: it signs in as the gateway's admin account."
+    sentence = "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account."
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] == {"sentence": sentence, "path": "/data/apps/bin/abstractcode"}
     monkeypatch.setattr(m, "runs_by_name", lambda path: True)
-    assert m.tui_interface(am.CODE_TUI, caller=here_caller)["local_terminal"].startswith("A terminal on this computer runs abstractcode with nothing to set up")
-    assert m.tui_interface(am.CODE_TUI, caller=dict(here_caller, local=False))["local_terminal"] is None
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] == {"sentence": sentence, "path": None}
+    # (a) never to a non-admin (it names the ADMIN account), nor to a browser elsewhere
+    assert m.tui_interface(am.CODE_TUI, caller=dict(admin_here, admin=False))["local_terminal"] is None
+    assert m.tui_interface(am.CODE_TUI, caller=dict(admin_here, local=False))["local_terminal"] is None
+    # (c) only an AbstractCode that knows the credential: 0.16.0 or newer, a version that can be read
+    for older in ("0.15.0", "0.9.9", None, "unknown"):
+        status["version"] = older
+        assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None, older
+    status["version"] = "0.16.3"
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"]["sentence"] == sentence
     monkeypatch.setattr(local_terminal, "active", lambda: False)
-    assert m.tui_interface(am.CODE_TUI, caller=here_caller)["local_terminal"] is None
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None
     monkeypatch.setattr(local_terminal, "active", lambda: True)
     monkeypatch.setattr(m, "tui_status", lambda tui: {"installed": False, "version": None, "source": None, "path": None})
-    assert m.tui_interface(am.CODE_TUI, caller=here_caller)["local_terminal"] is None
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -651,12 +664,41 @@ def test_terminal_token_acts_as_the_caller_never_more(api) -> None:
     assert c.post("/api/gateway/apps/code/install-tui", json={}).status_code == 403  # admin route
 
 
-def test_install_and_launch_tui_are_admin_routes(api) -> None:
+def test_install_is_admin_and_launch_tui_is_for_anyone_signed_in(api) -> None:
     from abstractgateway.security.authorization import gateway_route_authorization_requirement
 
-    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/launch-tui"):
+    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/install", "/api/gateway/apps/code/update",
+                 "/api/gateway/apps/jobs/j1/cancel"):
         req = gateway_route_authorization_requirement(path, "POST")
         assert req is not None and req.resource == "apps" and req.required_role == "admin", path
+    assert gateway_route_authorization_requirement("/api/gateway/apps/code/launch-tui", "POST") is None
+
+
+def test_a_non_admin_on_the_gateway_s_computer_opens_the_terminal_app_as_themselves(api) -> None:
+    """Operator ruling 2026-11-29: "if i am logged in to the gateway with a specific user, any app
+    (including abstractcode) should open with that account i am signed in"."""
+    from abstractgateway.security.principal import GatewayPrincipal
+
+    m, _net, opened, _local, _remote, app = api
+    laurent = GatewayPrincipal(user_id="laurent", tenant_id="default", roles=("user",), runtime_id="laurent", source="user-registry")
+    cred = m.issue_tui_token("code", laurent)  # a credential that is laurent (a loopback-only one)
+    browser = TestClient(app, headers={"Authorization": f"Bearer {cred}", "host": "127.0.0.1:18890"}, client=("127.0.0.1", 50041))
+    row = next(a for a in browser.get("/api/gateway/apps?latest=false").json()["apps"] if a["id"] == "code")
+    tui = next(i for i in row["interfaces"] if i["kind"] == "tui")
+    assert tui["launch_available"] is True and tui["local_terminal"] is None, "the button, and never the admin note"
+    r = browser.post("/api/gateway/apps/code/launch-tui", json={})
+    assert r.status_code == 200 and len(opened) == 1, r.text
+    (code,) = list(m._tui_handover)
+    h = TestClient(app, client=("127.0.0.1", 50042)).post("/apps/tui-handover", json={"code": code}).json()
+    assert h["user"] == "laurent"
+    me = TestClient(app, headers={"Authorization": f"Bearer {h['token']}"}, client=("127.0.0.1", 50043)).get("/api/gateway/me").json()
+    assert (me["principal"]["user_id"], me["principal"]["admin"], me["principal"]["runtime_id"]) == ("laurent", False, "laurent")
+    # still not an admin: no install, update or cancel
+    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/install", "/api/gateway/apps/code/update"):
+        assert browser.post(path, json={}).status_code == 403, path
+    # a browser on another computer still gets no terminal
+    far = TestClient(app, headers={"Authorization": f"Bearer {_TOKEN}", "host": "192.168.1.20:18890"}, client=("192.168.1.30", 50044))
+    assert far.post("/api/gateway/apps/code/launch-tui", json={}).status_code == 409 and len(opened) == 1
 
 
 def test_install_tui_route_toolchain_case_is_a_409_with_the_command(api, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -746,7 +788,6 @@ def test_tui_command_is_gone_and_launch_tui_stays(api) -> None:
     assert m._tui_handover == {} and opened == []
     assert not hasattr(m, "tui_signin_command")
     assert gateway_route_authorization_requirement("/api/gateway/apps/code/tui-command", "POST") is None
-    assert gateway_route_authorization_requirement("/api/gateway/apps/code/launch-tui", "POST") is not None
     r = local.post("/api/gateway/apps/code/launch-tui", json={})
     assert r.status_code == 200 and len(opened) == 1, r.text
 
@@ -845,7 +886,8 @@ def test_console_terminal_action_sits_in_the_card_action_row() -> None:
     for tech_only in ("Terminal version: needs the Rust toolchain", "Terminal version, on the other computer", "t.install_command", "t.signin_command"):
         assert tech_only in tech and tech_only not in plain, tech_only
     # The local terminal line is plain (always shown), never a transient notice.
-    assert 'if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal)}</p>`;' in plain
+    assert 'if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal.sentence)}`' in plain
+    assert '<code class="ui-ellip is-block" title="${esc(t.local_terminal.path)}">${esc(t.local_terminal.path)}</code>' in plain
     assert "with your token, or with your account name and password (--account instead of --token)" in tech
     assert "Also runs in your terminal" not in CONSOLE_UI_JS
     # R10.6: one-click Update beside Open; the terminal launcher right after it, then the gear.

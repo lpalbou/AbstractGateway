@@ -139,6 +139,9 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # 0600 file of its data dir when a person opened the Assistant, and the
     # route refuses any non-loopback, proxied or app-server-relayed caller.
     ("POST", "/api/gateway/apps/desktop-handover"),
+    # The local terminal proof (gateway 0.25.0): public, answered only straight from this
+    # computer (404 otherwise), an HMAC from memory; it changes nothing.
+    ("POST", "/api/gateway/local-terminal/proof"),
     # --- self-service surfaces: the caller acts only on itself -------------
     # A polite dequeue of the CALLER from a queue it joined (interaction
     # surface, same class as chat/visit/summon).
@@ -282,6 +285,11 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # Opening a RUNNING browser app mints a one-time sign-in link for the
     # CALLER only (routes/apps.py); it starts nothing and installs nothing.
     ("POST", "/api/gateway/apps/{app_id}/open"),
+    # Opening the terminal app ON THE GATEWAY MACHINE (routes/apps.py, operator ruling 2026-11-29):
+    # only for a browser on that machine (loopback peer + Host, no proxy header; 409 otherwise),
+    # signed in as the CALLER through a one-time handover (the token acts as the caller, never
+    # more); it installs nothing. Installing / updating the terminal app stays admin.
+    ("POST", "/api/gateway/apps/{app_id}/launch-tui"),
     # --- run lifecycle: per-principal service scoping ----------------------
     # `get_gateway_service()` resolves the CALLER's runtime via the principal
     # contextvar — these mutate the caller's own runs, flows, and stores,
@@ -572,6 +580,10 @@ PUBLIC_WRITES = {
     # gateway-wide "unclaimed / needs the code" answer (the admin account id while unclaimed).
     ("POST", "/api/gateway/session/onboarding"),
     ("GET", "/api/gateway/session/onboarding"),
+    # The local terminal proof (gateway 0.25.0, routes/local_terminal.py; see
+    # test_gateway_local_terminal.py): answered only straight from this computer (404 otherwise,
+    # before the body is read), from memory, an HMAC that never reveals the token; no audit line.
+    ("POST", "/api/gateway/local-terminal/proof"),
 }
 
 

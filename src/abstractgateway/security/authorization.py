@@ -217,13 +217,15 @@ GATEWAY_ROUTE_POLICIES: tuple[GatewayRoutePolicy, ...] = (
     # Browser apps (apps_manager.py): installing Node.js or an app, updating,
     # starting and stopping app processes run software on the gateway host.
     # `POST /apps/{id}/open` stays user-level: it mints a session for the
-    # caller only (routes/apps.py). Terminal apps: installing one
-    # writes a binary on the host, and opening one starts a terminal window on
-    # the gateway machine's screen -- both admin, like install/launch.
+    # caller only (routes/apps.py). Terminal apps: installing one writes a
+    # binary on the host (admin, like install). `launch-tui` stays user-level:
+    # it opens the terminal app on the gateway machine's own screen (only for a
+    # browser on that machine), signed in as the caller through a one-time
+    # handover, never more (operator ruling 2026-11-29).
     GatewayRoutePolicy(
         resource="apps",
         reason_code="admin_required",
-        pattern=r"^/api/gateway/apps/(?:runtime/install|[^/]+/(?:install|update|launch|stop|install-tui|launch-tui)|jobs/[^/]+/cancel)$",
+        pattern=r"^/api/gateway/apps/(?:runtime/install|[^/]+/(?:install|update|launch|stop|install-tui)|jobs/[^/]+/cancel)$",
         methods=("POST",),
     ),
     # The HOST's capability-defaults store: which provider/model serves each

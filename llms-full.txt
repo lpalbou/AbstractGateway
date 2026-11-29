@@ -4591,7 +4591,7 @@ second entry of kind `"tui"`:
  "launch_available": true, "launch_blocked_reason": null, "launch_mode": "terminal",
  "command": "abstractcode --gateway http://127.0.0.1:8080",
  "signin_command": null,
- "local_terminal": "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account.",
+ "local_terminal": {"sentence": "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account.", "path": null},
  "active_job": null}
 ```
 
@@ -4632,24 +4632,28 @@ second entry of kind `"tui"`:
   Then `install_available` is `false`, `install_blocked_reason` starts with
   "Needs the Rust toolchain" and `install_command` is the exact command to
   copy; the console shows no Install button.
-- **Open (`launch_mode`).** `terminal`: the caller is an admin on the gateway
-  machine itself, and "Open in Terminal" opens a new terminal window there
+- **Open (`launch_mode`).** `terminal`: the caller (anyone signed in) is on the
+  gateway machine itself, and "Open in Terminal" opens a new terminal window there,
+  signed in as that caller
   (macOS Terminal; on Linux the first of `x-terminal-emulator`,
   `gnome-terminal`, `konsole`, `xfce4-terminal`, `kitty`, `alacritty`, `xterm`
   when a desktop session exists; Windows `cmd`). `copy`: the browser is on
-  another computer (or the caller is not an admin); with **Technical
+  another computer; with **Technical
   details** on, the card shows `command` (this gateway's address as the
   browser reaches it) and `signin_command` (`abstractcode login --gateway
   <url> --token <your token>`) to copy; signing in there with an account name and
   password instead takes `--account <name>` in place of `--token <your token>`. A
   terminal is never opened for a remote browser. How the card presents each
   case: [console.md](docs/console.md#apps-tab).
-- **Typed in a terminal here (`local_terminal`).** Once Code's terminal app is
-  installed, a browser on the gateway's computer gets one plain line on the
-  card: a terminal on this computer runs `abstractcode` (its full path when it
-  is not on `PATH`) with nothing to set up, signed in as the gateway's admin
-  account. `null` for a browser on another computer, before the terminal app
-  is installed, and while this computer's sign-in is off (below).
+- **Typed in a terminal here (`local_terminal`).** For an ADMIN on the gateway's
+  computer, once Code's terminal app 0.16.0 or newer is installed (the first that
+  signs in by itself), `{sentence, path}`: one plain line on the card, a terminal
+  on this computer runs `abstractcode` with nothing to set up, signed in as the
+  gateway's admin account; `path` is where it is when it is not on `PATH` (the
+  card shows it below the line, one line with the whole path on hover), else
+  `null`. The field is `null` for everyone else (it names the admin account), for
+  a browser on another computer, before the terminal app is installed or while it
+  is older (or its version unknown), and while this computer's sign-in is off (below).
 
 ### Typed in a terminal on the gateway's computer
 
@@ -4897,7 +4901,7 @@ All routes are under `/api/gateway/apps` and need a signed-in principal, except 
 | `GET /apps/jobs`, `GET /apps/jobs/{job}` | any user | Jobs: `state` (queued, running, succeeded, failed, cancelled), `percent`, `bytes_done`, `bytes_total`, `message`, `steps`, `parts` (the child rows of an Install that covers two parts), `details` (full log on failure). |
 | `POST /apps/jobs/{job}/cancel` | admin | Cancel a job. |
 | `POST /apps/{id}/install-tui` | admin | A job: download, check and place the app's prebuilt terminal version (or update the gateway's copy). 409 `toolchain_required` with `command` when only a source build exists. |
-| `POST /apps/{id}/launch-tui` | admin, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
+| `POST /apps/{id}/launch-tui` | anyone signed in, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
 | `POST /apps/tui-handover` `{"code"}` (outside `/api/gateway`) | the launcher script, loopback only | Trade a launcher's one-time code for `{token, token_env, url_env, gateway_url, gateway_flag, user}`. 403 `loopback_only`, 410 `handover_expired`. |
 
 The apps themselves, outside `/api/gateway`:
@@ -10499,7 +10503,8 @@ not even under **Technical details**. The words come from the gateway
 
 Code has a terminal version too. Next to Code's **Open in browser**: **Open in Terminal**
 when the terminal version is installed and the browser is on the gateway
-machine (a new terminal window opens there, signed in). The plain view never
+machine (a new terminal window opens there, signed in as the person who clicked,
+admin or not). The plain view never
 installs the terminal version on its own: Code's Install installs both. When
 the terminal version needs the Rust toolchain, or when the browser is on
 another computer, the plain view shows no terminal button (the commands are
@@ -16854,9 +16859,10 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
   AbstractCode finds it through `~/.abstractframework/gateway.json`. It signs in as the gateway's admin account
   (`default/admin`, the account a new gateway creates), and only from this computer: a request relayed by
   `tailscale serve` or any other proxy is refused, and so is one from another computer, even with the token. While the
-  admin account is missing or disabled there is no such sign-in. The Code card says so once its terminal app is
-  installed. Delete the file and restart the gateway for a new token (rotating the admin's token or password does
-  not renew it). "Open in Terminal" still opens AbstractCode signed in as the person who clicked.
+  admin account is missing or disabled there is no such sign-in. An admin's Code card says so once AbstractCode
+  0.16.0 or newer (the first that signs in by itself) is installed. Delete the file and restart the gateway for a
+  new token (rotating the admin's token or password does not renew it). "Open in Terminal" still opens AbstractCode
+  signed in as the person who clicked.
 - **The gateway proves it holds that sign-in before AbstractCode sends it** (`POST /api/gateway/local-terminal/proof`,
   `routes/local_terminal.py`): a program of another account listening on the gateway's port while it is down never
   receives the token. No sign-in needed; it answers only on this computer.
@@ -16925,6 +16931,13 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ### Fixed
 
+- **"Open in Terminal" is there for everyone signed in on the gateway's computer** (`routes/apps.py`,
+  `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
+  account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
+  terminal app stay an admin's.
+- **The Accounts page shows that it is loading** (`console.py`): the console's loading row until the list
+  arrives, a sentence in the table when it cannot be loaded, and the tint legend only with the rows; the list is
+  requested right after sign-in, no longer behind the provider settings, and an admin's two lists at once.
 - **A run's files are the person's files only** (`automation_files.py`, `routes/automations.py`). An occurrence
   row's `artifacts` listed every artifact stored for the run, named by its id: the runtime's storage offloads
   (the agent's scratchpad, a sub-run's state, a trace copy of the context) showed as
