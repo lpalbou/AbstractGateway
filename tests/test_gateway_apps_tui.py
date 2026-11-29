@@ -24,6 +24,7 @@ from abstractgateway import apps_manager as am
 from abstractgateway import tui_signin
 
 _TOKEN = "apps-tui-test-token-0123456789abcdef"
+GOOD_TOKEN = "agtui_" + "A" * 43  # the shape issue_tui_token mints
 _real_uv_tool_bin_dir = am.uv_tool_bin_dir  # before conftest patches it per test
 _REPO_API = f"{am.GITHUB_API}/repos/lpalbou/abstractcode/releases?per_page=30"
 _FAKE_BIN = "#!/bin/sh\ncase \"$1\" in --help) echo 'abstractcode — AbstractCode on AbstractTUI (gateway client)';; --version) echo 'abstractcode 0.9.9';; esac\n"
@@ -506,8 +507,43 @@ def test_remote_or_non_admin_callers_get_the_command_not_a_launch(mgr, monkeypat
     assert away["launch_available"] is False and away["launch_mode"] == "copy"
     assert away["command"] == "abstractcode --gateway http://10.0.0.5:8080"  # the name, not this machine's path
     assert away["signin_command"] == "abstractcode login --gateway http://10.0.0.5:8080 --token <your token>"
+    # Anyone signed in, at the gateway's own screen, opens it as themselves (operator ruling 2026-11-29).
     user = m.tui_interface(am.CODE_TUI, caller={"local": True, "admin": False, "gateway_url": "http://127.0.0.1:8080"})
-    assert user["launch_available"] is False and "admin" in user["launch_blocked_reason"]
+    assert user["launch_available"] is True and user["launch_mode"] == "terminal" and user["launch_blocked_reason"] is None
+    user_away = m.tui_interface(am.CODE_TUI, caller={"local": False, "admin": False, "gateway_url": "http://10.0.0.5:8080"})
+    assert user_away["launch_available"] is False and user_away["launch_mode"] == "copy"
+
+
+def test_the_code_card_says_a_terminal_here_runs_abstractcode_as_the_admin(mgr, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One lasting plain note, only when it is TRUE and for whom it is: the terminal app is
+    installed and new enough to know the local terminal credential (LOCAL_TERMINAL_MIN_CODE), the
+    caller is an ADMIN on the gateway's computer, and the credential is active. The path, when the
+    command is not on PATH, is a separate field (the console shows it as every card path)."""
+    from abstractgateway import local_terminal
+
+    m, _net, _ = mgr
+    admin_here = {"local": True, "admin": True, "gateway_url": "http://127.0.0.1:8080"}
+    status = {"installed": True, "version": "0.16.0", "source": "gateway", "path": "/data/apps/bin/abstractcode"}
+    monkeypatch.setattr(m, "tui_status", lambda tui: dict(status))
+    monkeypatch.setattr(local_terminal, "active", lambda: True)
+    sentence = "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account."
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] == {"sentence": sentence, "path": "/data/apps/bin/abstractcode"}
+    monkeypatch.setattr(m, "runs_by_name", lambda path: True)
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] == {"sentence": sentence, "path": None}
+    # (a) never to a non-admin (it names the ADMIN account), nor to a browser elsewhere
+    assert m.tui_interface(am.CODE_TUI, caller=dict(admin_here, admin=False))["local_terminal"] is None
+    assert m.tui_interface(am.CODE_TUI, caller=dict(admin_here, local=False))["local_terminal"] is None
+    # (c) only an AbstractCode that knows the credential: 0.16.0 or newer, a version that can be read
+    for older in ("0.15.0", "0.9.9", None, "unknown"):
+        status["version"] = older
+        assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None, older
+    status["version"] = "0.16.3"
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"]["sentence"] == sentence
+    monkeypatch.setattr(local_terminal, "active", lambda: False)
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None
+    monkeypatch.setattr(local_terminal, "active", lambda: True)
+    monkeypatch.setattr(m, "tui_status", lambda tui: {"installed": False, "version": None, "source": None, "path": None})
+    assert m.tui_interface(am.CODE_TUI, caller=admin_here)["local_terminal"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +568,10 @@ def api(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch):
     import abstractgateway.routes.apps as routes
 
     monkeypatch.setattr(routes, "get_apps_manager", lambda: m)
+    # This gateway's own loopback address, as `serve` records it once bound (record_bound_base_url).
+    from abstractgateway import tray_supervisor
+
+    monkeypatch.setitem(tray_supervisor._serve_context, "base_url", "http://127.0.0.1:18890")
     monkeypatch.setattr(m, "tui_status", lambda tui: {"installed": True, "version": "0.9.9", "source": "gateway", "path": str(tmp_path / "runtime" / "apps" / "bin" / "abstractcode")})
     from abstractgateway.app import app
 
@@ -582,7 +622,7 @@ def test_launch_tui_opens_a_terminal_with_a_one_time_code_and_no_token(api, tmp_
     pub_remote = TestClient(app, client=("192.168.1.30", 50010))
     assert pub_remote.post("/apps/tui-handover", json={"code": code}).status_code == 403
     assert code in m._tui_handover, "a refused peer must not burn the code"
-    pub_local = TestClient(app, client=("127.0.0.1", 50011))
+    pub_local = TestClient(app, client=("127.0.0.1", 50011), headers={"host": "127.0.0.1:18890"})
     got = pub_local.post("/apps/tui-handover", json={"code": code})
     assert got.status_code == 200, got.text
     assert got.headers.get("cache-control") == "no-store"
@@ -610,7 +650,7 @@ def test_browser_and_terminal_codes_are_not_interchangeable(api) -> None:
     from abstractgateway.security.principal import local_admin_principal
 
     web_code = m.mint_handover("code", local_admin_principal(), host="127.0.0.1")
-    pub_local = TestClient(app, client=("127.0.0.1", 50020))
+    pub_local = TestClient(app, client=("127.0.0.1", 50020), headers={"host": "127.0.0.1:18890"})
     assert pub_local.post("/apps/tui-handover", json={"code": web_code}).status_code == 410
     tui_code = m.mint_tui_handover("code", local_admin_principal(), gateway_url="http://127.0.0.1:1")
     assert m.redeem_handover(tui_code) is None
@@ -620,6 +660,9 @@ def test_terminal_token_acts_as_the_caller_never_more(api) -> None:
     m, _net, _opened, _local, _remote, app = api
     from abstractgateway.security.principal import GatewayPrincipal
 
+    from abstractgateway.users import GatewayUserRegistry
+
+    GatewayUserRegistry().create_user(user_id="alice", roles=["user"])
     alice = GatewayPrincipal(user_id="alice", tenant_id="default", roles=("user",), source="session")
     token = m.issue_tui_token("code", alice)
     c = TestClient(app, headers={"Authorization": f"Bearer {token}"}, client=("127.0.0.1", 50030))
@@ -629,12 +672,44 @@ def test_terminal_token_acts_as_the_caller_never_more(api) -> None:
     assert c.post("/api/gateway/apps/code/install-tui", json={}).status_code == 403  # admin route
 
 
-def test_install_and_launch_tui_are_admin_routes(api) -> None:
+def test_install_is_admin_and_launch_tui_is_for_anyone_signed_in(api) -> None:
     from abstractgateway.security.authorization import gateway_route_authorization_requirement
 
-    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/launch-tui"):
+    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/install", "/api/gateway/apps/code/update",
+                 "/api/gateway/apps/jobs/j1/cancel"):
         req = gateway_route_authorization_requirement(path, "POST")
         assert req is not None and req.resource == "apps" and req.required_role == "admin", path
+    assert gateway_route_authorization_requirement("/api/gateway/apps/code/launch-tui", "POST") is None
+
+
+def test_a_non_admin_on_the_gateway_s_computer_opens_the_terminal_app_as_themselves(api) -> None:
+    """Operator ruling 2026-11-29: "if i am logged in to the gateway with a specific user, any app
+    (including abstractcode) should open with that account i am signed in"."""
+    from abstractgateway.security.principal import GatewayPrincipal
+
+    from abstractgateway.users import GatewayUserRegistry
+
+    m, _net, opened, _local, _remote, app = api
+    GatewayUserRegistry().create_user(user_id="laurent", roles=["user"], runtime_id="laurent")
+    laurent = GatewayPrincipal(user_id="laurent", tenant_id="default", roles=("user",), runtime_id="laurent", source="user-registry")
+    cred = m.issue_tui_token("code", laurent)  # a credential that is laurent (a loopback-only one)
+    browser = TestClient(app, headers={"Authorization": f"Bearer {cred}", "host": "127.0.0.1:18890"}, client=("127.0.0.1", 50041))
+    row = next(a for a in browser.get("/api/gateway/apps?latest=false").json()["apps"] if a["id"] == "code")
+    tui = next(i for i in row["interfaces"] if i["kind"] == "tui")
+    assert tui["launch_available"] is True and tui["local_terminal"] is None, "the button, and never the admin note"
+    r = browser.post("/api/gateway/apps/code/launch-tui", json={})
+    assert r.status_code == 200 and len(opened) == 1, r.text
+    (code,) = list(m._tui_handover)
+    h = TestClient(app, client=("127.0.0.1", 50042), headers={"host": "127.0.0.1:18890"}).post("/apps/tui-handover", json={"code": code}).json()
+    assert h["user"] == "laurent"
+    me = TestClient(app, headers={"Authorization": f"Bearer {h['token']}"}, client=("127.0.0.1", 50043)).get("/api/gateway/me").json()
+    assert (me["principal"]["user_id"], me["principal"]["admin"], me["principal"]["runtime_id"]) == ("laurent", False, "laurent")
+    # still not an admin: no install, update or cancel
+    for path in ("/api/gateway/apps/code/install-tui", "/api/gateway/apps/code/install", "/api/gateway/apps/code/update"):
+        assert browser.post(path, json={}).status_code == 403, path
+    # a browser on another computer still gets no terminal
+    far = TestClient(app, headers={"Authorization": f"Bearer {_TOKEN}", "host": "192.168.1.20:18890"}, client=("192.168.1.30", 50044))
+    assert far.post("/api/gateway/apps/code/launch-tui", json={}).status_code == 409 and len(opened) == 1
 
 
 def test_install_tui_route_toolchain_case_is_a_409_with_the_command(api, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -685,7 +760,7 @@ def test_a_terminal_that_fails_to_open_burns_the_code_and_the_script(api) -> Non
 def test_signin_helper_puts_the_token_in_the_environment_never_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
     monkeypatch.setenv(tui_signin.HANDOVER_ENV, "the-code")
-    monkeypatch.setattr(tui_signin, "redeem", lambda gw, code, **kw: {"token": "agtui_SECRET", "token_env": "ABSTRACTCODE_GATEWAY_TOKEN", "url_env": "ABSTRACTCODE_GATEWAY_URL", "gateway_url": gw, "gateway_flag": "--gateway", "user": "admin"} if code == "the-code" else {})
+    monkeypatch.setattr(tui_signin, "redeem", lambda gw, code, **kw: {"token": GOOD_TOKEN, "token_env": "ABSTRACTCODE_GATEWAY_TOKEN", "url_env": "ABSTRACTCODE_GATEWAY_URL", "gateway_url": gw, "gateway_flag": "--gateway", "user": "admin"} if code == "the-code" else {})
     monkeypatch.setattr(tui_signin.sys, "platform", "darwin")
 
     def execve(path, argv, env):
@@ -696,8 +771,8 @@ def test_signin_helper_puts_the_token_in_the_environment_never_argv(monkeypatch:
     with pytest.raises(SystemExit):
         tui_signin.main(["--gateway", "http://127.0.0.1:18890", "--app", "code", "--", "/bin/abstractcode"])
     assert seen["argv"] == ["/bin/abstractcode", "--gateway", "http://127.0.0.1:18890"]
-    assert all("agtui_SECRET" not in a for a in seen["argv"])
-    assert seen["env"]["ABSTRACTCODE_GATEWAY_TOKEN"] == "agtui_SECRET"
+    assert all(GOOD_TOKEN not in a for a in seen["argv"])
+    assert seen["env"]["ABSTRACTCODE_GATEWAY_TOKEN"] == GOOD_TOKEN
     assert tui_signin.HANDOVER_ENV not in seen["env"], "the code does not leak into the terminal app"
 
 
@@ -708,27 +783,24 @@ def test_signin_helper_without_a_code_does_not_start_the_app(monkeypatch: pytest
 
 
 # ---------------------------------------------------------------------------
-# Terminal parity: `abstractgateway apps install-tui | tui-command | list`
+# Terminal parity: `abstractgateway apps install-tui | list`
 # ---------------------------------------------------------------------------
 
 
-def test_tui_command_route_makes_a_one_use_launcher_and_opens_nothing(api) -> None:
-    m, _net, opened, local, remote, app = api
-    r = remote.post("/api/gateway/apps/code/tui-command", json={})
-    assert r.status_code == 409 and r.json()["reason"] == "not_on_gateway_machine" and r.json()["command"]
-    assert m._tui_handover == {}
+def test_tui_command_is_gone_and_launch_tui_stays(api) -> None:
+    """`abstractgateway apps tui-command` was removed (a terminal on the gateway's
+    computer runs `abstractcode` by itself: local_terminal.py): no route, no
+    authorization pattern, no manager method. "Open in Terminal" stays."""
+    from abstractgateway.security.authorization import gateway_route_authorization_requirement
+
+    m, _net, opened, local, _remote, _app = api
     r = local.post("/api/gateway/apps/code/tui-command", json={})
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert opened == [], "tui-command never opens a window"
-    script = Path(d["signin_command"].strip("'\""))
-    text = script.read_text()
-    (code,) = list(m._tui_handover)
-    assert code in text and _TOKEN not in text and "agtui_" not in text
-    assert d["command"].endswith("--gateway http://127.0.0.1:18890") and d["expires_in_s"] == 120
-    pub = TestClient(app, client=("127.0.0.1", 50040))
-    assert pub.post("/apps/tui-handover", json={"code": code}).status_code == 200
-    assert pub.post("/apps/tui-handover", json={"code": code}).status_code == 410
+    assert r.status_code in (404, 405), r.text
+    assert m._tui_handover == {} and opened == []
+    assert not hasattr(m, "tui_signin_command")
+    assert gateway_route_authorization_requirement("/api/gateway/apps/code/tui-command", "POST") is None
+    r = local.post("/api/gateway/apps/code/launch-tui", json={})
+    assert r.status_code == 200 and len(opened) == 1, r.text
 
 
 class _Answer:
@@ -784,16 +856,10 @@ def test_cli_install_tui_follows_the_job_and_prints_the_toolchain_refusal(monkey
     assert "error: Needs the Rust toolchain" in err and "run: cargo install abstractcode" in err
 
 
-def test_cli_tui_command_prints_the_one_time_line_and_never_a_token(monkeypatch, capsys) -> None:
-    t = _FakeTransport({("POST", "/apps/code/tui-command"): (200, {"ok": True, "signin_command": "'/d/apps/terminal/open-code-abc.command'", "command": "/d/apps/bin/abstractcode --gateway http://127.0.0.1:18890", "expires_in_s": 120})})
-    code, out, _ = _cli(["apps", "tui-command", "code"], t, monkeypatch, capsys)
-    assert code == 0
-    assert "  '/d/apps/terminal/open-code-abc.command'" in out and "within 120 s" in out
-    assert "  /d/apps/bin/abstractcode --gateway http://127.0.0.1:18890" in out
-    assert "agtui_" not in out and "token" not in out.lower().replace("<your token>", "")
-    remote = _FakeTransport({("POST", "/apps/code/tui-command"): (409, {"ok": False, "reason": "not_on_gateway_machine", "message": "only for the gateway machine", "command": "abstractcode --gateway http://10.0.0.5:8080", "signin_command": "abstractcode login --gateway http://10.0.0.5:8080 --token <your token>"})})
-    code, _, err = _cli(["apps", "tui-command", "code"], remote, monkeypatch, capsys)
-    assert code == 2 and "run: abstractcode --gateway http://10.0.0.5:8080" in err and "sign in there once:" in err
+def test_cli_has_no_tui_command_verb(monkeypatch, capsys) -> None:
+    t = _FakeTransport({})
+    code, _out, err = _cli(["apps", "tui-command", "code"], t, monkeypatch, capsys)
+    assert code == 2 and "invalid choice: 'tui-command'" in err and t.calls == []
 
 
 def test_cli_list_shows_the_terminal_interface(monkeypatch, capsys) -> None:
@@ -803,7 +869,7 @@ def test_cli_list_shows_the_terminal_interface(monkeypatch, capsys) -> None:
     base = {"runtime": {"node": {"message": "Node.js 24", "path": None}}, "registry": {"reachable": True},
             "console_tui": {"kind": "tui", "installed": False, "install_method": "cargo", "install_blocked_reason": "Needs the Rust toolchain: source only.", "install_command": "cargo install abstractgateway-console", "command": "abstractgateway-console --url http://127.0.0.1:18890"}}
     for tui, want in (
-        ({"kind": "tui", "installed": True, "version": "0.5.1", "source": "gateway", "command": "/d/bin/abstractcode --gateway http://127.0.0.1:18890"}, "terminal: 0.5.1 (installed by the gateway) · run: /d/bin/abstractcode --gateway http://127.0.0.1:18890; open signed in: abstractgateway apps tui-command code"),
+        ({"kind": "tui", "binary": "abstractcode", "installed": True, "version": "0.5.1", "source": "gateway", "command": "/d/bin/abstractcode --gateway http://127.0.0.1:18890"}, "terminal: 0.5.1 (installed by the gateway) · run: /d/bin/abstractcode --gateway http://127.0.0.1:18890; open: abstractcode"),
         ({"kind": "tui", "installed": False, "install_available": True, "install_method": "release_binary"}, "terminal: not installed · install: abstractgateway apps install-tui code"),
         ({"kind": "tui", "installed": False, "install_available": False, "install_method": "cargo", "install_blocked_reason": "Needs the Rust toolchain: no prebuilt binary.", "install_command": "cargo install abstractcode"}, "terminal: not installed · Needs the Rust toolchain: no prebuilt binary. · cargo install abstractcode"),
     ):
@@ -830,6 +896,10 @@ def test_console_terminal_action_sits_in_the_card_action_row() -> None:
     assert 'btn("tui-install", "Install terminal app", "is-text"' in tech
     for tech_only in ("Terminal version: needs the Rust toolchain", "Terminal version, on the other computer", "t.install_command", "t.signin_command"):
         assert tech_only in tech and tech_only not in plain, tech_only
+    # The local terminal line is plain (always shown), never a transient notice.
+    assert 'if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal.sentence)}`' in plain
+    assert '<code class="ui-ellip is-block" title="${esc(t.local_terminal.path)}">${esc(t.local_terminal.path)}</code>' in plain
+    assert "with your token, or with your account name and password (--account instead of --token)" in tech
     assert "Also runs in your terminal" not in CONSOLE_UI_JS
     # R10.6: one-click Update beside Open; the terminal launcher right after it, then the gear.
     card = CONSOLE_UI_JS[CONSOLE_UI_JS.index("function appCardMarkup(card, withArt) {"):CONSOLE_UI_JS.index("function appViewMarkup()")]

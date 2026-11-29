@@ -1727,7 +1727,7 @@ CONSOLE_UI_JS = r"""
     // {kind: "web"|"tui", installed, version, install_available,
     // install_method: npm|release_binary|cargo, install_blocked_reason,
     // launch_available, launch_blocked_reason, launch_mode: terminal|copy,
-    // command, install_command, signin_command, active_job}. Nothing here is
+    // command, install_command, signin_command, local_terminal, active_job}. Nothing here is
     // shown for an app whose row has no "tui" entry (browser-only apps).
     function appTuiOf(app) {
       return (Array.isArray(app && app.interfaces) ? app.interfaces : []).find((i) => i && i.kind === "tui") || null;
@@ -1786,6 +1786,12 @@ CONSOLE_UI_JS = r"""
         // card's one Install installs it together with the browser app.
         out.button = btn("tui-open", "Open in Terminal", "is-ghost", `The same ${name}, in a terminal window on this computer, signed in`, true);
       }
+      // Typed in a terminal on this computer, the app signs in by itself
+      // (the gateway's local terminal credential): said plainly, always.
+      // An admin's card only (it names the admin account); the path, when it is not on PATH, as
+      // every path on a card: one line, ellipsis, the whole value on hover.
+      if (t.local_terminal) out.body += `<p class="ui-card__note" data-app-tui-local>${esc(t.local_terminal.sentence)}`
+        + (t.local_terminal.path ? ` It is not on this computer's PATH; it is here:</p><code class="ui-ellip is-block" title="${esc(t.local_terminal.path)}">${esc(t.local_terminal.path)}</code>` : `</p>`);
       if (job && job.state === "failed" && !appJobActive(job)) {
         const err = (job.error && typeof job.error === "object") ? job.error : { message: String(job.error || job.message || "") };
         const tail = job.details || (Array.isArray(job.log_tail) ? job.log_tail.join("\n") : "");
@@ -1809,7 +1815,7 @@ CONSOLE_UI_JS = r"""
         lines += `<div class="ui-card__techrow"><span class="ui-card__techlabel">Terminal version: ${esc(t.install_blocked_reason || "installing is not available right now")}</span></div>`;
       } else if (t.installed && !t.launch_available) {
         lines += `<div class="ui-card__techrow is-stacked" data-app-tui-tech="remote"><span class="ui-card__techlabel" title="${esc(t.launch_blocked_reason || "")}">Terminal version, on the other computer</span>${appCmdLine(t.command, `Copy the command that opens ${name} in a terminal`)}</div>`;
-        if (t.signin_command) lines += `<div class="ui-card__techrow is-stacked"><span class="ui-card__techlabel">First time there, sign in once</span>${appCmdLine(t.signin_command, "Copy the sign-in command")}</div>`;
+        if (t.signin_command) lines += `<div class="ui-card__techrow is-stacked"><span class="ui-card__techlabel">First time there, sign in once with your token, or with your account name and password (--account instead of --token)</span>${appCmdLine(t.signin_command, "Copy the sign-in command")}</div>`;
       } else if (t.installed && t.command) {
         lines += `<div class="ui-card__techrow is-stacked"><span class="ui-card__techlabel">Terminal</span>${appCmdLine(t.command)}</div>`;
       }

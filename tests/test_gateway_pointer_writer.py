@@ -48,11 +48,22 @@ def test_write_is_the_contract_shape_private_and_tokenless(tmp_path: Path) -> No
 def test_ownership_rule(tmp_path: Path) -> None:
     default = tmp_path / "default"
     other = tmp_path / "other"
-    assert serve_owns_pointer(default, existing=None, default_data_dir=default)[0] is True
-    assert serve_owns_pointer(other, existing=None, default_data_dir=default)[0] is False
+    # No pointer at all: this gateway writes it, whatever its data dir (a service run from a
+    # source checkout with its own data dir is the computer's gateway too).
+    assert serve_owns_pointer(default, existing=None, default_data_dir=default, present=False)[0] is True
+    assert serve_owns_pointer(other, existing=None, default_data_dir=default, present=False)[0] is True
+    # A pointer that is there but cannot be read: only the default data dir's gateway rewrites it.
+    assert serve_owns_pointer(default, existing=None, default_data_dir=default, present=True)[0] is True
+    assert serve_owns_pointer(other, existing=None, default_data_dir=default, present=True)[0] is False
     mine = {"data_dir": str(other)}
     assert serve_owns_pointer(other, existing=mine, default_data_dir=default)[0] is True
+    other.mkdir()
     assert serve_owns_pointer(default, existing=mine, default_data_dir=default)[0] is False, "the installer's custom data dir owns it"
+    # ...while that folder exists: one that is gone is taken back by any gateway.
+    gone = {"data_dir": str(tmp_path / "gone")}
+    owns, why = serve_owns_pointer(other, existing=gone, default_data_dir=default)
+    assert owns is True and "no longer exists" in why
+    assert serve_owns_pointer(default, existing={"data_dir": ""}, default_data_dir=default)[0] is False, "no folder named: not taken"
 
 
 def test_record_serve_pointer_two_gateways(tmp_path: Path) -> None:
@@ -60,6 +71,7 @@ def test_record_serve_pointer_two_gateways(tmp_path: Path) -> None:
     hermetic console, a pytest run) starts and never changes the file."""
     p = tmp_path / "home" / ".abstractframework" / "gateway.json"
     default = tmp_path / "default-data"
+    default.mkdir()  # the real gateway's folder exists (one that is gone is taken back)
     written, why = record_serve_pointer(host="0.0.0.0", port=8081, data_dir=default, path=p, default_data_dir=default)
     assert written, why
     before = p.read_text()
@@ -114,18 +126,44 @@ def test_serve_writes_the_pointer_after_bind_with_the_bound_port(monkeypatch: py
     assert "token" not in json.dumps(data).lower()
 
 
-def test_serve_on_another_data_dir_leaves_no_pointer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_serve_on_a_custom_data_dir_writes_a_missing_pointer_and_never_takes_another_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The real `serve` path (fake uvicorn): no pointer + a custom data dir -> written (the
+    owner's service gateway); a pointer naming another data dir -> left exactly as it was.
+    Neither ever holds the local terminal token."""
     from test_gateway_cli_serve_host_controls import _serve
 
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setenv("ABSTRACTGATEWAY_DATA_DIR", str(tmp_path / "hermetic-data"))
-    _serve(monkeypatch)
-    for t in threading.enumerate():
-        if t.name == "gateway-pointer":
-            t.join(timeout=3.0)
-    assert not gateway_pointer_path(home).exists()
+    data = tmp_path / "custom-data"
+    monkeypatch.setenv("ABSTRACTGATEWAY_DATA_DIR", str(data))
+
+    def serve_once() -> None:
+        _serve(monkeypatch)
+        for t in threading.enumerate():
+            if t.name == "gateway-pointer":
+                t.join(timeout=3.0)
+
+    serve_once()
+    got = read_gateway_pointer(gateway_pointer_path(home))
+    assert got is not None and got["url"] == "http://127.0.0.1:9999" and got["data_dir"] == str(data.resolve())
+    creds = data / "auth" / "local-terminal.json"
+    assert creds.is_file(), "the same start wrote the local terminal credential"
+    token = json.loads(creds.read_text())["token"]
+    assert token not in gateway_pointer_path(home).read_text() and "token" not in got
+
+    installer_data = tmp_path / "installer-data"
+    installer_data.mkdir()
+    other = write_gateway_pointer(url="http://127.0.0.1:8081", port=8081, data_dir=installer_data, written_by="installer", path=gateway_pointer_path(home))
+    before = other.read_bytes()
+    serve_once()
+    assert other.read_bytes() == before, "a pointer naming another data dir that exists is never taken over"
+
+    # That folder is gone (a test or dev gateway's, removed since): this gateway takes the pointer back.
+    os.replace(installer_data, tmp_path / "installer-data-moved-away")
+    serve_once()
+    got = read_gateway_pointer(gateway_pointer_path(home))
+    assert got is not None and got["data_dir"] == str(data.resolve()) and got["written_by"] == "serve"
 
 
 def test_pointer_status_for_network_status(tmp_path: Path) -> None:

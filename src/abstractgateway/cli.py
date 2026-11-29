@@ -558,6 +558,7 @@ def _serve_with_host_controls(*, uvicorn: Any, args: Any, run_kwargs: dict, argv
             block_reason="`serve --reload` runs the app in uvicorn's reloader child; restart from the tray is unavailable",
         )
         _stderr("Desktop tray: not started (dev_reload: `serve --reload` runs the app in a reloader child; start without --reload)")
+        _stderr("Local terminal sign-in: off (dev_reload: the app runs in a reloader child; start without --reload)")
         try:
             uvicorn.run("abstractgateway.app:app", **run_kwargs)
         finally:
@@ -604,12 +605,26 @@ def _serve_with_host_controls(*, uvicorn: Any, args: Any, run_kwargs: dict, argv
             "is used through the network setting `trust_proxy` (`abstractgateway network set --trust-proxy`)."
         )
 
+    # The local terminal credential (local_terminal.py): registered before the
+    # listener binds (a kept token is accepted from the first request), its
+    # file written once bound, with the port it bound.
+    from . import local_terminal
+
+    try:
+        local_token, sentence = local_terminal.prepare(Path(data_dir))
+    except Exception as exc:  # noqa: BLE001 - a convenience for this computer's terminal, never a reason to stop serving
+        local_token, sentence = None, f"[WARN] Local terminal sign-in: off ({type(exc).__name__}: {exc})"
+    _stderr(sentence)
+
     # The local gateway pointer (~/.abstractframework/gateway.json, root
     # backlog 0943): written once the listener is bound, with the port it
     # bound, under the ownership rule (gateway_pointer.py).
     def _write_pointer_when_bound() -> None:
         if not _wait_until_bound(server):
             return
+        from .tray_supervisor import record_bound_base_url
+
+        record_bound_base_url(_tray_base_url(str(args.host), _bound_port(server, int(args.port))))
         try:
             from .gateway_pointer import record_serve_pointer
 
@@ -617,6 +632,12 @@ def _serve_with_host_controls(*, uvicorn: Any, args: Any, run_kwargs: dict, argv
             _stderr(sentence)
         except Exception as exc:  # noqa: BLE001 - a pointer is a hint for other clients, never a reason to stop serving
             _stderr(f"[WARN] could not write the gateway pointer: {type(exc).__name__}: {exc}")
+        if local_token:
+            try:
+                _stderr(local_terminal.record(Path(data_dir), local_token, host=str(args.host), port=_bound_port(server, int(args.port))))
+            except Exception as exc:  # noqa: BLE001 - as the pointer
+                local_terminal.stop(local_token)
+                _stderr(f"[WARN] Local terminal sign-in: off (could not write {local_terminal.local_terminal_path(data_dir)}: {type(exc).__name__}: {exc})")
 
     threading.Thread(target=_write_pointer_when_bound, name="gateway-pointer", daemon=True).start()
 
@@ -721,6 +742,7 @@ def _serve_with_host_controls(*, uvicorn: Any, args: Any, run_kwargs: dict, argv
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(signal.SIGTERM, _previous_sigterm)
         keep_awake.apply(False)
+        local_terminal.stop(local_token)
         tray.stop()
         ts_https_stop.set()
         ts_https.stop()

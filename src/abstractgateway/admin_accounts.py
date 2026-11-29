@@ -136,14 +136,31 @@ def suspended_record(slug: str) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------------------
 
 
+def _entity_registry():
+    """The calling account's runtime's entity registry: its service's own when that runtime is
+    up, else a read-only one over the same folder (`service.current_plane_data_dir`), as
+    `_all_entity_homes` reads the other planes. Listing accounts never builds a runtime: the
+    roster rows read only the homes' files."""
+    from .entities import EntityRegistry
+    from .service import current_plane_data_dir, current_service_if_ready
+    from .users import gateway_user_registry_path_from_env
+
+    svc = current_service_if_ready()
+    registry = getattr(svc, "entity_registry", None) if svc is not None else None
+    if isinstance(registry, EntityRegistry):
+        return registry
+    return EntityRegistry(
+        data_dir=current_plane_data_dir(), embedder_factory=lambda: None,
+        users_registry_path=gateway_user_registry_path_from_env(),
+    )
+
+
 def _entity_homes() -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     """The entity census of the calling admin's runtime (`GET /entities`): slug -> summary.
     A census that cannot be read is reported (`entities_warning`), never hidden."""
 
     try:
-        from .routes.entities import _registry
-
-        rows = _registry().list_entities()
+        rows = _entity_registry().list_entities()
     except Exception as exc:  # noqa: BLE001
         return {}, f"The entity list could not be read: {exc}"
     return {str(r.get("slug")): r for r in rows if isinstance(r, dict) and r.get("slug") and not r.get("error")}, None
@@ -159,9 +176,7 @@ def _all_entity_homes() -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
 
     homes, warning = _entity_homes()
     try:
-        from .routes.entities import _registry
-
-        own_dir = _registry().entities_dir.resolve()
+        own_dir = _entity_registry().entities_dir.resolve()
     except Exception:  # noqa: BLE001
         own_dir = None
     users_file = gateway_data_dir_from_env() / "auth" / "users.json"

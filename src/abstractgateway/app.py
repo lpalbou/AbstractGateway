@@ -130,7 +130,7 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(
     title="AbstractGateway",
     description="Durable Run Gateway for AbstractRuntime (commands + ledger replay/stream).",
-    version="0.24.1",  # the package version (tests/test_app_version.py; release.yml validates it)
+    version="0.25.0",  # the package version (tests/test_app_version.py; release.yml validates it)
     lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
@@ -299,6 +299,11 @@ from .routes.keep_awake import router as keep_awake_router  # noqa: E402
 
 app.include_router(start_at_login_router, prefix="/api")
 app.include_router(keep_awake_router, prefix="/api")
+# This computer's terminal sign-in proves itself (routes/local_terminal.py): public POST
+# /gateway/local-terminal/proof, answered only straight from this computer.
+from .routes.local_terminal import router as local_terminal_router  # noqa: E402
+
+app.include_router(local_terminal_router, prefix="/api")
 # Automations v1 façade (routes/automations.py): literal /gateway/automations...
 # and /gateway/trigger-sources paths, before the parametrized gateway router.
 app.include_router(automations_router, prefix="/api")

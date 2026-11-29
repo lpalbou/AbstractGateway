@@ -436,6 +436,21 @@ class NotOnGatewayMachine(AppsError):
     reason = "not_on_gateway_machine"
 
 
+class GatewayAddressUnknown(AppsError):
+    """No loopback address of this gateway is known (not started by `serve`, or bound to one LAN
+    address only): a terminal launcher would have nowhere safe to reach."""
+
+    status_code = 409
+    reason = "gateway_address_unknown"
+
+
+class TerminalOpening(AppsError):
+    """A terminal window for this person is still opening (its one-time code is unused)."""
+
+    status_code = 409
+    reason = "terminal_opening"
+
+
 class NoTerminal(AppsError):
     status_code = 409
     reason = "no_terminal"
@@ -1857,6 +1872,9 @@ class TuiSpec:
         return f"https://github.com/{self.repo}/releases" if self.repo else None
 
 
+# The first AbstractCode that signs in by itself with the local terminal credential
+# (local_terminal.py, gateway 0.25.0): an older one would not, so the card does not say it does.
+LOCAL_TERMINAL_MIN_CODE = "0.16.0"
 CODE_TUI = TuiSpec(
     id="code",
     name="Code",
@@ -2033,6 +2051,40 @@ def _quote_cmd(value: str) -> str:
     return '"' + str(value).replace('"', '') + '"'
 
 
+def _quote_cmd_script(value: str) -> str:
+    """A value inside a .cmd FILE: quoted, and `%` doubled (a batch file expands `%VAR%` even
+    inside quotes; `%%` is a literal `%`). Quotes are dropped (never part of a path or URL here)."""
+    return '"' + str(value).replace('"', '').replace("%", "%%") + '"'
+
+
+# The terminal-app token (`issue_tui_token`): this prefix + `secrets.token_urlsafe(32)` (43
+# base64url characters). tui_signin.py refuses any other shape.
+TUI_TOKEN_PREFIX = "agtui_"
+# Live terminal-app tokens per person. Each "Open in Terminal" that is redeemed holds one until
+# the gateway restarts; three covers the windows a person really keeps open at once (one per
+# project), while a page or an agent that keeps asking can hold no more than three.
+TUI_TOKENS_PER_PERSON = 3
+
+
+def _person_key(principal: Any) -> Tuple[str, str]:
+    return (str(getattr(principal, "tenant_id", "") or "default"), str(getattr(principal, "user_id", "") or ""))
+
+
+def _loopback_literal_url(url: str) -> bool:
+    """`http://<loopback IP literal>:<port>` exactly (127.0.0.0/8 or [::1]); no name, no path."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = parts.hostname or ""
+        return (parts.scheme == "http" and port is not None and port > 0 and parts.path in ("", "/") and not parts.query
+                and not parts.username and bool(ipaddress.ip_address(host).is_loopback))
+    except ValueError:
+        return False
+
+
 def tui_command(tui: TuiSpec, gateway_url: str, *, binary: Optional[str] = None, windows: Optional[bool] = None) -> str:
     """The exact command a user types to open it against this gateway."""
     win = sys.platform.startswith("win") if windows is None else windows
@@ -2049,8 +2101,8 @@ def tui_launch_script_text(*, python: str, helper: str, binary: str, gateway_url
         return (
             "@echo off\r\n"
             "rem AbstractGateway: opens a terminal app here, signed in. One use; this file deletes itself.\r\n"
-            f'set "{TUI_HANDOVER_ENV}={code}"\r\n'
-            f"{_quote_cmd(python)} -I {_quote_cmd(helper)} --gateway {_quote_cmd(gateway_url)} --app {app_id} -- {_quote_cmd(binary)}\r\n"
+            f'set "{TUI_HANDOVER_ENV}={code.replace("%", "%%")}"\r\n'
+            f"{_quote_cmd_script(python)} -I {_quote_cmd_script(helper)} --gateway {_quote_cmd_script(gateway_url)} --app {_quote_cmd_script(app_id)} -- {_quote_cmd_script(binary)}\r\n"
             '(goto) 2>nul & del "%~f0"\r\n'
         )
     return (
@@ -2137,6 +2189,9 @@ class AppsManager:
         self._node_installs = 0
         self._handover: Dict[str, Tuple[float, str, Any, str, str]] = {}  # code -> (expires, app_id, principal, host, path)
         self._tui_handover: Dict[str, Tuple[float, str, Any, str]] = {}  # code -> (expires, app_id, principal, gateway_url)
+        # Terminal-app tokens per person (tenant, user), oldest first: at most TUI_TOKENS_PER_PERSON.
+        self._tui_tokens: Dict[Tuple[str, str], List[str]] = {}
+        self._tui_lock = threading.Lock()  # one launch at a time decides "a code is still waiting"
         self._desktop_handover: Dict[str, Tuple[float, Any, str, str]] = {}  # code -> (expires, principal, base_url, file)
         self._tui_probe_cache: Dict[Tuple[str, int, int], Tuple[Optional[str]]] = {}
         # The terminal-apps folder shared with the installer (see "Terminal
@@ -3703,15 +3758,24 @@ class AppsManager:
     def mint_tui_handover(self, app_id: str, principal: Any, *, gateway_url: str) -> str:
         """A one-time code (2 minutes) the launcher script trades on loopback
         at `POST /apps/tui-handover` for a terminal sign-in. Separate from the
-        browser handover: a browser code never opens a terminal and back."""
+        browser handover: a browser code never opens a terminal and back.
+        Refused (409 `terminal_opening`) while this person still has a code that
+        was not redeemed: one window at a time, each one asked for."""
         tui_for(app_id)
-        now = _now()
-        for code, rec in list(self._tui_handover.items()):
-            if rec[0] < now:
-                self._tui_handover.pop(code, None)
-        code = secrets.token_urlsafe(32)
-        self._tui_handover[code] = (now + HANDOVER_TTL_S, app_id, principal, gateway_url)
-        return code
+        who = _person_key(principal)
+        with self._tui_lock:
+            now = _now()
+            for code, rec in list(self._tui_handover.items()):
+                if rec[0] < now:
+                    self._tui_handover.pop(code, None)
+            if any(_person_key(rec[2]) == who for rec in self._tui_handover.values()):
+                raise TerminalOpening(
+                    "A terminal window for you is already opening on the gateway's screen.",
+                    hint="Use that window; if it did not open, try again in two minutes.",
+                )
+            code = secrets.token_urlsafe(32)
+            self._tui_handover[code] = (now + HANDOVER_TTL_S, app_id, principal, gateway_url)
+            return code
 
     def redeem_tui_handover(self, code: str) -> Optional[Tuple[str, Any, str]]:
         rec = self._tui_handover.pop(str(code or ""), None)
@@ -3719,15 +3783,41 @@ class AppsManager:
             return None
         return rec[1], rec[2], rec[3]
 
-    @staticmethod
-    def issue_tui_token(app_id: str, principal: Any) -> str:
+    def issue_tui_token(self, app_id: str, principal: Any) -> str:
         """A bearer token for a terminal app: accepted from loopback peers
-        only, acts as `principal`, lives in this gateway process's memory only."""
-        from .security.gateway_security import register_ephemeral_loopback_token
+        only, acts as `principal` AS THE ACCOUNT IS at each request (gateway_security:
+        a disabled, archived or removed account is refused, roles are read live), lives in
+        this gateway process's memory only. At most TUI_TOKENS_PER_PERSON per person:
+        a new one drops that person's oldest (its window must be opened again)."""
+        from .security.gateway_security import register_ephemeral_loopback_token, revoke_ephemeral_loopback_token
 
-        token = "agtui_" + secrets.token_urlsafe(32)
+        token = TUI_TOKEN_PREFIX + secrets.token_urlsafe(32)
         register_ephemeral_loopback_token(token, label=f"terminal-app:{app_id}", principal=principal)
+        with self._tui_lock:
+            mine = self._tui_tokens.setdefault(_person_key(principal), [])
+            mine.append(token)
+            while len(mine) > TUI_TOKENS_PER_PERSON:
+                revoke_ephemeral_loopback_token(mine.pop(0))
         return token
+
+    def own_loopback_url(self) -> str:
+        """This gateway's OWN address on this computer's loopback (`http://127.0.0.1:<port it
+        listens on>`, recorded by `serve` once bound): the only address a terminal launcher is
+        given. Never anything from a request. Refused when this gateway does not listen on
+        loopback (a bind to one LAN address only) or the address is not known."""
+        try:
+            from .tray_supervisor import serve_context
+
+            served = serve_context().get("base_url")
+        except Exception:  # noqa: BLE001
+            served = None
+        for candidate in (self.gateway_url, served):
+            if candidate and _loopback_literal_url(str(candidate)):
+                return str(candidate).rstrip("/")
+        raise GatewayAddressUnknown(
+            "This gateway's own address on this computer is not known, so no terminal can be opened here.",
+            hint="Start the gateway with `abstractgateway serve` on this computer (it listens on 127.0.0.1).",
+        )
 
     def write_tui_launcher(self, *, tui: TuiSpec, binary: str, gateway_url: str, code: str, windows: Optional[bool] = None) -> Path:
         win = sys.platform.startswith("win") if windows is None else windows
@@ -3751,32 +3841,6 @@ class AppsManager:
         single-use handover code for `principal`: what a terminal runs."""
         code = self.mint_tui_handover(tui.id, principal, gateway_url=gateway_url)
         return self.write_tui_launcher(tui=tui, binary=str(st["path"]), gateway_url=gateway_url, code=code), code
-
-    def tui_signin_command(self, app_id: str, *, principal: Any, gateway_url: str) -> Dict[str, Any]:
-        """Terminal parity for "Open in Terminal" (`abstractgateway apps
-        tui-command`): the same one-use launcher, WITHOUT opening a window.
-        Returns the line to run in a terminal on this machine (it signs the
-        app in once, within 2 minutes) and the plain launch command. Never a
-        token: the launcher holds only the single-use code."""
-        tui = tui_for(app_id)
-        st = self.tui_status(tui)
-        if not st["installed"]:
-            raise NotInstalled(
-                f"{tui.name}'s terminal app is not installed on this computer.",
-                hint=f"Install it with `abstractgateway apps install-tui {tui.id}`.",
-                extra={"command": tui_command(tui, gateway_url), "install_command": tui.install_command},
-            )
-        script, _code = self._prepare_tui_launcher(tui, st, principal=principal, gateway_url=gateway_url)
-        win = sys.platform.startswith("win")
-        return {
-            "ok": True,
-            "app_id": tui.id,
-            "interface": "tui",
-            "version": st["version"],
-            "signin_command": _quote_cmd(str(script)) if win else _quote_posix(str(script)),
-            "command": tui_command(tui, gateway_url, binary=None if self.runs_by_name(st["path"]) else str(st["path"])),
-            "expires_in_s": int(HANDOVER_TTL_S),
-        }
 
     def launch_tui(
         self,
@@ -3853,13 +3917,26 @@ class AppsManager:
             launch_available, launch_blocked = False, f"{tui.name}'s terminal app is not installed on this computer."
         elif not local:
             launch_available, launch_blocked = False, "Your browser is on another computer: a terminal can only open on the gateway's own screen. Copy the command instead."
-        elif not admin:
-            launch_available, launch_blocked = False, "Only an admin can open a terminal on the gateway computer. Copy the command instead."
         else:
+            # Anyone signed in, at the gateway's own screen: the terminal app opens signed in as
+            # THEM (one-time handover, `issue_tui_token` acts as the caller, never more).
             launch_available, launch_blocked = True, None
         # The full path when this computer's copy is not reachable by name
         # (<data>/apps/bin, or ~/.cargo/bin missing from PATH).
         here = local and installed and not self.runs_by_name(st["path"])
+        # The local terminal credential (local_terminal.py): typed in a terminal on this computer,
+        # AbstractCode signs in by itself as default/admin. Said to an admin only (it names the
+        # admin account), and only when it is true: the installed AbstractCode knows the
+        # credential (LOCAL_TERMINAL_MIN_CODE or newer) and the credential is active.
+        local_terminal_note = None
+        if tui.id == CODE_TUI.id and installed and local and admin and parse_version(st["version"]) is not None and not version_newer(LOCAL_TERMINAL_MIN_CODE, st["version"]):
+            from . import local_terminal
+
+            if local_terminal.active():
+                local_terminal_note = {
+                    "sentence": f"A terminal on this computer runs {tui.binary} with nothing to set up: it signs in as the gateway's admin account.",
+                    "path": st["path"] if here else None,  # not on PATH: the console names where it is
+                }
         return {
             "kind": "tui",
             "name": f"{tui.name} in the terminal",
@@ -3880,6 +3957,7 @@ class AppsManager:
             "launch_mode": "terminal" if launch_available else "copy",
             "command": tui_command(tui, gw, binary=st["path"] if here else None),
             "signin_command": None if launch_available else f"{tui.binary} login {tui.gateway_flag} {gw} --token <your token>",
+            "local_terminal": local_terminal_note,
             "active_job": job.to_dict() if job is not None else None,
         }
 

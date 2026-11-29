@@ -687,6 +687,20 @@ Native clients on this computer (the web console, the terminal console, the
 Assistant, the tray) call the gateway directly, so their loopback peer
 decides.
 
+### Open in Terminal (a person's terminal window)
+
+"Open in Terminal" on the console's Code card opens AbstractCode in a new
+terminal window on the gateway's own screen, signed in as the person who
+clicked. Any signed-in person may ask, only from a browser on the gateway's
+computer, judged by the same strict rule as the local terminal credential
+(above). Entities' accounts and accounts that are not active are refused. The
+launcher is given the gateway's own loopback address, never anything from the
+request; the sign-in helper takes only a token of the shape the gateway mints
+and starts the app with its own fixed variable and flag; the token is the
+account as it is at each request (disabled, archived: refused; roles: current).
+One window opens at a time per person, and a person holds at most three
+terminal tokens. Details: [apps.md](docs/apps.md#signed-in-without-a-token-anywhere-it-could-leak).
+
 ### Desktop Assistant sign-in
 
 The Assistant opened from the console or the tray is signed in through a
@@ -700,6 +714,85 @@ otherwise), once, within two minutes (410 after). The resulting session is a
 remembered session (30 days) of the user who clicked Open. See
 [apps.md](docs/apps.md) and
 [architecture.md](docs/architecture.md#desktop-assistant-hand-over).
+
+### The local terminal credential
+
+`abstractcode` typed in a terminal on the gateway's computer signs in by
+itself ([apps.md](docs/apps.md#typed-in-a-terminal-on-the-gateways-computer)).
+It reads one file the gateway keeps per data folder,
+`<data dir>/auth/local-terminal.json`:
+
+```json
+{"schema": 1, "token": "aglocal_<random>", "url": "http://127.0.0.1:8080",
+ "acts_as": {"tenant_id": "default", "user_id": "admin"}}
+```
+
+(`src/abstractgateway/local_terminal.py`.)
+
+- **What it is.** A bearer token that acts as the gateway's admin account,
+  `default/admin` (the account a new gateway creates), with that account's
+  roles as they are at each request. While the account does not exist, is
+  disabled or archived when the gateway starts, there is no such credential:
+  nothing is registered and the file is not written. An account disabled or
+  archived while the gateway runs stops it at the next request.
+- **Who can read it.** On Linux and macOS, only the gateway's own OS account:
+  the file is mode 0600 in the `auth` folder, mode 0700. On Windows it is in
+  the per-user data folder (`%LOCALAPPDATA%\AbstractGateway\auth`), which
+  inherits the user profile's permissions: that account, SYSTEM and the
+  Administrators group. A custom data folder outside the profile (for example
+  under `C:\`) can be readable by the other accounts of that computer: keep
+  the data folder in the profile. Anyone who can read the file is the
+  gateway's admin on this computer, so treat it like the admin token.
+  On Windows the gateway does not yet bind its port exclusively, so on a
+  computer shared by several accounts another account might be able to listen
+  on the same port while the gateway runs and relay the proof below (not
+  tested; macOS and Linux refuse that bind; backlog 1217): on a shared Windows
+  computer, prefer a personal sign-in.
+- **Only from this computer.** It is accepted only on a request that comes
+  straight from a program here (`GatewaySecurityMiddleware._direct_from_this_machine`):
+  the socket peer is a loopback address, the request carries none of the
+  headers a relaying proxy adds (`Forwarded`, `Via`, `X-Real-IP`,
+  `X-Client-IP`, `True-Client-IP`, `X-Forwarded-For/-Host/-Proto/-Port/-Server/-Scheme`,
+  `X-Scheme`, `X-Original-Forwarded-For`, Cloudflare's `CF-Connecting-IP`,
+  `CF-Ray`, `CF-Visitor`, `CDN-Loop`, the app servers'
+  `X-AbstractFramework-App-Proxy`, `Tailscale-User-*`,
+  `Tailscale-Headers-Info`, `Tailscale-App-Capabilities`), and its one `Host`
+  header is `127.x.x.x`, `[::1]` or `localhost`. The `tailscale serve` the
+  gateway runs in front of itself connects from 127.0.0.1, so a peer check
+  alone would let a remote person through it; what it relays is refused three
+  times over (uvicorn hands the gateway the remote address as the peer, the
+  request carries `X-Forwarded-*`, and its `Host` is the `ts.net` name). The
+  token presented from anywhere else is an unknown token (401, counted by the
+  auth lockout). A forward that adds no header at all (an SSH tunnel, a raw
+  TCP proxy) looks like a program on this computer: there, the 0600 file is
+  what protects the sign-in.
+- **The gateway proves it first.** Before AbstractCode sends the token, the
+  gateway answers `POST /api/gateway/local-terminal/proof` `{"nonce"}` with an
+  HMAC of the nonce keyed by the token, so a program of another account
+  listening on the gateway's port while it is down never receives it (no
+  sign-in; the same "straight from this computer" rule, 404 for anything else
+  and while there is no such sign-in; no audit line). The proof protects the
+  automatic admin sign-in only: a sign-in a person saved in AbstractCode
+  without an address (a token or a password session) is sent to this
+  computer's gateway address as before, without the proof step.
+- **Audit.** A write made with it is logged with
+  `principal_source: "loopback-ephemeral:local-terminal"`, so it is told apart
+  from the admin's own token (`user-registry`).
+- **Lifetime.** Created once, then the same token at every start; each start
+  rewrites the file only when something changed (the `url` when the port
+  moved). The gateway keeps a token only from a regular file owned by its own
+  account and readable by nobody else: a file with wider permissions, a
+  symlink, or a file without a valid token gets a NEW token (the old one may
+  have been read). A file cut mid-write is set aside
+  (`local-terminal.damaged-<time>.json`) and replaced; a file the gateway
+  cannot read, or JSON that is not an object, is left alone and the sign-in
+  is off, with the reason in the start log. The token is never printed,
+  logged, or put in the pointer (`~/.abstractframework/gateway.json`).
+- **Change it.** Delete the file and restart the gateway: a new token is
+  written, and the old one is refused (it is in no gateway's memory any more).
+  Rotating the admin's token or password does NOT renew it.
+- **Not under `serve --reload`** (the app runs in a reloader child): the
+  start log says so.
 
 ### Trigger webhooks: signed, not signed in
 
@@ -1954,6 +2047,11 @@ The normal browser-console/browser-app path uses Gateway user auth:
   the first-run guide is completed, a one-time sign-in link
   (`/console#claim=...`, 10 minutes, single use, loopback only) is printed
   instead
+- `abstractgateway serve`: while `default/admin` is active, keeps the local
+  terminal credential in `<ABSTRACTGATEWAY_DATA_DIR>/auth/local-terminal.json`
+  (mode `0600`; accepted only from this computer, as `default/admin`), which
+  `abstractcode` on this computer signs in with:
+  [security.md](docs/security.md#the-local-terminal-credential)
 - `POST /api/gateway/session/claim`: redeems a one-time link code for an admin
   browser session; accepted only from a loopback peer without proxy headers.
   The response carries `claimed: true`, `first_run` (the guide state) and
@@ -4506,7 +4604,9 @@ second entry of kind `"tui"`:
  "install_command": "cargo install abstractcode", "download_page": "https://github.com/lpalbou/abstractcode/releases",
  "launch_available": true, "launch_blocked_reason": null, "launch_mode": "terminal",
  "command": "abstractcode --gateway http://127.0.0.1:8080",
- "signin_command": null, "active_job": null}
+ "signin_command": null,
+ "local_terminal": {"sentence": "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account.", "path": null},
+ "active_job": null}
 ```
 
 - **One folder, shared with the installer.** Terminal apps go where uv put
@@ -4546,16 +4646,47 @@ second entry of kind `"tui"`:
   Then `install_available` is `false`, `install_blocked_reason` starts with
   "Needs the Rust toolchain" and `install_command` is the exact command to
   copy; the console shows no Install button.
-- **Open (`launch_mode`).** `terminal`: the caller is an admin on the gateway
-  machine itself, and "Open in Terminal" opens a new terminal window there
+- **Open (`launch_mode`).** `terminal`: the caller (anyone signed in) is on the
+  gateway machine itself, and "Open in Terminal" opens a new terminal window there,
+  signed in as that caller
   (macOS Terminal; on Linux the first of `x-terminal-emulator`,
   `gnome-terminal`, `konsole`, `xfce4-terminal`, `kitty`, `alacritty`, `xterm`
   when a desktop session exists; Windows `cmd`). `copy`: the browser is on
-  another computer (or the caller is not an admin); with **Technical
+  another computer; with **Technical
   details** on, the card shows `command` (this gateway's address as the
   browser reaches it) and `signin_command` (`abstractcode login --gateway
-  <url> --token <your token>`) to copy. A terminal is never opened for a
-  remote browser. How the card presents each case: [console.md](docs/console.md#apps-tab).
+  <url> --token <your token>`) to copy; signing in there with an account name and
+  password instead takes `--account <name>` in place of `--token <your token>`. A
+  terminal is never opened for a remote browser. How the card presents each
+  case: [console.md](docs/console.md#apps-tab).
+- **Typed in a terminal here (`local_terminal`).** For an ADMIN on the gateway's
+  computer, once Code's terminal app 0.16.0 or newer is installed (the first that
+  signs in by itself), `{sentence, path}`: one plain line on the card, a terminal
+  on this computer runs `abstractcode` with nothing to set up, signed in as the
+  gateway's admin account; `path` is where it is when it is not on `PATH` (the
+  card shows it below the line, one line with the whole path on hover), else
+  `null`. The field is `null` for everyone else (it names the admin account), for
+  a browser on another computer, before the terminal app is installed or while it
+  is older (or its version unknown), and while this computer's sign-in is off (below).
+
+### Typed in a terminal on the gateway's computer
+
+`abstractcode`, typed in any terminal on the gateway's computer, signs in by
+itself: it finds the gateway through the local gateway pointer
+(`~/.abstractframework/gateway.json`, its `data_dir`) and reads the gateway's
+**local terminal credential**, `<data dir>/auth/local-terminal.json`:
+
+```json
+{"schema": 1, "token": "aglocal_<random>", "url": "http://127.0.0.1:8080",
+ "acts_as": {"tenant_id": "default", "user_id": "admin"}}
+```
+
+It acts as the gateway's admin account (`default/admin`, the account a new
+gateway creates), and only from this computer; who can read it, what it
+refuses and how to change it: [security.md](docs/security.md#the-local-terminal-credential).
+To use another account in that terminal, sign in there with
+`abstractcode login` (your token, or `--account <name>` for your account name and password),
+or use "Open in Terminal", which signs in as the person who clicked.
 
 ### Signed in, without a token anywhere it could leak
 
@@ -4569,11 +4700,32 @@ token and then becomes the terminal app with the token in the app's
 saved login). The token
 
 - is new for each launch and is not the admin token;
-- acts as the person who clicked (their identity and role, never more);
+- acts as the person who clicked, as their account is at each request: it
+  stops when the account is disabled or archived, and a role change applies at
+  once;
 - is accepted only from this machine (a loopback socket peer);
 - lives in the gateway's memory only, so it stops working when the gateway
-  restarts (open the app again from the console);
+  restarts (open the app again from the console); a person holds at most three
+  (a fourth drops their oldest);
 - is never in a command line, a file, the page, or a URL.
+
+Who can open it: anyone signed in whose browser is on the gateway's computer
+(the strict rule of [security.md](docs/security.md#the-local-terminal-credential):
+a loopback peer, no proxy header, one Host header naming a loopback address),
+never an entity's account or an account that is not active. One window opens
+at a time per person: while that person's one-time code is unused, another
+"Open in Terminal" answers 409 `terminal_opening`.
+
+What the launcher trusts: nothing from the request. Its gateway address is the
+gateway's own loopback address (`http://127.0.0.1:<the port it listens on>`),
+never the browser's Host header; every value in the script (Python, the
+helper, the terminal app's path, the app id, the one-time code) comes from the
+gateway itself, quoted for the shell (`%` doubled in a Windows `.cmd`).
+`tui_signin.py` contacts only that loopback address, without proxy or
+redirect, takes only the token from the answer (refused unless it has the
+shape the gateway mints), and starts the app with its own fixed variable
+(`ABSTRACTCODE_GATEWAY_TOKEN`, `ABSTRACTCODE_GATEWAY_URL`) and flag
+(`--gateway`).
 
 ### From a terminal
 
@@ -4582,15 +4734,11 @@ Everything above works without the console:
 ```bash
 abstractgateway apps list                 # each app; Code also gets a "terminal:" line (installed, where, what to run)
 abstractgateway apps install-tui code     # the same job: release binary, SHA256SUMS + GitHub digest, --version check
-abstractgateway apps tui-command code     # the one-time sign-in line for THIS machine (2 minutes, works once) + the plain command
+abstractcode                              # on the gateway's computer: signed in as its admin account (above)
 ```
 
 `install-tui` prints the job's progress; when there is no prebuilt binary for
 the computer it prints the reason and `cargo install abstractcode` and exits 2.
-`tui-command` makes the same one-use, self-deleting launcher as "Open in
-Terminal" (it holds a single-use code, never a token) but opens no window: run
-the printed line in a terminal on the gateway machine. From another computer
-it prints the command and the `abstractcode login` line instead.
 
 `/apps/tui-handover` sits outside `/api/gateway` like the browser handover:
 the code in its body is its only credential, it answers only loopback socket
@@ -4670,7 +4818,6 @@ abstractgateway apps update flow
 abstractgateway apps stop observer
 abstractgateway apps runtime              # install Node.js only
 abstractgateway apps install-tui code     # Code's terminal version (see "Terminal versions")
-abstractgateway apps tui-command code     # one-time signed-in launch line for this machine
 abstractgateway apps jobs [JOB_ID]
 ```
 
@@ -4789,8 +4936,7 @@ All routes are under `/api/gateway/apps` and need a signed-in principal, except 
 | `GET /apps/jobs`, `GET /apps/jobs/{job}` | any user | Jobs: `state` (queued, running, succeeded, failed, cancelled), `percent`, `bytes_done`, `bytes_total`, `message`, `steps`, `parts` (the child rows of an Install that covers two parts), `details` (full log on failure). |
 | `POST /apps/jobs/{job}/cancel` | admin | Cancel a job. |
 | `POST /apps/{id}/install-tui` | admin | A job: download, check and place the app's prebuilt terminal version (or update the gateway's copy). 409 `toolchain_required` with `command` when only a source build exists. |
-| `POST /apps/{id}/launch-tui` | admin, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
-| `POST /apps/{id}/tui-command` | admin, on the gateway machine | The same one-use launcher as launch-tui without opening a window: `{ok, app_id, interface, version, signin_command, command, expires_in_s}`. From another computer: 409 `not_on_gateway_machine` with `command` and `signin_command`. |
+| `POST /apps/{id}/launch-tui` | anyone signed in, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
 | `POST /apps/tui-handover` `{"code"}` (outside `/api/gateway`) | the launcher script, loopback only | Trade a launcher's one-time code for `{token, token_env, url_env, gateway_url, gateway_flag, user}`. 403 `loopback_only`, 410 `handover_expired`. |
 
 The apps themselves, outside `/api/gateway`:
@@ -5872,6 +6018,7 @@ serve:
 | `/api/gateway/admin/runtimes`, `?account=<id>[&tenant_id=<t>]` | the runtime inventory (admin); `account` keeps only the planes that account owns and echoes `filter` | [console.md](docs/console.md#runtimes-of-one-account) |
 | `/api/gateway/network`, `/network/restart` | network exposure, addresses, reverse proxy | [configuration.md](docs/configuration.md#api-gateway_network_v1) |
 | `/api/gateway/apps/*`, `/apps/handover/{code}`, `/apps/tui-handover`, `/api/gateway/apps/desktop-handover` | browser apps, terminal apps, the Assistant and its sign-in | [apps.md](docs/apps.md#http-api) |
+| `POST /api/gateway/local-terminal/proof` (`{nonce}`, no sign-in, this computer only) | the gateway proves it holds this computer's terminal sign-in before AbstractCode sends it | [security.md](docs/security.md#the-local-terminal-credential) |
 | `/api/gateway/runs/{run_id}/workspace`, `/workspace/files`, `/workspace/content` | browse and preview a run's folder (the run's owner) | [below](#a-runs-workspace-folder-browse-and-preview) |
 | `/api/gateway/skills`, `/admin/skills/reseed` | the skills shelf | [below](#skills-shelf), [configuration.md](docs/configuration.md#skills-shelf) |
 | `/api/gateway/about` | versions this gateway runs (no sign-in) | [below](#about-get-apigatewayabout) |
@@ -10391,7 +10538,8 @@ not even under **Technical details**. The words come from the gateway
 
 Code has a terminal version too. Next to Code's **Open in browser**: **Open in Terminal**
 when the terminal version is installed and the browser is on the gateway
-machine (a new terminal window opens there, signed in). The plain view never
+machine (a new terminal window opens there, signed in as the person who clicked,
+admin or not). The plain view never
 installs the terminal version on its own: Code's Install installs both. When
 the terminal version needs the Rust toolchain, or when the browser is on
 another computer, the plain view shows no terminal button (the commands are
@@ -14700,7 +14848,7 @@ docker compose --env-file docker/abstractgateway-server/.env \
   -f docker/abstractgateway-server/compose.yml up -d
 ```
 
-The Compose files default to Gateway 0.24.1 for both the image tag and PyPI build version.
+The Compose files default to Gateway 0.25.0 for both the image tag and PyPI build version.
 To pin another release, set both `ABSTRACTGATEWAY_IMAGE_TAG` and `ABSTRACTGATEWAY_VERSION`
 in the env file; for the experimental NVIDIA overlay also set `ABSTRACTGATEWAY_NVIDIA_IMAGE_TAG`.
 
@@ -14936,11 +15084,18 @@ is busy, and an admin can change the port). Clients that cannot ask
 ```
 
 - `abstractgateway serve` writes it (mode 0600, atomically) once its listener
-  is bound, with the port it bound, but only when the file is absent and the
-  gateway uses the default data folder, or when the file names this
-  gateway's own data folder. A test or second gateway with its own data
-  folder never changes it. The installer writes it too
+  is bound, with the port it bound, when there is no file (whatever its data
+  folder: a gateway run as a service from a source checkout is found too),
+  when the file names this gateway's own data folder, or when the file cannot
+  be read and the gateway uses the default data folder, or when the folder the
+  file names no longer exists. A pointer that names another data folder that
+  exists is never taken over. "Gone" is `Path(data_dir).expanduser().exists()` being
+  false: a dangling link, an unmounted volume or a relative path count as gone
+  (a known limit). The installer writes it too
   (`"written_by": "installer"`), and its uninstall deletes this one file.
+- AbstractCode finds this computer's terminal sign-in through `data_dir`
+  (`<data_dir>/auth/local-terminal.json`,
+  [security.md](docs/security.md#the-local-terminal-credential)).
 - `network set` does not change it: clients move when the gateway does, at the
   restart that binds the new port. `serve` never deletes it.
 - It holds no token and no liveness information. Readers accept it only with
@@ -14971,7 +15126,7 @@ Before a version is published to PyPI, build from the checkout:
 
 ```bash
 ABSTRACTGATEWAY_INSTALL_MODE=local \
-ABSTRACTGATEWAY_IMAGE_TAG=0.24.1-local \
+ABSTRACTGATEWAY_IMAGE_TAG=0.25.0-local \
 docker compose -f docker/abstractgateway-server/compose.yml up -d --build
 ```
 
@@ -15010,6 +15165,8 @@ execution owner's local resources. See [configuration](docs/configuration.md#ope
 
 Start here: [docs/first-run.md](docs/first-run.md) on your own machine, or
 [docs/getting-started.md](docs/getting-started.md) for an explicit setup.
+
+**What's new in 0.25.0** ([CHANGELOG](CHANGELOG.md#0250---2026-11-29)): a failure never turns an automation off (a run that cannot start or fails is recorded as a failed run, the automation tries again at its next scheduled time, and one that stopped on an error comes back by itself); a workflow that exists is used whatever copy of the gateway's code runs (the data folder remembers its workflow folder, set with the optional `serve --flows-dir`; the `ABSTRACTGATEWAY_FLOWS_DIR` variable and its two aliases are no longer read); and a terminal on the gateway's computer runs `abstractcode` with nothing to set up. `abstractgateway apps tui-command` is removed. Pins: Runtime 0.22.0.
 
 **What's new in 0.24.1** ([CHANGELOG](CHANGELOG.md#0241---2026-11-25)): on Windows, Update works from the tray, the
 web console, the terminal console and `abstractgateway update`: the AbstractFramework installer runs in its own PowerShell window,
@@ -16726,6 +16883,139 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 `python scripts/changelog.py assemble X.Y.Z` writes them here at release.
 
 ## [Unreleased]
+
+## [0.25.0] - 2026-11-29
+
+### Added
+
+- **A terminal on the gateway's computer runs `abstractcode` with nothing to set up** (`local_terminal.py`). Each
+  start keeps one sign-in for this computer in `<data folder>/auth/local-terminal.json` (readable by the gateway's
+  own account only; the same token from one start to the next, the address updated when the port changes), and
+  AbstractCode finds it through `~/.abstractframework/gateway.json`. It signs in as the gateway's admin account
+  (`default/admin`, the account a new gateway creates), and only from this computer: a request relayed by
+  `tailscale serve` or any other proxy is refused, and so is one from another computer, even with the token. While the
+  admin account is missing or disabled there is no such sign-in. An admin's Code card says so once AbstractCode
+  0.16.0 or newer (the first that signs in by itself) is installed. Delete the file and restart the gateway for a
+  new token (rotating the admin's token or password does not renew it). "Open in Terminal" still opens AbstractCode
+  signed in as the person who clicked.
+- **The gateway proves it holds that sign-in before AbstractCode sends it** (`POST /api/gateway/local-terminal/proof`,
+  `routes/local_terminal.py`): a program of another account listening on the gateway's port while it is down never
+  receives the token. No sign-in needed; it answers only on this computer.
+- **The audit log says where a credential came from** (`principal_source`): an action made with this computer's
+  terminal sign-in is told apart from the admin's own token.
+- **Failed automations have their own group, and can be edited, turned back on and archived**
+  (`automation_order.py`, `routes/automations.py`). `section` is now `active`, `failed`, `paused` or
+  `archived`, in that order (`failed` = the automation itself stopped; `completed` stays in `active`), and the
+  list answer carries `failed_automations_count`, counted like the paused one. The list cursor encodes the
+  section rank, so its prefix is now `auto3:`: an older `auto2:` cursor is a 422 instead of a wrong page.
+  `capabilities` of a failed automation are `revise`, `resume`, `archive`, `discuss` (without `resume` when its
+  schedule is over); of a completed one `archive`, `discuss`; the command door lets exactly those through. A
+  failed automation's summary carries `failed_reason`, one plain sentence of what happened and when ("It stopped
+  on 7 Nov while starting run #38."), never error text or an instruction, and `failed_detail`, the stored
+  technical error for a Details view; every summary
+  `flow_missing` (true when the workflow it pins is not loaded on this gateway). A failed automation whose
+  stranded run never started serves `current_occurrence: null`.
+- **Release: needs the next AbstractRuntime.** `routes/automations.py` and `hosts/bundle_host.py` import names
+  that AbstractRuntime 0.21.0 does not have (`resumable`, `stopped_facts`,
+  `recover_stopped_automations`, `revive_dead_controller`, `start_failure_details`, the `START_FAILURE_*` codes); the three AbstractRuntime pins in `pyproject.toml`
+  must be raised to that release with this one.
+- **The live line of a run in progress** (`automation_live.py`). `GET /automations/{id}` serves
+  `summary.current_occurrence.live = {started_at, state, tool, attempt, steps_done}`, folded from the replay
+  view the gateway already keeps for the run (`starting`, `thinking`, `tool` with the running call, `waiting`
+  for a person; only `llm` and `tool` activities count). Tool arguments are bounded to what one line needs (8
+  scalar arguments, strings cut at 200 characters). Detail read only, never the list; absent when it cannot be
+  computed (it exists only while the occurrence is `running`); between two steps the state is `thinking`.
+
+- **An occurrence row serves `task`**: the run's own task text, without the runtime's
+  `[Trigger … · occurrence N · fired …]` line (`user_turn` keeps the framed text for the Context view).
+
+- **The run a stopped automation died on is served as failed, never running**: its occurrence row has
+  `status: failed`, `not_started: true`, `failure.reason_code: occurrence_not_started` with a plain
+  `failure.message` and the technical text as `failure.detail`, an empty answer, no files and no `ledger_url`/`workspace_url` (that run does not exist: its run routes
+  answer 404); `last_occurrence` agrees (`not_started: true`).
+
+### Changed
+
+- **The gateway writes the local gateway pointer when there is none** (`gateway_pointer.py`), whatever its data
+  folder: a gateway run as a service from a source checkout with its own data folder is found by the apps on this
+  computer too. A pointer that names another data folder is still never taken over while that folder exists; one
+  whose folder is gone is taken back.
+- **The sign-in line for a terminal on another computer says both ways in**: your token, or your account name and
+  password (`--account` instead of `--token`).
+- **A failure never turns an automation off.** A run whose workflow is not installed (or not allowed) fails once with
+  its reason and the automation stays active, with all its controls, and tries again at its next scheduled time;
+  `paused_reason` only ever says why the gateway paused an automation (an administrator made its workflow
+  unavailable), never a failure.
+- **An automation that stopped on an error comes back by itself** (`runner.py`). When the runner starts, and after any
+  tick that leaves it stopped (its tick failed, or an effect failed without raising), the automation is brought back:
+  the run it was on is shown with its real outcome or as failed, a run still going is followed to its end, a time
+  missed while it was down runs once when it is back, then its normal times; one that stops at every attempt tries
+  once per scheduled time, each attempt shown as a failed run. One a person stopped, paused or archived stays so. A
+  stopped automation (archived or not) never shows a run as running. Requires AbstractRuntime 0.22.0 (now the pinned version; an older runtime is refused at start with the reason).
+- **The workflow folder is now the optional `--flows-dir` parameter of `serve` and `runner`**
+  (`cli.py`, `config.py`, `workflow_folder.py`). `abstractgateway serve --flows-dir <folder>`
+  (and `abstractgateway runner --flows-dir <folder>`) names the folder of `.flow` workflows to
+  serve. The environment variables `ABSTRACTGATEWAY_FLOWS_DIR`, `ABSTRACTFRAMEWORK_WORKFLOWS_DIR`
+  and `ABSTRACTFLOW_FLOWS_DIR` are no longer read: this is a breaking change for anyone who set
+  them. Pass `--flows-dir` instead (once is enough: the folder is remembered).
+
+### Removed
+
+- **`abstractgateway apps tui-command`** (and `POST /api/gateway/apps/{id}/tui-command`): a terminal on the gateway's
+  computer now runs `abstractcode` directly.
+
+### Fixed
+
+- **"Open in Terminal" is there for everyone signed in on the gateway's computer** (`routes/apps.py`,
+  `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
+  account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
+  terminal app stay an admin's; an entity's account, or one that is not active, never opens it. One window opens
+  at a time per person (409 `terminal_opening` while its sign-in code is unused).
+- **Your account answers at once after a restart** (`service.py`, `admin_accounts.py`): `GET /me`, `GET /me/accounts`
+  and `GET /workspace/policy` waited for the person's whole runtime to be built (and for the gateway's start to
+  finish) although they read only the account and its files: about 5 s on a test gateway with 300 runs, now about
+  half a second. The runtime is still built when something that needs it is asked.
+- **The Accounts page shows that it is loading** (`console.py`): the console's loading row until the list
+  arrives, a sentence in the table when it cannot be loaded, and the tint legend only with the rows; the list is
+  requested right after sign-in, no longer behind the provider settings, and an admin's two lists at once.
+- **A run's files are the person's files only** (`automation_files.py`, `routes/automations.py`). An occurrence
+  row's `artifacts` listed every artifact stored for the run, named by its id: the runtime's storage offloads
+  (the agent's scratchpad, a sub-run's state, a trace copy of the context) showed as
+  `62736d734fb3a58eefd061cd82b34f5d application/json`. It now lists the references in the run's input (what the
+  trigger carried) and output (what the agent returned) at a display path (`attachments`, `files`, `artifacts`,
+  `media`, `*_artifact`; the shared chat's `displayArtifactPath` rule), with a real file name; storage offloads,
+  workflow snapshots, evidence records, internal and voice-transport artifacts are never listed (typed metadata),
+  and an output the runtime offloaded whole is read so the files inside it are found. A file made in a sub-run is
+  served from its own run. Same field shape (`artifact_id`, `name`, `mime_type`, `url`); none = `[]`.
+- **A catalog workflow refused at dispatch fails that run, not the automation** (`hosts/bundle_host.py`): the
+  refusal is typed (`start_failure: workflow_not_allowed`, not retryable). An occurrence row whose attempt never started
+  shows the recorded reason in `failure.message` instead of "failed".
+- **The gateway keeps using the same workflow folder, whatever copy of its code runs**
+  (`workflow_folder.py`, `config.py`, `service.py`). An automation no longer stops with
+  "Workflow '…' not found in registry" because the gateway was started from another copy of the
+  code: the data folder remembers the workflow folder in `<data dir>/config/workflow-folder.json`
+  and a start without `--flows-dir` uses it.
+- **After an AbstractNote upgrade, automations on an older note version keep running**
+  (`abstractnote_seam.py`): every AbstractNote version packed in the data folder stays loaded, the
+  installed one first.
+
+### Security
+
+- **The terminal launcher no longer trusts anything from the request** (`routes/apps.py`, `apps_manager.py`,
+  `tui_signin.py`). "Open in Terminal" took the gateway's address from the browser's Host header, counted any
+  name starting with `127.` (and any `*.localhost`) as this computer, and the sign-in helper started AbstractCode
+  with the variable name, flag and address the server's answer chose. Someone able to send one request from this
+  computer with a made-up Host could have pointed the launcher at their own server and run code as the account the
+  gateway runs as, outside the command sandbox, with no click. In AbstractGateway 0.24.1 and earlier the route was
+  for admins only, so only someone holding an admin sign-in could have done it; it was opened to every member only
+  in this release's development, where it is now fixed: the launcher uses the gateway's own loopback address, the
+  helper keeps only a token of the expected shape and starts the app with its own fixed variable and flag, and "this
+  computer" is one strict rule (loopback peer, no proxy header, one Host naming a loopback address; `127.x` names and
+  `*.localhost` no longer count).
+- **A terminal window's sign-in follows the account** (`security/gateway_security.py`): it kept working after its
+  account was disabled or archived, with the roles it had when the window opened, until the gateway restarted. It is
+  now refused once the account is disabled or archived, and a role change applies at the next request. A person
+  holds at most three such sign-ins (a new one drops the oldest).
 
 ## [0.24.1] - 2026-11-25
 

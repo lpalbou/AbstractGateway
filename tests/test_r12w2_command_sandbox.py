@@ -237,9 +237,9 @@ def test_the_console_shows_the_line_with_the_tooltip() -> None:
     html = gateway_console_html()
     assert 'id="accounts-command-sandbox"' in html and 'data-af-tip=""' in html
     assert "async function loadCommandSandboxState()" in html
-    body = html.split("async function loadCommandSandboxState()", 1)[1].split("async function loadAccounts()", 1)[0]
+    body = html.split("async function loadCommandSandboxState()", 1)[1].split("async function loadAccounts(users)", 1)[0]
     assert "cs.line" in body and 'setAttribute("data-af-tip", cs.sentence' in body
-    assert "loadCommandSandboxState();" in html.split("async function loadAccounts()", 1)[1].split("}", 3)[0] + html.split("async function loadAccounts()", 1)[1][:400]
+    assert "loadCommandSandboxState();" in html.split("async function loadAccounts(users)", 1)[1].split("}", 3)[0] + html.split("async function loadAccounts(users)", 1)[1][:400]
 
 
 # ------------------------------------------------------------------ real boot

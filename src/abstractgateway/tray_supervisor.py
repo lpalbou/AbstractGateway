@@ -557,6 +557,13 @@ def hermetic_start_reason(*, cli_host: Optional[str], cli_port: Optional[int], p
     )
 
 
+def record_bound_base_url(base_url: str) -> None:
+    """`serve`, once its listener is bound: the address with the port it BOUND (the start-time
+    one names the requested port, which `--port 0` leaves open). The terminal launcher uses it
+    (apps_manager.own_loopback_url)."""
+    _serve_context["base_url"] = str(base_url)
+
+
 def serve_context() -> Dict[str, Any]:
     return dict(_serve_context)
 

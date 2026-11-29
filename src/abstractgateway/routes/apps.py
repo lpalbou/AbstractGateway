@@ -44,7 +44,7 @@ Every row carries `status_control`, the card's status badge as a control
 Terminal apps: each app row carries `interfaces[]` (kind "web"
 and, for Code, kind "tui"). `POST /{id}/install-tui` installs a prebuilt
 terminal app (admin, same "allow engine install" rule). `POST /{id}/launch-tui`
-(admin) opens it in a new terminal window ON THE GATEWAY MACHINE, only when
+(any signed-in person, as themselves) opens it in a new terminal window ON THE GATEWAY MACHINE, only when
 the request comes from that machine (loopback socket peer, loopback Host, no
 proxy headers); from anywhere else it answers 409 `not_on_gateway_machine`
 with the command to copy. The window's launcher holds a one-time code that
@@ -158,15 +158,13 @@ def _peer_is_loopback(request: Request) -> bool:
 
 
 def _caller_on_gateway_machine(request: Request) -> bool:
-    """The request comes from a browser (or tray) on the gateway machine
-    itself: loopback socket peer, loopback Host header, and no proxy in
-    between (a reverse proxy on the same host would make a remote visitor
-    look local by peer alone)."""
-    if not _peer_is_loopback(request):
-        return False
-    if any(request.headers.get(h) for h in _PROXY_HEADERS):
-        return False
-    return _is_loopback_name(_request_hostname(request))
+    """The request comes from a browser (or tray) on the gateway machine itself, by the ONE
+    rule the local terminal sign-in uses (`GatewaySecurityMiddleware._direct_from_this_machine`):
+    a loopback socket peer, no header a relaying proxy adds, and exactly one Host header naming a
+    loopback address (an IP literal, or exactly `localhost`)."""
+    from ..security.gateway_security import GatewaySecurityMiddleware
+
+    return GatewaySecurityMiddleware._direct_from_this_machine(request.scope)
 
 
 def _browser_gateway_url(request: Request) -> str:
@@ -296,53 +294,53 @@ def apps_install_tui(request: Request, app_id: str):
 @router.post("/{app_id}/launch-tui")
 async def apps_launch_tui(request: Request, app_id: str):
     """Open the app's terminal version in a new terminal window on the
-    gateway machine, signed in as the caller. Refused (409, with the command
-    to copy) unless the request comes from the gateway machine itself."""
-    principal = _admin(request)
+    gateway machine, signed in as the caller (any signed-in person: the
+    one-time handover acts as whoever clicked, never more). Refused (409, with
+    the command to copy) unless the request comes from the gateway machine itself."""
+    principal = _principal(request)
+    refused = _launch_refused_for(principal)
+    if refused is not None:
+        return refused
     m = get_apps_manager()
     try:
         tui = tui_for(app_id)
     except AppsError as exc:
         return _error(exc)
-    gateway_url = _browser_gateway_url(request)
     if not _caller_on_gateway_machine(request):
+        # The address as this browser reaches it: TEXT to copy, never used to launch anything.
+        copy_url = _browser_gateway_url(request)
         return _error(
             NotOnGatewayMachine(
                 f"{tui.name} can only open in a terminal on the gateway's own screen, and this browser is on another computer.",
                 hint=f"Copy the command and run it where {tui.name}'s terminal app is installed; sign in there once with `{tui.binary} login`.",
-                extra={"command": tui_command(tui, gateway_url), "signin_command": f"{tui.binary} login {tui.gateway_flag} {gateway_url} --token <your token>"},
+                extra={"command": tui_command(tui, copy_url), "signin_command": f"{tui.binary} login {tui.gateway_flag} {copy_url} --token <your token>"},
             )
         )
     try:
-        return await off_loop("watchers", m.launch_tui, app_id, principal=principal, gateway_url=gateway_url)
+        # The launcher reaches THIS gateway on its own loopback address; nothing from the
+        # request (its Host header included) reaches the launcher, its command line or its
+        # environment (security review 2026-11-29).
+        return await off_loop("watchers", m.launch_tui, app_id, principal=principal, gateway_url=m.own_loopback_url())
     except AppsError as exc:
         return _error(exc)
 
 
-@router.post("/{app_id}/tui-command")
-def apps_tui_command(request: Request, app_id: str):
-    """Terminal parity for launch-tui (`abstractgateway apps tui-command`):
-    the same one-use, self-deleting launcher with a single-use handover code,
-    but no window is opened; the caller runs `signin_command` in a terminal on
-    this machine. Same machine-only rule as launch-tui."""
-    principal = _admin(request)
-    try:
-        tui = tui_for(app_id)
-    except AppsError as exc:
-        return _error(exc)
-    gateway_url = _browser_gateway_url(request)
-    if not _caller_on_gateway_machine(request):
-        return _error(
-            NotOnGatewayMachine(
-                f"A one-time sign-in for {tui.name}'s terminal app can only be made for the gateway machine itself.",
-                hint=f"On another computer run the command below and sign in there once with `{tui.binary} login`.",
-                extra={"command": tui_command(tui, gateway_url), "signin_command": f"{tui.binary} login {tui.gateway_flag} {gateway_url} --token <your token>"},
-            )
-        )
-    try:
-        return get_apps_manager().tui_signin_command(app_id, principal=principal, gateway_url=gateway_url)
-    except AppsError as exc:
-        return _error(exc)
+def _launch_refused_for(principal: Any) -> Optional[JSONResponse]:
+    """"Open in Terminal" is for a PERSON signed in: never an entity's account (entities are
+    not people at a desktop), never an account that is disabled or archived now. The operator's
+    shared token and the desktop tray's token (no account record) are the gateway's operator."""
+    from ..users import GatewayUserRegistry
+
+    if "entity" in {str(r).strip().lower() for r in (getattr(principal, "roles", ()) or ())}:
+        return JSONResponse(status_code=403, content={"ok": False, "reason": "not_a_person", "message": "An entity's account cannot open a terminal window."})
+    from ..security.gateway_security import OPERATOR_SOURCES
+
+    if getattr(principal, "source", "") in OPERATOR_SOURCES:
+        return None  # the operator's own credential (shared token, the tray): no account to check
+    rec = GatewayUserRegistry().get_user(str(principal.user_id), tenant_id=str(principal.tenant_id or "default"))
+    if rec is None or not rec.enabled or rec.archived or rec.principal_kind == "entity":
+        return JSONResponse(status_code=403, content={"ok": False, "reason": "account_inactive", "message": "This account is not active: it cannot open a terminal window."})
+    return None
 
 
 @router.post("/{app_id}/launch")
@@ -355,6 +353,8 @@ async def apps_launch(request: Request, app_id: str):
     if is_desktop_app(app_id):
         try:
             return await off_loop("watchers",
+                # The person at the gateway's computer (loopback or one of this host's own
+                # addresses): the tray of a gateway bound to one LAN address calls from that address.
                 m.launch_desktop, str(app_id).strip().lower(), same_machine=_same_machine(request),
                 principal=_principal(request),
             )
@@ -408,10 +408,19 @@ def _request_hostname(request: Request) -> str:
 
 
 def _is_loopback_name(host: str) -> bool:
-    h = host.strip("[]").lower()
-    if h in {"localhost", "::1"} or h.endswith(".localhost"):
+    """A loopback IP literal (127.0.0.0/8, ::1), or exactly the name `localhost`. Nothing else:
+    `127.attacker.example`, `evil.localhost` and `localhost.` are names someone chose."""
+    import ipaddress
+
+    h = str(host or "").strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h == "localhost":
         return True
-    return h.startswith("127.")
+    try:
+        return bool(ipaddress.ip_address(h).is_loopback)
+    except ValueError:
+        return False
 
 
 @router.post("/{app_id}/open")
@@ -697,7 +706,7 @@ def apps_tui_handover(request: Request, payload: TuiHandoverRequest):
     principal who clicked "Open in Terminal", and lives in this gateway
     process's memory only (security/gateway_security.py ephemeral tokens)."""
     headers = {"Cache-Control": "no-store"}
-    if not _peer_is_loopback(request) or any(request.headers.get(h) for h in _PROXY_HEADERS):
+    if not _caller_on_gateway_machine(request):
         return JSONResponse(
             status_code=403,
             headers=headers,

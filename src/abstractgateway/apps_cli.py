@@ -60,9 +60,6 @@ def add_apps_subparser(sub: Any) -> None:
     p.add_argument("app", help="code")
     p.add_argument("--no-wait", action="store_true", help="Return once the job is queued")
     conn(p)
-    p = verbs.add_parser("tui-command", help="Print the command that opens an app's terminal version here, plus a one-time sign-in line (2 minutes, this machine)")
-    p.add_argument("app", help="code")
-    conn(p)
     p = verbs.add_parser("logs", help="Show the end of an app's log")
     p.add_argument("app")
     p.add_argument("--tail", type=int, default=100)
@@ -198,7 +195,7 @@ def _tui_line(i: Dict[str, Any], app_id: Any) -> str:
         head = f"terminal: {i.get('version') or '?'} ({where})"
         if i.get("update_available") and app_id:
             head += f", {i.get('latest_version')} available: abstractgateway apps install-tui {app_id}"
-        opener = f"; open signed in: abstractgateway apps tui-command {app_id}" if app_id else ""
+        opener = f"; open: {i.get('binary')}" if app_id and i.get("binary") else ""
         return f"{head} · run: {i.get('command')}{opener}"
     if i.get("install_available") and app_id:
         return f"terminal: not installed · install: abstractgateway apps install-tui {app_id}"
@@ -333,19 +330,6 @@ def run_apps_command(args: argparse.Namespace) -> int:
     if verb == "install-tui":
         answer = t.call("POST", f"/apps/{app}/install-tui", {}, timeout=args.timeout_s)
         return _finish(args, t, answer.data) if answer.ok else _fail(answer)
-    if verb == "tui-command":
-        answer = t.call("POST", f"/apps/{app}/tui-command", {}, timeout=args.timeout_s)
-        if not answer.ok:
-            return _fail(answer)
-        d = answer.data
-        if args.json:
-            _print_json(d)
-        else:
-            print(f"Run this in a terminal on this machine within {d.get('expires_in_s')} s; it opens the app signed in as you (works once):")
-            print(f"  {d['signin_command']}")
-            print("Without the one-time line (it then uses its own saved `login`), open it with:")
-            print(f"  {d['command']}")
-        return EXIT_OK
     if verb == "logs":
         answer = t.call("GET", f"/apps/{app}/logs?tail={int(args.tail)}")
         if not answer.ok:

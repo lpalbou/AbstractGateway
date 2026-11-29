@@ -430,7 +430,8 @@ def client(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, world):
     monkeypatch.setattr(routes, "_same_machine", lambda request: True)
     from abstractgateway.app import app
 
-    return TestClient(app, headers={"Authorization": f"Bearer {_TOKEN}"})
+    # A browser on the gateway's computer by the real rule (the desktop launch asks it).
+    return TestClient(app, headers={"Authorization": f"Bearer {_TOKEN}", "host": "127.0.0.1:8080"}, client=("127.0.0.1", 50600))
 
 
 def test_route_update_runs_the_desktop_update_signed_in(client, world, monkeypatch: pytest.MonkeyPatch) -> None:

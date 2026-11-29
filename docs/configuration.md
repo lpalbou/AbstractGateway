@@ -152,6 +152,11 @@ The normal browser-console/browser-app path uses Gateway user auth:
   the first-run guide is completed, a one-time sign-in link
   (`/console#claim=...`, 10 minutes, single use, loopback only) is printed
   instead
+- `abstractgateway serve`: while `default/admin` is active, keeps the local
+  terminal credential in `<ABSTRACTGATEWAY_DATA_DIR>/auth/local-terminal.json`
+  (mode `0600`; accepted only from this computer, as `default/admin`), which
+  `abstractcode` on this computer signs in with:
+  [security.md](./security.md#the-local-terminal-credential)
 - `POST /api/gateway/session/claim`: redeems a one-time link code for an admin
   browser session; accepted only from a loopback peer without proxy headers.
   The response carries `claimed: true`, `first_run` (the guide state) and

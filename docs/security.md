@@ -677,6 +677,20 @@ Native clients on this computer (the web console, the terminal console, the
 Assistant, the tray) call the gateway directly, so their loopback peer
 decides.
 
+### Open in Terminal (a person's terminal window)
+
+"Open in Terminal" on the console's Code card opens AbstractCode in a new
+terminal window on the gateway's own screen, signed in as the person who
+clicked. Any signed-in person may ask, only from a browser on the gateway's
+computer, judged by the same strict rule as the local terminal credential
+(above). Entities' accounts and accounts that are not active are refused. The
+launcher is given the gateway's own loopback address, never anything from the
+request; the sign-in helper takes only a token of the shape the gateway mints
+and starts the app with its own fixed variable and flag; the token is the
+account as it is at each request (disabled, archived: refused; roles: current).
+One window opens at a time per person, and a person holds at most three
+terminal tokens. Details: [apps.md](./apps.md#signed-in-without-a-token-anywhere-it-could-leak).
+
 ### Desktop Assistant sign-in
 
 The Assistant opened from the console or the tray is signed in through a
@@ -690,6 +704,85 @@ otherwise), once, within two minutes (410 after). The resulting session is a
 remembered session (30 days) of the user who clicked Open. See
 [apps.md](./apps.md) and
 [architecture.md](./architecture.md#desktop-assistant-hand-over).
+
+### The local terminal credential
+
+`abstractcode` typed in a terminal on the gateway's computer signs in by
+itself ([apps.md](./apps.md#typed-in-a-terminal-on-the-gateways-computer)).
+It reads one file the gateway keeps per data folder,
+`<data dir>/auth/local-terminal.json`:
+
+```json
+{"schema": 1, "token": "aglocal_<random>", "url": "http://127.0.0.1:8080",
+ "acts_as": {"tenant_id": "default", "user_id": "admin"}}
+```
+
+(`src/abstractgateway/local_terminal.py`.)
+
+- **What it is.** A bearer token that acts as the gateway's admin account,
+  `default/admin` (the account a new gateway creates), with that account's
+  roles as they are at each request. While the account does not exist, is
+  disabled or archived when the gateway starts, there is no such credential:
+  nothing is registered and the file is not written. An account disabled or
+  archived while the gateway runs stops it at the next request.
+- **Who can read it.** On Linux and macOS, only the gateway's own OS account:
+  the file is mode 0600 in the `auth` folder, mode 0700. On Windows it is in
+  the per-user data folder (`%LOCALAPPDATA%\AbstractGateway\auth`), which
+  inherits the user profile's permissions: that account, SYSTEM and the
+  Administrators group. A custom data folder outside the profile (for example
+  under `C:\`) can be readable by the other accounts of that computer: keep
+  the data folder in the profile. Anyone who can read the file is the
+  gateway's admin on this computer, so treat it like the admin token.
+  On Windows the gateway does not yet bind its port exclusively, so on a
+  computer shared by several accounts another account might be able to listen
+  on the same port while the gateway runs and relay the proof below (not
+  tested; macOS and Linux refuse that bind; backlog 1217): on a shared Windows
+  computer, prefer a personal sign-in.
+- **Only from this computer.** It is accepted only on a request that comes
+  straight from a program here (`GatewaySecurityMiddleware._direct_from_this_machine`):
+  the socket peer is a loopback address, the request carries none of the
+  headers a relaying proxy adds (`Forwarded`, `Via`, `X-Real-IP`,
+  `X-Client-IP`, `True-Client-IP`, `X-Forwarded-For/-Host/-Proto/-Port/-Server/-Scheme`,
+  `X-Scheme`, `X-Original-Forwarded-For`, Cloudflare's `CF-Connecting-IP`,
+  `CF-Ray`, `CF-Visitor`, `CDN-Loop`, the app servers'
+  `X-AbstractFramework-App-Proxy`, `Tailscale-User-*`,
+  `Tailscale-Headers-Info`, `Tailscale-App-Capabilities`), and its one `Host`
+  header is `127.x.x.x`, `[::1]` or `localhost`. The `tailscale serve` the
+  gateway runs in front of itself connects from 127.0.0.1, so a peer check
+  alone would let a remote person through it; what it relays is refused three
+  times over (uvicorn hands the gateway the remote address as the peer, the
+  request carries `X-Forwarded-*`, and its `Host` is the `ts.net` name). The
+  token presented from anywhere else is an unknown token (401, counted by the
+  auth lockout). A forward that adds no header at all (an SSH tunnel, a raw
+  TCP proxy) looks like a program on this computer: there, the 0600 file is
+  what protects the sign-in.
+- **The gateway proves it first.** Before AbstractCode sends the token, the
+  gateway answers `POST /api/gateway/local-terminal/proof` `{"nonce"}` with an
+  HMAC of the nonce keyed by the token, so a program of another account
+  listening on the gateway's port while it is down never receives it (no
+  sign-in; the same "straight from this computer" rule, 404 for anything else
+  and while there is no such sign-in; no audit line). The proof protects the
+  automatic admin sign-in only: a sign-in a person saved in AbstractCode
+  without an address (a token or a password session) is sent to this
+  computer's gateway address as before, without the proof step.
+- **Audit.** A write made with it is logged with
+  `principal_source: "loopback-ephemeral:local-terminal"`, so it is told apart
+  from the admin's own token (`user-registry`).
+- **Lifetime.** Created once, then the same token at every start; each start
+  rewrites the file only when something changed (the `url` when the port
+  moved). The gateway keeps a token only from a regular file owned by its own
+  account and readable by nobody else: a file with wider permissions, a
+  symlink, or a file without a valid token gets a NEW token (the old one may
+  have been read). A file cut mid-write is set aside
+  (`local-terminal.damaged-<time>.json`) and replaced; a file the gateway
+  cannot read, or JSON that is not an object, is left alone and the sign-in
+  is off, with the reason in the start log. The token is never printed,
+  logged, or put in the pointer (`~/.abstractframework/gateway.json`).
+- **Change it.** Delete the file and restart the gateway: a new token is
+  written, and the old one is refused (it is in no gateway's memory any more).
+  Rotating the admin's token or password does NOT renew it.
+- **Not under `serve --reload`** (the app runs in a reloader child): the
+  start log says so.
 
 ### Trigger webhooks: signed, not signed in
 

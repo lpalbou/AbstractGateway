@@ -10,6 +10,139 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-29
+
+### Added
+
+- **A terminal on the gateway's computer runs `abstractcode` with nothing to set up** (`local_terminal.py`). Each
+  start keeps one sign-in for this computer in `<data folder>/auth/local-terminal.json` (readable by the gateway's
+  own account only; the same token from one start to the next, the address updated when the port changes), and
+  AbstractCode finds it through `~/.abstractframework/gateway.json`. It signs in as the gateway's admin account
+  (`default/admin`, the account a new gateway creates), and only from this computer: a request relayed by
+  `tailscale serve` or any other proxy is refused, and so is one from another computer, even with the token. While the
+  admin account is missing or disabled there is no such sign-in. An admin's Code card says so once AbstractCode
+  0.16.0 or newer (the first that signs in by itself) is installed. Delete the file and restart the gateway for a
+  new token (rotating the admin's token or password does not renew it). "Open in Terminal" still opens AbstractCode
+  signed in as the person who clicked.
+- **The gateway proves it holds that sign-in before AbstractCode sends it** (`POST /api/gateway/local-terminal/proof`,
+  `routes/local_terminal.py`): a program of another account listening on the gateway's port while it is down never
+  receives the token. No sign-in needed; it answers only on this computer.
+- **The audit log says where a credential came from** (`principal_source`): an action made with this computer's
+  terminal sign-in is told apart from the admin's own token.
+- **Failed automations have their own group, and can be edited, turned back on and archived**
+  (`automation_order.py`, `routes/automations.py`). `section` is now `active`, `failed`, `paused` or
+  `archived`, in that order (`failed` = the automation itself stopped; `completed` stays in `active`), and the
+  list answer carries `failed_automations_count`, counted like the paused one. The list cursor encodes the
+  section rank, so its prefix is now `auto3:`: an older `auto2:` cursor is a 422 instead of a wrong page.
+  `capabilities` of a failed automation are `revise`, `resume`, `archive`, `discuss` (without `resume` when its
+  schedule is over); of a completed one `archive`, `discuss`; the command door lets exactly those through. A
+  failed automation's summary carries `failed_reason`, one plain sentence of what happened and when ("It stopped
+  on 7 Nov while starting run #38."), never error text or an instruction, and `failed_detail`, the stored
+  technical error for a Details view; every summary
+  `flow_missing` (true when the workflow it pins is not loaded on this gateway). A failed automation whose
+  stranded run never started serves `current_occurrence: null`.
+- **Release: needs the next AbstractRuntime.** `routes/automations.py` and `hosts/bundle_host.py` import names
+  that AbstractRuntime 0.21.0 does not have (`resumable`, `stopped_facts`,
+  `recover_stopped_automations`, `revive_dead_controller`, `start_failure_details`, the `START_FAILURE_*` codes); the three AbstractRuntime pins in `pyproject.toml`
+  must be raised to that release with this one.
+- **The live line of a run in progress** (`automation_live.py`). `GET /automations/{id}` serves
+  `summary.current_occurrence.live = {started_at, state, tool, attempt, steps_done}`, folded from the replay
+  view the gateway already keeps for the run (`starting`, `thinking`, `tool` with the running call, `waiting`
+  for a person; only `llm` and `tool` activities count). Tool arguments are bounded to what one line needs (8
+  scalar arguments, strings cut at 200 characters). Detail read only, never the list; absent when it cannot be
+  computed (it exists only while the occurrence is `running`); between two steps the state is `thinking`.
+
+- **An occurrence row serves `task`**: the run's own task text, without the runtime's
+  `[Trigger … · occurrence N · fired …]` line (`user_turn` keeps the framed text for the Context view).
+
+- **The run a stopped automation died on is served as failed, never running**: its occurrence row has
+  `status: failed`, `not_started: true`, `failure.reason_code: occurrence_not_started` with a plain
+  `failure.message` and the technical text as `failure.detail`, an empty answer, no files and no `ledger_url`/`workspace_url` (that run does not exist: its run routes
+  answer 404); `last_occurrence` agrees (`not_started: true`).
+
+### Changed
+
+- **The gateway writes the local gateway pointer when there is none** (`gateway_pointer.py`), whatever its data
+  folder: a gateway run as a service from a source checkout with its own data folder is found by the apps on this
+  computer too. A pointer that names another data folder is still never taken over while that folder exists; one
+  whose folder is gone is taken back.
+- **The sign-in line for a terminal on another computer says both ways in**: your token, or your account name and
+  password (`--account` instead of `--token`).
+- **A failure never turns an automation off.** A run whose workflow is not installed (or not allowed) fails once with
+  its reason and the automation stays active, with all its controls, and tries again at its next scheduled time;
+  `paused_reason` only ever says why the gateway paused an automation (an administrator made its workflow
+  unavailable), never a failure.
+- **An automation that stopped on an error comes back by itself** (`runner.py`). When the runner starts, and after any
+  tick that leaves it stopped (its tick failed, or an effect failed without raising), the automation is brought back:
+  the run it was on is shown with its real outcome or as failed, a run still going is followed to its end, a time
+  missed while it was down runs once when it is back, then its normal times; one that stops at every attempt tries
+  once per scheduled time, each attempt shown as a failed run. One a person stopped, paused or archived stays so. A
+  stopped automation (archived or not) never shows a run as running. Requires AbstractRuntime 0.22.0 (now the pinned version; an older runtime is refused at start with the reason).
+- **The workflow folder is now the optional `--flows-dir` parameter of `serve` and `runner`**
+  (`cli.py`, `config.py`, `workflow_folder.py`). `abstractgateway serve --flows-dir <folder>`
+  (and `abstractgateway runner --flows-dir <folder>`) names the folder of `.flow` workflows to
+  serve. The environment variables `ABSTRACTGATEWAY_FLOWS_DIR`, `ABSTRACTFRAMEWORK_WORKFLOWS_DIR`
+  and `ABSTRACTFLOW_FLOWS_DIR` are no longer read: this is a breaking change for anyone who set
+  them. Pass `--flows-dir` instead (once is enough: the folder is remembered).
+
+### Removed
+
+- **`abstractgateway apps tui-command`** (and `POST /api/gateway/apps/{id}/tui-command`): a terminal on the gateway's
+  computer now runs `abstractcode` directly.
+
+### Fixed
+
+- **"Open in Terminal" is there for everyone signed in on the gateway's computer** (`routes/apps.py`,
+  `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
+  account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
+  terminal app stay an admin's; an entity's account, or one that is not active, never opens it. One window opens
+  at a time per person (409 `terminal_opening` while its sign-in code is unused).
+- **Your account answers at once after a restart** (`service.py`, `admin_accounts.py`): `GET /me`, `GET /me/accounts`
+  and `GET /workspace/policy` waited for the person's whole runtime to be built (and for the gateway's start to
+  finish) although they read only the account and its files: about 5 s on a test gateway with 300 runs, now about
+  half a second. The runtime is still built when something that needs it is asked.
+- **The Accounts page shows that it is loading** (`console.py`): the console's loading row until the list
+  arrives, a sentence in the table when it cannot be loaded, and the tint legend only with the rows; the list is
+  requested right after sign-in, no longer behind the provider settings, and an admin's two lists at once.
+- **A run's files are the person's files only** (`automation_files.py`, `routes/automations.py`). An occurrence
+  row's `artifacts` listed every artifact stored for the run, named by its id: the runtime's storage offloads
+  (the agent's scratchpad, a sub-run's state, a trace copy of the context) showed as
+  `62736d734fb3a58eefd061cd82b34f5d application/json`. It now lists the references in the run's input (what the
+  trigger carried) and output (what the agent returned) at a display path (`attachments`, `files`, `artifacts`,
+  `media`, `*_artifact`; the shared chat's `displayArtifactPath` rule), with a real file name; storage offloads,
+  workflow snapshots, evidence records, internal and voice-transport artifacts are never listed (typed metadata),
+  and an output the runtime offloaded whole is read so the files inside it are found. A file made in a sub-run is
+  served from its own run. Same field shape (`artifact_id`, `name`, `mime_type`, `url`); none = `[]`.
+- **A catalog workflow refused at dispatch fails that run, not the automation** (`hosts/bundle_host.py`): the
+  refusal is typed (`start_failure: workflow_not_allowed`, not retryable). An occurrence row whose attempt never started
+  shows the recorded reason in `failure.message` instead of "failed".
+- **The gateway keeps using the same workflow folder, whatever copy of its code runs**
+  (`workflow_folder.py`, `config.py`, `service.py`). An automation no longer stops with
+  "Workflow '…' not found in registry" because the gateway was started from another copy of the
+  code: the data folder remembers the workflow folder in `<data dir>/config/workflow-folder.json`
+  and a start without `--flows-dir` uses it.
+- **After an AbstractNote upgrade, automations on an older note version keep running**
+  (`abstractnote_seam.py`): every AbstractNote version packed in the data folder stays loaded, the
+  installed one first.
+
+### Security
+
+- **The terminal launcher no longer trusts anything from the request** (`routes/apps.py`, `apps_manager.py`,
+  `tui_signin.py`). "Open in Terminal" took the gateway's address from the browser's Host header, counted any
+  name starting with `127.` (and any `*.localhost`) as this computer, and the sign-in helper started AbstractCode
+  with the variable name, flag and address the server's answer chose. Someone able to send one request from this
+  computer with a made-up Host could have pointed the launcher at their own server and run code as the account the
+  gateway runs as, outside the command sandbox, with no click. In AbstractGateway 0.24.1 and earlier the route was
+  for admins only, so only someone holding an admin sign-in could have done it; it was opened to every member only
+  in this release's development, where it is now fixed: the launcher uses the gateway's own loopback address, the
+  helper keeps only a token of the expected shape and starts the app with its own fixed variable and flag, and "this
+  computer" is one strict rule (loopback peer, no proxy header, one Host naming a loopback address; `127.x` names and
+  `*.localhost` no longer count).
+- **A terminal window's sign-in follows the account** (`security/gateway_security.py`): it kept working after its
+  account was disabled or archived, with the roles it had when the window opened, until the gateway restarted. It is
+  now refused once the account is disabled or archived, and a role change applies at the next request. A person
+  holds at most three such sign-ins (a new one drops the oldest).
+
 ## [0.24.1] - 2026-11-25
 
 ### Fixed

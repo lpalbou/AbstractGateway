@@ -2900,7 +2900,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	                  <tbody id="users-table"></tbody>
 	                </table>
 	              </div>
-	              <p class="af-row-legend accounts-legend" aria-label="Row tint by account kind">Tint:
+	              <p id="accounts-legend" class="af-row-legend accounts-legend" aria-label="Row tint by account kind" hidden>Tint:
 	                <span class="af-row-legend__item"><span class="af-row-legend__swatch af-row-legend__swatch--admin" aria-hidden="true"></span>admin</span>
 	                <span class="af-row-legend__item"><span class="af-row-legend__swatch af-row-legend__swatch--user" aria-hidden="true"></span>member</span>
 	                <span class="af-row-legend__item"><span class="af-row-legend__swatch af-row-legend__swatch--entity" aria-hidden="true"></span>entity</span>
@@ -13303,7 +13303,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     // every live row, and ONLY the actions that apply, as 44 px icon buttons with tooltips (round 8:
     // Email · OpenAI API · Logs · Workspace (users) | Manage (entities) · Rotate (users) · Archive;
     // no "⋯" menu, no labels). Nothing unavailable is rendered. Archive, never delete.
-    const accountsUi = { rows: [], emailRelease: null, logsRelease: null, emailHome: null, logsFor: null, logsKind: "", showArchived: false, archivedSwitch: null };
+    const accountsUi = { rows: [], loaded: false, emailRelease: null, logsRelease: null, emailHome: null, logsFor: null, logsKind: "", showArchived: false, archivedSwitch: null };
     // Two roles (operator ruling 2026-10-08): an admin, or a member — a human account (role
     // `user` on the wire) or an entity account. No viewer, no read-only, no third role.
     const ACCOUNT_KIND_LABEL = { admin: "Admin", user: "Member", entity: "Entity" };
@@ -13397,17 +13397,62 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       }
       el.hidden = false;
     }
-    async function loadAccounts() {
+    // `users`: the admin's GET /admin/users already in flight (loadAccountsPage), awaited before
+    // the rows render (they read state.users) so both requests run at once.
+    async function loadAccounts(users) {
       const admin = accountsAdmin();
       renderAccountsArchivedSwitch();
       loadCommandSandboxState();
       const archivedQuery = accountsUi.showArchived ? "?include_archived=true" : "";
       const path = admin ? `/api/gateway/admin/accounts${archivedQuery}` : `/api/gateway/me/accounts${archivedQuery}`;
-      const out = await api(path);
-      if (!out || !Array.isArray(out.accounts)) throw new Error(`GET ${path.replace("/api/gateway", "")} answered without an accounts list (accounts-api seam, DESIGN-v3 §2.2).`);
+      // The first load shows the console's loading row (later reloads keep the rows they replace);
+      // the tint legend appears with the rows, never alone over an empty table.
+      if (!accountsUi.loaded) { tableLoadingRow($("users-table"), 5, "Loading accounts…"); $("accounts-legend").hidden = true; }
+      let out;
+      try {
+        // Both settled before either error is raised: a failed accounts list never leaves the
+        // admin's users request unawaited (an unhandled rejection).
+        const [listed, people] = await Promise.allSettled([api(path), users || null]);
+        if (listed.status === "rejected") throw listed.reason;
+        out = listed.value;
+        if (!out || !Array.isArray(out.accounts)) throw new Error(`GET ${path.replace("/api/gateway", "")} answered without an accounts list (accounts-api seam, DESIGN-v3 §2.2).`);
+        if (users) {
+          if (people.status === "rejected") throw people.reason;
+          state.users = (people.value || {}).users || [];
+        }
+      } catch (err) {
+        if (!accountsUi.loaded) accountsLoadFailed(err);
+        throw err;
+      }
       accountsUi.rows = out.accounts;
+      accountsUi.loaded = true;
       renderAccounts(out.accounts);
       return out.accounts;
+    }
+    function accountsLoadFailed(err) {
+      const tbody = $("users-table");
+      tbody.textContent = "";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "empty";
+      td.textContent = `The accounts could not be loaded: ${emailErrorText(err)}`;
+      tr.append(td);
+      tbody.append(tr);
+      $("accounts-legend").hidden = true;
+    }
+    // The Accounts table loads right after /me, beside the landing tab's lists, never behind the
+    // provider and capability-default loads (those used to run first, one after the other, while
+    // the table sat empty). Admins: /admin/users and /admin/accounts in parallel, then the email
+    // switches.
+    async function loadAccountsPage(me) {
+      const admin = Boolean(me && me.principal && me.principal.admin);
+      try {
+        await loadAccounts(admin ? api("/api/gateway/admin/users") : null);
+        if (admin) loadEmailCaps();
+      } catch (err) {
+        usersMessage(emailErrorText(err), "error");
+      }
     }
     const ACCOUNT_ARCHIVE_QUESTION = {
       user: (id) => `Archive ${id}? They can't sign in any more. Their runtime, runs and history are kept; you can unarchive later.`,
@@ -13485,6 +13530,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     function renderAccounts(rows) {
       const tbody = $("users-table");
       tbody.textContent = "";
+      $("accounts-legend").hidden = !rows.length;
       if (!rows.length) {
         const tr = document.createElement("tr");
         tr.innerHTML = `<td colspan="5" class="empty">No accounts yet.</td>`;
@@ -16819,6 +16865,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       // catch: they sat at the end of a six-round-trip sequential chain, so
       // the first painted screen still showed the pre-login error row).
       if (state.activeTab === "users") loadEntities();
+      loadAccountsPage(me);
       if (state.activeTab === "runtimes") loadRuntimes();  // data homes ride along inside loadRuntimes (cached)
       if (state.activeTab === "models") { loadHostState(); startHostStatePoll(); }
       if (state.activeTab === "catalog" || state.activeTab === "providers" || state.activeTab === "apps" || state.activeTab === "network" || state.activeTab === "openai") openCoreTab(state.activeTab);
@@ -16844,19 +16891,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
         $("defaults-message").textContent = String(err.message || err);
         $("defaults-message").className = "message error";
       }
-      if (!me.principal?.admin) {
-        try { await loadAccounts(); } catch (err) { usersMessage(emailErrorText(err), "error"); }
-      }
+      // (the Accounts table started loading right after /me: loadAccountsPage)
       if (me.principal?.admin) {
-        try {
-          const users = await api("/api/gateway/admin/users");
-          state.users = users.users || [];
-          await loadAccounts();
-          loadEmailCaps();
-        } catch (err) {
-          $("users-message").textContent = String(err.message || err);
-          $("users-message").className = "message error";
-        }
         try {
           const reservations = await api("/api/gateway/admin/runtime-reservations");
           renderRuntimeReservations(reservations.runtime_reservations || []);

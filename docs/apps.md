@@ -436,7 +436,9 @@ second entry of kind `"tui"`:
  "install_command": "cargo install abstractcode", "download_page": "https://github.com/lpalbou/abstractcode/releases",
  "launch_available": true, "launch_blocked_reason": null, "launch_mode": "terminal",
  "command": "abstractcode --gateway http://127.0.0.1:8080",
- "signin_command": null, "active_job": null}
+ "signin_command": null,
+ "local_terminal": {"sentence": "A terminal on this computer runs abstractcode with nothing to set up: it signs in as the gateway's admin account.", "path": null},
+ "active_job": null}
 ```
 
 - **One folder, shared with the installer.** Terminal apps go where uv put
@@ -476,16 +478,47 @@ second entry of kind `"tui"`:
   Then `install_available` is `false`, `install_blocked_reason` starts with
   "Needs the Rust toolchain" and `install_command` is the exact command to
   copy; the console shows no Install button.
-- **Open (`launch_mode`).** `terminal`: the caller is an admin on the gateway
-  machine itself, and "Open in Terminal" opens a new terminal window there
+- **Open (`launch_mode`).** `terminal`: the caller (anyone signed in) is on the
+  gateway machine itself, and "Open in Terminal" opens a new terminal window there,
+  signed in as that caller
   (macOS Terminal; on Linux the first of `x-terminal-emulator`,
   `gnome-terminal`, `konsole`, `xfce4-terminal`, `kitty`, `alacritty`, `xterm`
   when a desktop session exists; Windows `cmd`). `copy`: the browser is on
-  another computer (or the caller is not an admin); with **Technical
+  another computer; with **Technical
   details** on, the card shows `command` (this gateway's address as the
   browser reaches it) and `signin_command` (`abstractcode login --gateway
-  <url> --token <your token>`) to copy. A terminal is never opened for a
-  remote browser. How the card presents each case: [console.md](./console.md#apps-tab).
+  <url> --token <your token>`) to copy; signing in there with an account name and
+  password instead takes `--account <name>` in place of `--token <your token>`. A
+  terminal is never opened for a remote browser. How the card presents each
+  case: [console.md](./console.md#apps-tab).
+- **Typed in a terminal here (`local_terminal`).** For an ADMIN on the gateway's
+  computer, once Code's terminal app 0.16.0 or newer is installed (the first that
+  signs in by itself), `{sentence, path}`: one plain line on the card, a terminal
+  on this computer runs `abstractcode` with nothing to set up, signed in as the
+  gateway's admin account; `path` is where it is when it is not on `PATH` (the
+  card shows it below the line, one line with the whole path on hover), else
+  `null`. The field is `null` for everyone else (it names the admin account), for
+  a browser on another computer, before the terminal app is installed or while it
+  is older (or its version unknown), and while this computer's sign-in is off (below).
+
+### Typed in a terminal on the gateway's computer
+
+`abstractcode`, typed in any terminal on the gateway's computer, signs in by
+itself: it finds the gateway through the local gateway pointer
+(`~/.abstractframework/gateway.json`, its `data_dir`) and reads the gateway's
+**local terminal credential**, `<data dir>/auth/local-terminal.json`:
+
+```json
+{"schema": 1, "token": "aglocal_<random>", "url": "http://127.0.0.1:8080",
+ "acts_as": {"tenant_id": "default", "user_id": "admin"}}
+```
+
+It acts as the gateway's admin account (`default/admin`, the account a new
+gateway creates), and only from this computer; who can read it, what it
+refuses and how to change it: [security.md](./security.md#the-local-terminal-credential).
+To use another account in that terminal, sign in there with
+`abstractcode login` (your token, or `--account <name>` for your account name and password),
+or use "Open in Terminal", which signs in as the person who clicked.
 
 ### Signed in, without a token anywhere it could leak
 
@@ -499,11 +532,32 @@ token and then becomes the terminal app with the token in the app's
 saved login). The token
 
 - is new for each launch and is not the admin token;
-- acts as the person who clicked (their identity and role, never more);
+- acts as the person who clicked, as their account is at each request: it
+  stops when the account is disabled or archived, and a role change applies at
+  once;
 - is accepted only from this machine (a loopback socket peer);
 - lives in the gateway's memory only, so it stops working when the gateway
-  restarts (open the app again from the console);
+  restarts (open the app again from the console); a person holds at most three
+  (a fourth drops their oldest);
 - is never in a command line, a file, the page, or a URL.
+
+Who can open it: anyone signed in whose browser is on the gateway's computer
+(the strict rule of [security.md](./security.md#the-local-terminal-credential):
+a loopback peer, no proxy header, one Host header naming a loopback address),
+never an entity's account or an account that is not active. One window opens
+at a time per person: while that person's one-time code is unused, another
+"Open in Terminal" answers 409 `terminal_opening`.
+
+What the launcher trusts: nothing from the request. Its gateway address is the
+gateway's own loopback address (`http://127.0.0.1:<the port it listens on>`),
+never the browser's Host header; every value in the script (Python, the
+helper, the terminal app's path, the app id, the one-time code) comes from the
+gateway itself, quoted for the shell (`%` doubled in a Windows `.cmd`).
+`tui_signin.py` contacts only that loopback address, without proxy or
+redirect, takes only the token from the answer (refused unless it has the
+shape the gateway mints), and starts the app with its own fixed variable
+(`ABSTRACTCODE_GATEWAY_TOKEN`, `ABSTRACTCODE_GATEWAY_URL`) and flag
+(`--gateway`).
 
 ### From a terminal
 
@@ -512,15 +566,11 @@ Everything above works without the console:
 ```bash
 abstractgateway apps list                 # each app; Code also gets a "terminal:" line (installed, where, what to run)
 abstractgateway apps install-tui code     # the same job: release binary, SHA256SUMS + GitHub digest, --version check
-abstractgateway apps tui-command code     # the one-time sign-in line for THIS machine (2 minutes, works once) + the plain command
+abstractcode                              # on the gateway's computer: signed in as its admin account (above)
 ```
 
 `install-tui` prints the job's progress; when there is no prebuilt binary for
 the computer it prints the reason and `cargo install abstractcode` and exits 2.
-`tui-command` makes the same one-use, self-deleting launcher as "Open in
-Terminal" (it holds a single-use code, never a token) but opens no window: run
-the printed line in a terminal on the gateway machine. From another computer
-it prints the command and the `abstractcode login` line instead.
 
 `/apps/tui-handover` sits outside `/api/gateway` like the browser handover:
 the code in its body is its only credential, it answers only loopback socket
@@ -600,7 +650,6 @@ abstractgateway apps update flow
 abstractgateway apps stop observer
 abstractgateway apps runtime              # install Node.js only
 abstractgateway apps install-tui code     # Code's terminal version (see "Terminal versions")
-abstractgateway apps tui-command code     # one-time signed-in launch line for this machine
 abstractgateway apps jobs [JOB_ID]
 ```
 
@@ -719,8 +768,7 @@ All routes are under `/api/gateway/apps` and need a signed-in principal, except 
 | `GET /apps/jobs`, `GET /apps/jobs/{job}` | any user | Jobs: `state` (queued, running, succeeded, failed, cancelled), `percent`, `bytes_done`, `bytes_total`, `message`, `steps`, `parts` (the child rows of an Install that covers two parts), `details` (full log on failure). |
 | `POST /apps/jobs/{job}/cancel` | admin | Cancel a job. |
 | `POST /apps/{id}/install-tui` | admin | A job: download, check and place the app's prebuilt terminal version (or update the gateway's copy). 409 `toolchain_required` with `command` when only a source build exists. |
-| `POST /apps/{id}/launch-tui` | admin, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
-| `POST /apps/{id}/tui-command` | admin, on the gateway machine | The same one-use launcher as launch-tui without opening a window: `{ok, app_id, interface, version, signin_command, command, expires_in_s}`. From another computer: 409 `not_on_gateway_machine` with `command` and `signin_command`. |
+| `POST /apps/{id}/launch-tui` | anyone signed in, on the gateway machine | Open the terminal version in a new terminal window, signed in as the caller: `{ok, app_id, interface: "tui", terminal, version, message, expires_in_s}`. From another computer (non-loopback peer or `Host`, or any proxy header): 409 `not_on_gateway_machine` with `command` and `signin_command`, and nothing opens. |
 | `POST /apps/tui-handover` `{"code"}` (outside `/api/gateway`) | the launcher script, loopback only | Trade a launcher's one-time code for `{token, token_env, url_env, gateway_url, gateway_flag, user}`. 403 `loopback_only`, 410 `handover_expired`. |
 
 The apps themselves, outside `/api/gateway`:
