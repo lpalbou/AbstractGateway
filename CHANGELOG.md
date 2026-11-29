@@ -95,7 +95,8 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 - **"Open in Terminal" is there for everyone signed in on the gateway's computer** (`routes/apps.py`,
   `apps_manager.py`, `security/authorization.py`): it was an admin's only, so a person signed in with their own
   account saw no button. It opens AbstractCode signed in as that person, never more; installing and updating the
-  terminal app stay an admin's.
+  terminal app stay an admin's; an entity's account, or one that is not active, never opens it. One window opens
+  at a time per person (409 `terminal_opening` while its sign-in code is unused).
 - **Your account answers at once after a restart** (`service.py`, `admin_accounts.py`): `GET /me`, `GET /me/accounts`
   and `GET /workspace/policy` waited for the person's whole runtime to be built (and for the gateway's start to
   finish) although they read only the account and its files: about 5 s on a test gateway with 300 runs, now about
@@ -123,6 +124,24 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 - **After an AbstractNote upgrade, automations on an older note version keep running**
   (`abstractnote_seam.py`): every AbstractNote version packed in the data folder stays loaded, the
   installed one first.
+
+### Security
+
+- **The terminal launcher no longer trusts anything from the request** (`routes/apps.py`, `apps_manager.py`,
+  `tui_signin.py`). "Open in Terminal" took the gateway's address from the browser's Host header, counted any
+  name starting with `127.` (and any `*.localhost`) as this computer, and the sign-in helper started AbstractCode
+  with the variable name, flag and address the server's answer chose. Someone able to send one request from this
+  computer with a made-up Host could have pointed the launcher at their own server and run code as the account the
+  gateway runs as, outside the command sandbox, with no click. In AbstractGateway 0.24.1 and earlier the route was
+  for admins only, so only someone holding an admin sign-in could have done it; it was opened to every member only
+  in this release's development, where it is now fixed: the launcher uses the gateway's own loopback address, the
+  helper keeps only a token of the expected shape and starts the app with its own fixed variable and flag, and "this
+  computer" is one strict rule (loopback peer, no proxy header, one Host naming a loopback address; `127.x` names and
+  `*.localhost` no longer count).
+- **A terminal window's sign-in follows the account** (`security/gateway_security.py`): it kept working after its
+  account was disabled or archived, with the roles it had when the window opened, until the gateway restarted. It is
+  now refused once the account is disabled or archived, and a role change applies at the next request. A person
+  holds at most three such sign-ins (a new one drops the oldest).
 
 ## [0.24.1] - 2026-11-25
 

@@ -113,3 +113,21 @@ def test_the_accounts_load_starts_right_after_me_not_behind_the_provider_loads()
     assert '<p id="accounts-legend" class="af-row-legend accounts-legend" aria-label="Row tint by account kind" hidden>' in html
     render = source[source.index("function renderAccounts(rows) {"):][:400]
     assert '$("accounts-legend").hidden = !rows.length;' in render
+
+
+def test_a_failed_admin_list_leaves_no_request_unawaited() -> None:
+    """The admin's /admin/accounts fails BEFORE /admin/users answers, then /admin/users fails too: both
+    are settled (node exits non-zero on an unhandled rejection), and the table says why."""
+    (r,) = _harness("""
+state.principal.admin = true;
+const p = loadAccountsPage({ principal: { admin: true } });
+await tick();
+pending.find((x) => x.path === "/api/gateway/admin/accounts").reject(new Error("HTTP 500: accounts"));
+await tick();
+pending.find((x) => x.path === "/api/gateway/admin/users").reject(new Error("HTTP 500: users"));
+await p;
+await tick();
+out.push({ table: $("users-table").textContent, messages });
+""")
+    assert r["table"] == "The accounts could not be loaded: HTTP 500: accounts"
+    assert r["messages"] == [["HTTP 500: accounts", "error"]]

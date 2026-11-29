@@ -13410,9 +13410,16 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       if (!accountsUi.loaded) { tableLoadingRow($("users-table"), 5, "Loading accounts…"); $("accounts-legend").hidden = true; }
       let out;
       try {
-        out = await api(path);
+        // Both settled before either error is raised: a failed accounts list never leaves the
+        // admin's users request unawaited (an unhandled rejection).
+        const [listed, people] = await Promise.allSettled([api(path), users || null]);
+        if (listed.status === "rejected") throw listed.reason;
+        out = listed.value;
         if (!out || !Array.isArray(out.accounts)) throw new Error(`GET ${path.replace("/api/gateway", "")} answered without an accounts list (accounts-api seam, DESIGN-v3 §2.2).`);
-        if (users) state.users = ((await users) || {}).users || [];
+        if (users) {
+          if (people.status === "rejected") throw people.reason;
+          state.users = (people.value || {}).users || [];
+        }
       } catch (err) {
         if (!accountsUi.loaded) accountsLoadFailed(err);
         throw err;

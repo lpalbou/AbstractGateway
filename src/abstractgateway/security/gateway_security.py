@@ -138,6 +138,24 @@ def register_ephemeral_loopback_token(token: str, *, label: str, principal: Any 
             _EPHEMERAL_PRINCIPALS.pop(tok, None)
 
 
+def revoke_ephemeral_tokens_for(tenant_id: str, user_id: str) -> int:
+    """Revoke every loopback token bound to this person (their terminal windows'), except the
+    local terminal credential (a file credential of the built-in admin, renewed by deleting the
+    file). Called when the account is disabled or archived, its token or password changes, or
+    the person signs out: a revoked token never comes back. Returns how many were revoked."""
+    with _EPHEMERAL_TOKENS_LOCK:
+        victims = [
+            t for t, p in _EPHEMERAL_PRINCIPALS.items()
+            if _EPHEMERAL_TOKENS.get(t) != LOCAL_TERMINAL_LABEL
+            and str(getattr(p, "tenant_id", "") or "default") == str(tenant_id or "default")
+            and str(getattr(p, "user_id", "")) == str(user_id)
+        ]
+        for t in victims:
+            _EPHEMERAL_TOKENS.pop(t, None)
+            _EPHEMERAL_PRINCIPALS.pop(t, None)
+    return len(victims)
+
+
 def revoke_ephemeral_loopback_token(token: str) -> None:
     with _EPHEMERAL_TOKENS_LOCK:
         _EPHEMERAL_TOKENS.pop(str(token or "").strip(), None)
@@ -167,6 +185,11 @@ def ephemeral_loopback_identity(token: str, *, peer_ip: Optional[str]) -> Option
 # the `tailscale serve` the gateway runs in front of itself), and the account
 # it acts as is still active at that request.
 LOCAL_TERMINAL_LABEL = "local-terminal"
+# The operator's own credentials: the shared token the gateway was started with and the desktop
+# tray's process token. They act as the operator identity (`local_admin_principal`, default/admin)
+# whatever accounts exist, are not an account of the registry, and are never looked up there.
+TRAY_SOURCE = "loopback-ephemeral:desktop-tray"
+OPERATOR_SOURCES = frozenset({"legacy-token", TRAY_SOURCE})
 # Its public proof route (routes/local_terminal.py): no sign-in, no audit line.
 LOCAL_TERMINAL_PROOF_PATH = "/api/gateway/local-terminal/proof"
 
@@ -762,17 +785,21 @@ class GatewaySecurityMiddleware:
         """The registry account `principal` names, as it is NOW (its roles
         included); None once it is gone, disabled or archived. The registry
         is read again only when its file changed (as `_registry_file_identity`)."""
-        key = (self._registry_file_identity(), str(principal.tenant_id), str(principal.user_id))
-        hit = getattr(self, "_active_account_hit", None)
-        if hit is not None and hit[0] == key:
-            return hit[1]
+        ident = self._registry_file_identity()
+        cache = getattr(self, "_active_accounts", None)
+        if cache is None or cache[0] != ident:
+            cache = (ident, {})
+            self._active_accounts = cache
+        key = (str(principal.tenant_id), str(principal.user_id))
+        if key in cache[1]:
+            return cache[1][key]
         try:
             rec = GatewayUserRegistry().get_user(str(principal.user_id), tenant_id=str(principal.tenant_id))
         except Exception as e:  # noqa: BLE001 - an unreadable registry refuses, uncached
-            logger.warning("Gateway user registry unreadable for the local terminal credential: %s", e)
+            logger.warning("Gateway user registry unreadable for a loopback terminal credential: %s", e)
             return None
         live = rec.to_principal() if rec is not None and rec.enabled and not rec.archived else None
-        self._active_account_hit = (key, live)
+        cache[1][key] = live
         return live
 
     def _origin_allowed(self, origin: str) -> bool:
@@ -1090,13 +1117,21 @@ class GatewaySecurityMiddleware:
                 return dataclasses.replace(live, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
             if bound is not None:
                 # A terminal app opened for a signed-in caller (apps_manager
-                # launch-tui): that caller's own identity, never more.
+                # launch-tui): that caller's own identity, never more, AS THE ACCOUNT IS NOW
+                # (security review 2026-11-29): archived, disabled or gone -> refused; its roles
+                # and scopes from the current record, not from when the window was opened. The
+                # operator's shared token has no account record: its identity is kept.
+                if getattr(bound, "source", "") not in OPERATOR_SOURCES:
+                    live = self._active_account(bound)
+                    if live is None:
+                        return None
+                    bound = live
                 return dataclasses.replace(bound, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
             # Same identity as the operator (one operator, one world), but the
             # audit log must be able to tell the desktop helper from a human.
             return dataclasses.replace(
                 local_admin_principal(token_fingerprint=token_fingerprint(token)),
-                source="loopback-ephemeral:desktop-tray",
+                source=TRAY_SOURCE,
             )
         user_auth = self._policy.user_auth_enabled or gateway_user_auth_enabled()
         cache_key = hashlib.sha256(str(token).encode("utf-8", errors="ignore")).hexdigest()

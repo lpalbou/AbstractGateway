@@ -24,6 +24,7 @@ from abstractgateway import apps_manager as am
 from abstractgateway import tui_signin
 
 _TOKEN = "apps-tui-test-token-0123456789abcdef"
+GOOD_TOKEN = "agtui_" + "A" * 43  # the shape issue_tui_token mints
 _real_uv_tool_bin_dir = am.uv_tool_bin_dir  # before conftest patches it per test
 _REPO_API = f"{am.GITHUB_API}/repos/lpalbou/abstractcode/releases?per_page=30"
 _FAKE_BIN = "#!/bin/sh\ncase \"$1\" in --help) echo 'abstractcode — AbstractCode on AbstractTUI (gateway client)';; --version) echo 'abstractcode 0.9.9';; esac\n"
@@ -567,6 +568,10 @@ def api(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch):
     import abstractgateway.routes.apps as routes
 
     monkeypatch.setattr(routes, "get_apps_manager", lambda: m)
+    # This gateway's own loopback address, as `serve` records it once bound (record_bound_base_url).
+    from abstractgateway import tray_supervisor
+
+    monkeypatch.setitem(tray_supervisor._serve_context, "base_url", "http://127.0.0.1:18890")
     monkeypatch.setattr(m, "tui_status", lambda tui: {"installed": True, "version": "0.9.9", "source": "gateway", "path": str(tmp_path / "runtime" / "apps" / "bin" / "abstractcode")})
     from abstractgateway.app import app
 
@@ -617,7 +622,7 @@ def test_launch_tui_opens_a_terminal_with_a_one_time_code_and_no_token(api, tmp_
     pub_remote = TestClient(app, client=("192.168.1.30", 50010))
     assert pub_remote.post("/apps/tui-handover", json={"code": code}).status_code == 403
     assert code in m._tui_handover, "a refused peer must not burn the code"
-    pub_local = TestClient(app, client=("127.0.0.1", 50011))
+    pub_local = TestClient(app, client=("127.0.0.1", 50011), headers={"host": "127.0.0.1:18890"})
     got = pub_local.post("/apps/tui-handover", json={"code": code})
     assert got.status_code == 200, got.text
     assert got.headers.get("cache-control") == "no-store"
@@ -645,7 +650,7 @@ def test_browser_and_terminal_codes_are_not_interchangeable(api) -> None:
     from abstractgateway.security.principal import local_admin_principal
 
     web_code = m.mint_handover("code", local_admin_principal(), host="127.0.0.1")
-    pub_local = TestClient(app, client=("127.0.0.1", 50020))
+    pub_local = TestClient(app, client=("127.0.0.1", 50020), headers={"host": "127.0.0.1:18890"})
     assert pub_local.post("/apps/tui-handover", json={"code": web_code}).status_code == 410
     tui_code = m.mint_tui_handover("code", local_admin_principal(), gateway_url="http://127.0.0.1:1")
     assert m.redeem_handover(tui_code) is None
@@ -655,6 +660,9 @@ def test_terminal_token_acts_as_the_caller_never_more(api) -> None:
     m, _net, _opened, _local, _remote, app = api
     from abstractgateway.security.principal import GatewayPrincipal
 
+    from abstractgateway.users import GatewayUserRegistry
+
+    GatewayUserRegistry().create_user(user_id="alice", roles=["user"])
     alice = GatewayPrincipal(user_id="alice", tenant_id="default", roles=("user",), source="session")
     token = m.issue_tui_token("code", alice)
     c = TestClient(app, headers={"Authorization": f"Bearer {token}"}, client=("127.0.0.1", 50030))
@@ -679,7 +687,10 @@ def test_a_non_admin_on_the_gateway_s_computer_opens_the_terminal_app_as_themsel
     (including abstractcode) should open with that account i am signed in"."""
     from abstractgateway.security.principal import GatewayPrincipal
 
+    from abstractgateway.users import GatewayUserRegistry
+
     m, _net, opened, _local, _remote, app = api
+    GatewayUserRegistry().create_user(user_id="laurent", roles=["user"], runtime_id="laurent")
     laurent = GatewayPrincipal(user_id="laurent", tenant_id="default", roles=("user",), runtime_id="laurent", source="user-registry")
     cred = m.issue_tui_token("code", laurent)  # a credential that is laurent (a loopback-only one)
     browser = TestClient(app, headers={"Authorization": f"Bearer {cred}", "host": "127.0.0.1:18890"}, client=("127.0.0.1", 50041))
@@ -689,7 +700,7 @@ def test_a_non_admin_on_the_gateway_s_computer_opens_the_terminal_app_as_themsel
     r = browser.post("/api/gateway/apps/code/launch-tui", json={})
     assert r.status_code == 200 and len(opened) == 1, r.text
     (code,) = list(m._tui_handover)
-    h = TestClient(app, client=("127.0.0.1", 50042)).post("/apps/tui-handover", json={"code": code}).json()
+    h = TestClient(app, client=("127.0.0.1", 50042), headers={"host": "127.0.0.1:18890"}).post("/apps/tui-handover", json={"code": code}).json()
     assert h["user"] == "laurent"
     me = TestClient(app, headers={"Authorization": f"Bearer {h['token']}"}, client=("127.0.0.1", 50043)).get("/api/gateway/me").json()
     assert (me["principal"]["user_id"], me["principal"]["admin"], me["principal"]["runtime_id"]) == ("laurent", False, "laurent")
@@ -749,7 +760,7 @@ def test_a_terminal_that_fails_to_open_burns_the_code_and_the_script(api) -> Non
 def test_signin_helper_puts_the_token_in_the_environment_never_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
     monkeypatch.setenv(tui_signin.HANDOVER_ENV, "the-code")
-    monkeypatch.setattr(tui_signin, "redeem", lambda gw, code, **kw: {"token": "agtui_SECRET", "token_env": "ABSTRACTCODE_GATEWAY_TOKEN", "url_env": "ABSTRACTCODE_GATEWAY_URL", "gateway_url": gw, "gateway_flag": "--gateway", "user": "admin"} if code == "the-code" else {})
+    monkeypatch.setattr(tui_signin, "redeem", lambda gw, code, **kw: {"token": GOOD_TOKEN, "token_env": "ABSTRACTCODE_GATEWAY_TOKEN", "url_env": "ABSTRACTCODE_GATEWAY_URL", "gateway_url": gw, "gateway_flag": "--gateway", "user": "admin"} if code == "the-code" else {})
     monkeypatch.setattr(tui_signin.sys, "platform", "darwin")
 
     def execve(path, argv, env):
@@ -760,8 +771,8 @@ def test_signin_helper_puts_the_token_in_the_environment_never_argv(monkeypatch:
     with pytest.raises(SystemExit):
         tui_signin.main(["--gateway", "http://127.0.0.1:18890", "--app", "code", "--", "/bin/abstractcode"])
     assert seen["argv"] == ["/bin/abstractcode", "--gateway", "http://127.0.0.1:18890"]
-    assert all("agtui_SECRET" not in a for a in seen["argv"])
-    assert seen["env"]["ABSTRACTCODE_GATEWAY_TOKEN"] == "agtui_SECRET"
+    assert all(GOOD_TOKEN not in a for a in seen["argv"])
+    assert seen["env"]["ABSTRACTCODE_GATEWAY_TOKEN"] == GOOD_TOKEN
     assert tui_signin.HANDOVER_ENV not in seen["env"], "the code does not leak into the terminal app"
 
 

@@ -482,6 +482,13 @@ def _normalize_runtime_reservation(raw: dict[str, Any]) -> GatewayRuntimeReserva
     )
 
 
+def _revoke_terminal_tokens(rec: "GatewayUserRecord") -> None:
+    """The person's terminal-app tokens (in this process's memory) stop for good."""
+    from .security.gateway_security import revoke_ephemeral_tokens_for
+
+    revoke_ephemeral_tokens_for(rec.tenant_id, rec.user_id)
+
+
 def _registry_lock(path: Path) -> threading.RLock:
     resolved = path.expanduser().resolve()
     with _LOCKS_GUARD:
@@ -750,7 +757,9 @@ class GatewayUserRegistry:
             reservations.pop(_runtime_reservation_key(tenant_id=updated.tenant_id, runtime_id=updated.runtime_id or updated.user_id), None)
             records[key] = updated
             self._save_store_unlocked(records, reservations)
-            return updated, issued_token
+        if enabled is False or token is not None:
+            _revoke_terminal_tokens(updated)  # switched off, or a new token: its terminal windows stop
+        return updated, issued_token
 
     def set_archived(
         self, *, user_id: str, tenant_id: str = "default", archived: bool, actor: str = ""
@@ -775,7 +784,8 @@ class GatewayUserRegistry:
                 updated = dataclasses.replace(rec, enabled=False, archived=False, archived_at="", archived_by="", updated_at=now)
             records[key] = updated
             self._save_store_unlocked(records, reservations)
-            return updated
+        _revoke_terminal_tokens(updated)  # archived, or unarchived switched off: none comes back
+        return updated
 
     def migrate_openai_api_default(self) -> int:
         """Round-5 migration, run when the OpenAI API is turned on: every human account that never
@@ -998,7 +1008,8 @@ class GatewayUserRegistry:
             updated = dataclasses.replace(rec, **changes)
             records[key] = updated
             self._save_store_unlocked(records, reservations)
-            return updated
+        _revoke_terminal_tokens(updated)  # a new (or removed) password: its terminal windows stop
+        return updated
 
     def set_display_name(self, *, user_id: str, tenant_id: str = "default", display_name: str) -> GatewayUserRecord:
         key = f"{safe_principal_component(tenant_id, default='default')}:{safe_principal_component(user_id, default='')}"

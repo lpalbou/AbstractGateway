@@ -677,6 +677,20 @@ Native clients on this computer (the web console, the terminal console, the
 Assistant, the tray) call the gateway directly, so their loopback peer
 decides.
 
+### Open in Terminal (a person's terminal window)
+
+"Open in Terminal" on the console's Code card opens AbstractCode in a new
+terminal window on the gateway's own screen, signed in as the person who
+clicked. Any signed-in person may ask, only from a browser on the gateway's
+computer, judged by the same strict rule as the local terminal credential
+(above). Entities' accounts and accounts that are not active are refused. The
+launcher is given the gateway's own loopback address, never anything from the
+request; the sign-in helper takes only a token of the shape the gateway mints
+and starts the app with its own fixed variable and flag; the token is the
+account as it is at each request (disabled, archived: refused; roles: current).
+One window opens at a time per person, and a person holds at most three
+terminal tokens. Details: [apps.md](./apps.md#signed-in-without-a-token-anywhere-it-could-leak).
+
 ### Desktop Assistant sign-in
 
 The Assistant opened from the console or the tray is signed in through a

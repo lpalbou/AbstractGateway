@@ -622,6 +622,9 @@ def _serve_with_host_controls(*, uvicorn: Any, args: Any, run_kwargs: dict, argv
     def _write_pointer_when_bound() -> None:
         if not _wait_until_bound(server):
             return
+        from .tray_supervisor import record_bound_base_url
+
+        record_bound_base_url(_tray_base_url(str(args.host), _bound_port(server, int(args.port))))
         try:
             from .gateway_pointer import record_serve_pointer
 

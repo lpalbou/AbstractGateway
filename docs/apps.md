@@ -532,11 +532,32 @@ token and then becomes the terminal app with the token in the app's
 saved login). The token
 
 - is new for each launch and is not the admin token;
-- acts as the person who clicked (their identity and role, never more);
+- acts as the person who clicked, as their account is at each request: it
+  stops when the account is disabled or archived, and a role change applies at
+  once;
 - is accepted only from this machine (a loopback socket peer);
 - lives in the gateway's memory only, so it stops working when the gateway
-  restarts (open the app again from the console);
+  restarts (open the app again from the console); a person holds at most three
+  (a fourth drops their oldest);
 - is never in a command line, a file, the page, or a URL.
+
+Who can open it: anyone signed in whose browser is on the gateway's computer
+(the strict rule of [security.md](./security.md#the-local-terminal-credential):
+a loopback peer, no proxy header, one Host header naming a loopback address),
+never an entity's account or an account that is not active. One window opens
+at a time per person: while that person's one-time code is unused, another
+"Open in Terminal" answers 409 `terminal_opening`.
+
+What the launcher trusts: nothing from the request. Its gateway address is the
+gateway's own loopback address (`http://127.0.0.1:<the port it listens on>`),
+never the browser's Host header; every value in the script (Python, the
+helper, the terminal app's path, the app id, the one-time code) comes from the
+gateway itself, quoted for the shell (`%` doubled in a Windows `.cmd`).
+`tui_signin.py` contacts only that loopback address, without proxy or
+redirect, takes only the token from the answer (refused unless it has the
+shape the gateway mints), and starts the app with its own fixed variable
+(`ABSTRACTCODE_GATEWAY_TOKEN`, `ABSTRACTCODE_GATEWAY_URL`) and flag
+(`--gateway`).
 
 ### From a terminal
 
