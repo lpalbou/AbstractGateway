@@ -871,10 +871,12 @@ class _WorkflowCompileCache:
 # version in the workflow folder again, 283 files / 477 flows = ~0.5 s of CPU each plus the
 # garbage collections it caused, one runtime after the other under `_service_lock`).
 #
-# A compiled workflow cannot be shared between runtimes: the compiler keeps per-run state on the
-# compiled flow (`flow._node_outputs`, `flow._active_run_id`), so two people's runs on one object
-# would read each other's node outputs. What IS the same for every runtime of this process is the
-# VERDICT of compiling one file: whether it compiles, and each flow's workflow id and entry node.
+# A compiled workflow is not shared between runtimes. Since AbstractRuntime 0.22.1 a run's node
+# outputs and variables live with the run, not on the compiled flow, and a workflow's fixed values
+# are copied when read; sharing compiled flows between people's runtimes has not been proven for
+# every node type, so each runtime compiles its own. What IS the same for every runtime of this
+# process is the VERDICT of compiling one file: whether it compiles, and each flow's workflow id
+# and entry node.
 # The first runtime that meets a bundle file compiles it for real and records that
 # (`_compiled_here`); a later runtime that meets the same file (same path, mtime, size, bundle id
 # and version) registers `_DeferredWorkflowSpec` objects, real `WorkflowSpec`s with their own

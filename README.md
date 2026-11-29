@@ -27,6 +27,8 @@ execution owner's local resources. See [configuration](docs/configuration.md#ope
 Start here: [docs/first-run.md](docs/first-run.md) on your own machine, or
 [docs/getting-started.md](docs/getting-started.md) for an explicit setup.
 
+**What's new in 0.26.0** ([CHANGELOG](CHANGELOG.md#0260---2026-11-30)): after a restart each person's runtime is ready in about half a second (a workflow file is compiled once per gateway process); the console's Apps page draws at once and checks for updates afterwards; the console's tabs and panels show a spinning wheel while they read; an entity's window never shows or saves another entity's values. With the newer packages: two runs of the same workflow no longer mix their values, a failed step records its own failure, a command with a failing pipeline stage is reported as failed, after a timed-out command a shell session answers for the next command and not the previous one, and an agent that repeats a failed call is told what happened the first time. Pins: Core 2.41.0, Runtime 0.22.1 and Agent 0.7.0.
+
 **What's new in 0.25.0** ([CHANGELOG](CHANGELOG.md#0250---2026-11-29)): a failure never turns an automation off (a run that cannot start or fails is recorded as a failed run, the automation tries again at its next scheduled time, and one that stopped on an error comes back by itself); a workflow that exists is used whatever copy of the gateway's code runs (the data folder remembers its workflow folder, set with the optional `serve --flows-dir`; the `ABSTRACTGATEWAY_FLOWS_DIR` variable and its two aliases are no longer read); and a terminal on the gateway's computer runs `abstractcode` with nothing to set up. `abstractgateway apps tui-command` is removed. Pins: Runtime 0.22.0.
 
 **What's new in 0.24.1** ([CHANGELOG](CHANGELOG.md#0241---2026-11-25)): on Windows, Update works from the tray, the
@@ -38,7 +40,7 @@ the sandbox under every workspace setting ("Deny everything, allow listed worksp
 too, [security](docs/security.md#on-windows)); the command-sandbox state reads "Commands sandboxed: Windows
 restricted token" and names any drive the sandbox cannot protect; a conversation can be renamed
 (`PUT /api/gateway/sessions/{id}/title`, served as `session_title` on every `GET /runs` row,
-[API](docs/api.md#rename-a-session)). Pins: Runtime 0.22.0 and Core 2.39.0.
+[API](docs/api.md#rename-a-session)). Pins: Runtime 0.21.0 and Core 2.39.0.
 
 **What's new in 0.23.0** ([CHANGELOG](CHANGELOG.md#0230---2026-11-24)): agents' commands run on Windows, inside
 a sandbox, for runs that allow everything and refuse listed workspaces ([security](docs/security.md#on-windows));
