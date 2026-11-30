@@ -1339,7 +1339,7 @@ desktop Assistant, scripts) and <strong>AbstractRuntime</strong>:</p>
 <ul>
 <li><strong>AbstractGateway</strong> (this package): HTTP/SSE API, durability glue, security,
   and the operator control plane.</li>
-<li><strong>AbstractRuntime</strong> (required, pinned to 0.22.0): run model, tick loop, workflow registry, stores,
+<li><strong>AbstractRuntime</strong> (required, pinned to 0.22.1): run model, tick loop, workflow registry, stores,
   live token deltas, the workspace-scoped tools, the automation controller and the session history window.
   The gateway checks the installed runtime when it builds its workflow host and
   refuses to start on an older one, naming the version to install.</li>
@@ -1571,8 +1571,11 @@ browser on this computer from one elsewhere on the network
 <li><strong>Account services built off the event loop</strong> (<code>src/abstractgateway/service.py</code>): an account's
   service (its runtime, stores and runner) is built once in its own thread, however many requests
   wait for it; requests await the build, and a request that reaches a service still being built
-  answers <code>503 service_starting</code> with <code>Retry-After: 1</code>. After the boot, <code>serve --gc-tuning on</code>
-  freezes the objects the boot built and raises the garbage collector's thresholds.</li>
+  answers <code>503 service_starting</code> with <code>Retry-After: 1</code>. A bundle file is compiled once per process:
+  the first runtime that reads it compiles it, every other runtime compiles a workflow's node
+  handlers the first time it is used (<code>hosts/bundle_host.py</code>). <code>serve --gc-tuning on</code> raises the
+  garbage collector's thresholds when the boot starts and freezes the objects the boot built once
+  it is done.</li>
 <li><strong>Reading only what changed</strong>: run listings come from AbstractRuntime's run index
   (<code>serve --run-index verify|trusted</code>); the runner's scan gate and the mail notification check
   compare the run store's and the ledger's change tokens instead of re-reading the folders; the
