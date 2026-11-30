@@ -36,10 +36,10 @@ def _floor(requirements: list, name: str) -> Version:
 
 # The AbstractFramework packages this release pins exactly (`==`): the versions it was validated with.
 PINS = {
-    "abstractruntime": "0.22.0",
-    "abstractcore": "2.39.0",
+    "abstractruntime": "0.22.1",
+    "abstractcore": "2.41.0",
     "abstractvoice": "0.21.1",
-    "abstractagent": "0.6.1",
+    "abstractagent": "0.7.0",
     "abstractmemory": "0.5.2",
     "abstractskill": "0.3.13",
     "abstractavatar": "0.2.0",
@@ -78,9 +78,9 @@ def test_base_install_is_remote_light_server() -> None:
     from abstractgateway.live_deltas import ABSTRACTRUNTIME_FLOOR
 
     assert f"AbstractRuntime=={ABSTRACTRUNTIME_FLOOR}" in deps
-    assert "abstractcore==2.39.0" in deps
+    assert "abstractcore==2.41.0" in deps
     assert "abstractvoice==0.21.1" in deps
-    assert "abstractagent==0.6.1" in deps
+    assert "abstractagent==0.7.0" in deps
     assert "AbstractMemory[lancedb]==0.5.2" in deps
     assert "abstractskill==0.3.13" in deps
     assert "requests<3.0.0,>=2.32.5" in deps
@@ -181,7 +181,7 @@ def test_entrypoint_profiles_cascade_lower_package_extras() -> None:
 
     assert "embeddings" in extras
     embeddings = "\n".join(extras["embeddings"])
-    assert "abstractcore[embeddings]==2.39.0" in embeddings
+    assert "abstractcore[embeddings]==2.41.0" in embeddings
 
     assert "apple" in extras
     assert "gpu" in extras
@@ -191,7 +191,7 @@ def test_entrypoint_profiles_cascade_lower_package_extras() -> None:
 
     apple = "\n".join(extras["apple"])
     assert f"AbstractRuntime[apple]=={ABSTRACTRUNTIME_FLOOR}" in apple
-    assert "abstractagent[apple]==0.6.1" in apple
+    assert "abstractagent[apple]==0.7.0" in apple
     assert "abstractagent[all-apple]" not in apple
     assert "AbstractMemory[all-apple]==0.5.2" in apple
     assert "abstractcore[" not in apple
@@ -200,7 +200,7 @@ def test_entrypoint_profiles_cascade_lower_package_extras() -> None:
     assert "abstractmusic" not in apple
     gpu = "\n".join(extras["gpu"])
     assert f"AbstractRuntime[gpu]=={ABSTRACTRUNTIME_FLOOR}" in gpu
-    assert "abstractagent[gpu]==0.6.1" in gpu
+    assert "abstractagent[gpu]==0.7.0" in gpu
     assert "AbstractMemory[all-gpu]==0.5.2" in gpu
     assert "abstractcore[" not in gpu
     assert "abstractvision" not in gpu

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "abstractgateway"
-version = "0.25.0"
+version = "0.26.0"
 description = "AbstractGateway: deployable Run Gateway host for AbstractRuntime (commands + ledger)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -76,7 +76,11 @@ dependencies = [
   # (`command_sandbox_host.host_unprotected_volumes`, read by command_sandbox.py).
   # 0.22.0: a failure never turns an automation off (`revive_dead_controller`,
   # `recover_stopped_automations`, typed start failures: read by runner.py and routes/automations.py).
-  "AbstractRuntime==0.22.0",
+  # 0.22.1: a run's node outputs and variables live with the run, not on the compiled workflow (the gateway
+  # ticks several runs of one workflow at the same moment), a workflow's fixed values are copied when read,
+  # a failed step records its failure, and `shell_exec` / `shell_write_stdin` results are AbstractCore
+  # 2.41.0's dicts (a failing command is a failed tool result).
+  "AbstractRuntime==0.22.1",
   # Pinned, no extras (Runtime chooses them). The gateway relies on
   # AbstractCore 2.16.1 (abstractcore.utils.identity for the About rows,
   # process-wide model residency and eject semantics, host-job download
@@ -117,7 +121,13 @@ dependencies = [
   # 2.38.0: the Windows command sandbox (`windows-restricted-token`): agents' commands run on Windows.
   # 2.39.0: the Windows command sandbox for every workspace setting ("Deny everything, allow listed
   # workspaces" and a read-only default) and `windows_unprotected_volumes`.
-  "abstractcore==2.39.0",
+  # 2.40.0: `memory_mode` and `quantize` on the image and video routes, the soundtrack fields on video, and
+  # the memory modes in vision discovery.
+  # 2.41.0: AbstractRuntime 0.22.1's own floor. `shell_exec` and `shell_write_stdin` return a dict
+  # (`success`, `rendered`, ...; no gateway code reads their result as text), a failing pipeline stage
+  # fails `execute_command` and `shell_exec`, a shell session is kept after a timed-out command that
+  # ended on its own, and AbstractVision 0.3.39 is the floor.
+  "abstractcore==2.41.0",
   # Imported directly (routes/gateway.py voice listings):
   # abstractvoice.engine_runtime (0.13.0) decides which local voice engines
   # are available, and voice_openai_api_key (0.13.0) carries the Providers
@@ -142,7 +152,10 @@ dependencies = [
   # 0.6.0: public updates typed by the model (`kind`: progress | finding), the Findings panel's source.
   # 0.6.1: the default iteration budget read from the runtime (50) and a delegated child never wider
   # than its parent.
-  "abstractagent==0.6.1",
+  # 0.7.0: a repeated failed call is refused with a reply saying what happened the first time, the model
+  # is warned before a turn ends for repeating (not in the visit lane), and the keyword-matched failure
+  # hints are removed.
+  "abstractagent==0.7.0",
   # 0.5.0: `MemorySystem(task_queue=True)` at every entity home open, `records_since_maintenance(after=)`
   # and its `fragmented` counts (the idle sleep), `sleep_pass(cancelled=)`, `record_understanding`.
   "AbstractMemory[lancedb]==0.5.2",
@@ -192,7 +205,7 @@ dependencies = [
 
 embeddings = [
   # 2.36.0: pinned like the base dependency above.
-  "abstractcore[embeddings]==2.39.0",
+  "abstractcore[embeddings]==2.41.0",
 ]
 
 # Desktop tray / menu-bar icon shown by `abstractgateway serve` (macOS, Windows,
@@ -219,16 +232,16 @@ push-relay = [
 # deployment entry point, Gateway's `apple` profile installs the full native
 # Apple stack and all relevant non-NVIDIA framework capabilities.
 apple = [
-  "AbstractRuntime[apple]==0.22.0",
-  "abstractagent[apple]==0.6.1",
+  "AbstractRuntime[apple]==0.22.1",
+  "abstractagent[apple]==0.7.0",
   "AbstractMemory[all-apple]==0.5.2",
 ]
 
 # Native/container GPU Gateway profile. This is the full local GPU aggregate for
 # Python installs and for the NVIDIA Docker image.
 gpu = [
-  "AbstractRuntime[gpu]==0.22.0",
-  "abstractagent[gpu]==0.6.1",
+  "AbstractRuntime[gpu]==0.22.1",
+  "abstractagent[gpu]==0.7.0",
   "AbstractMemory[all-gpu]==0.5.2",
 ]
 dev = [
