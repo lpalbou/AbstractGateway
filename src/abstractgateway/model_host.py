@@ -243,24 +243,49 @@ class ModelHostCrashed(RuntimeError):
 
 
 class ModelHostRemoteError(RuntimeError):
-    """An exception raised in the model host that could not be copied as itself."""
+    """An exception raised in the model host that could not be copied as itself.
+
+    It keeps the REFUSAL CONTRACT of what it replaces (`request_refused`, `named_by`,
+    `named_by_source`; AbstractCore `capabilities.backend_selectors.refusal_attributes`), so a
+    request the layers below refused reads as refused on the gateway's side too: the runtime
+    types it `request_refused` (4xx, never retried) instead of a generation failure.
+    """
 
     def __init__(self, message: str, *, remote_type: str = "", status_code: Optional[int] = None,
-                 remote_traceback: str = "") -> None:
+                 remote_traceback: str = "", refusal: Optional[Dict[str, Any]] = None) -> None:
         super().__init__(message)
         self.remote_type = remote_type
         self.remote_traceback = remote_traceback
         if status_code is not None:
             self.status_code = status_code
+        if refusal:
+            _set_refusal(self, refusal)
 
     def __reduce__(self):
         return (_rebuild_remote_error, (str(self), self.remote_type, getattr(self, "status_code", None),
-                                        self.remote_traceback))
+                                        self.remote_traceback, _refusal_of(self)))
 
 
-def _rebuild_remote_error(message, remote_type, status_code, remote_traceback):
+def _rebuild_remote_error(message, remote_type, status_code, remote_traceback, refusal=None):
     return ModelHostRemoteError(message, remote_type=remote_type, status_code=status_code,
-                                remote_traceback=remote_traceback)
+                                remote_traceback=remote_traceback, refusal=refusal)
+
+
+def _refusal_of(exc: BaseException) -> Dict[str, Any]:
+    """The refusal contract on `exc` or its explicit cause chain ({} when it refuses nothing), read
+    through the runtime's typed failure record (which reads AbstractCore's one reader)."""
+    from abstractruntime.integrations.abstractcore.capability_failures import REQUEST_REFUSED, capability_failure_details
+
+    failure = capability_failure_details(exc)
+    if failure.get("failure_kind") != REQUEST_REFUSED:
+        return {}
+    return {"request_refused": True, "named_by": failure.get("named_by"), "named_by_source": failure.get("named_by_source")}
+
+
+def _set_refusal(exc: BaseException, refusal: Dict[str, Any]) -> None:
+    exc.request_refused = True
+    exc.named_by = refusal.get("named_by")
+    exc.named_by_source = refusal.get("named_by_source")
 
 
 class ModelHostRequestError(ModelHostRemoteError):
@@ -616,15 +641,36 @@ class _Stream:
 
 
 def _portable_exception(exc: BaseException) -> BaseException:
-    """`exc` if it survives a pickle round trip, else a ModelHostRemoteError naming it."""
-    try:
-        pickle.loads(pickle.dumps(exc, protocol=pickle.HIGHEST_PROTOCOL))
-        return exc
-    except Exception:  # noqa: BLE001
+    """`exc` if it survives a pickle round trip, else a ModelHostRemoteError naming it.
+
+    Either way the refusal contract crosses: pickling drops `__cause__`, so a refusal that
+    sits only on the cause chain is copied onto the exception that travels, and the
+    ModelHostRemoteError that replaces an unpicklable one carries it.
+    """
+    refusal = _refusal_of(exc)
+
+    def copied() -> BaseException:
+        return pickle.loads(pickle.dumps(exc, protocol=pickle.HIGHEST_PROTOCOL))
+
+    def remote() -> ModelHostRemoteError:
         status = getattr(exc, "status_code", None)
         return ModelHostRemoteError(f"{type(exc).__name__}: {exc}", remote_type=type(exc).__name__,
                                     status_code=status if isinstance(status, int) else None,
-                                    remote_traceback="".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+                                    remote_traceback="".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+                                    refusal=refusal)
+
+    try:
+        if _refusal_of(copied()) == refusal:
+            return exc
+        # The refusal sits on the cause chain only (pickling drops `__cause__`), or the
+        # copy loses it: it is set on the exception that travels.
+        if refusal:
+            _set_refusal(exc, refusal)
+            if _refusal_of(copied()) == refusal:
+                return exc
+    except Exception:  # noqa: BLE001 - not picklable, or refuses new attributes
+        pass
+    return remote()
 
 
 # ---- Proxies ---------------------------------------------------------------------------------------
@@ -746,11 +792,21 @@ def _class_callables(kind: str) -> frozenset:
     return frozenset(names)
 
 
+def _setter_refused(answer: Any) -> bool:
+    """A pool setter that changed nothing because a model would not unload (AbstractRuntime's
+    `DefaultsChange` with `applied: "refused"`)."""
+    return getattr(answer, "applied", None) == "refused"
+
+
 def _log_replayed_refusal(name: str, answer: Any) -> None:
     """A replayed `set_*` answers its caller nobody: a refusal in its answer is logged here. The
     runtime's setters refuse in the answer, not by raising (`ok: false`; `set_model_residency_locks`
-    gives one `results` row per model, a kept model that cannot load is `load_failed`), so at every
-    child (re)build each failed row is one ERROR naming the model (root backlog 1115)."""
+    gives one `results` row per model, a kept model that cannot load is `load_failed`; a defaults
+    setter answers a `DefaultsChange`, refused when a model would not unload), so at every child
+    (re)build each failed row is one ERROR naming the model (root backlog 1115)."""
+    if _setter_refused(answer):
+        logger.error("model host: %s refused by the child at its (re)build: %s", name, answer.to_dict().get("error"))
+        return
     if not isinstance(answer, dict) or answer.get("ok") is not False:
         return
     rows = [r for r in (answer.get("results") or []) if isinstance(r, dict) and r.get("ok") is False]
@@ -918,6 +974,10 @@ class ModelHostClient:
             result = _Exchange(self._mh_host, self, ("call", ("c", self._mh_id), name, args, kwargs),
                                persistent=self._mh_persistent, persistent_callbacks=True,
                                what=_describe_target(self, name, kwargs)).run()
+            if _setter_refused(result):
+                # The child changed nothing (a model would not unload): this setting is not the
+                # child's, so it is not recorded for a rebuild to replay either.
+                return result
             with self._mh_setters_lock:
                 self._mh_setters.pop(name, None)
                 self._mh_setters[name] = (tuple(args), dict(kwargs))

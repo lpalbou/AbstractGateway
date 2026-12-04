@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from .console import gateway_console_html
+from .path_ids import path_id_guard
 
 from .routes import automations_router, email_router, engines_router, entities_router, entity_replay_router, gateway_router, triage_router
 from .security import GatewaySecurityMiddleware, load_gateway_auth_policy_from_env
@@ -130,10 +131,12 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(
     title="AbstractGateway",
     description="Durable Run Gateway for AbstractRuntime (commands + ledger replay/stream).",
-    version="0.26.0",  # the package version (tests/test_app_version.py; release.yml validates it)
+    version="0.27.0",  # the package version (tests/test_app_version.py; release.yml validates it)
     lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
+    # A `run_id` / `artifact_id` in a route's path that no store could hold is a 400 before any store is read.
+    dependencies=[Depends(path_id_guard)],
 )
 
 # Per-principal service pre-warm: added BEFORE the security middleware so it
@@ -453,6 +456,18 @@ async def _core_config_unreadable_503(request, exc):  # noqa: ANN001 - FastAPI h
                  "error": str(cause) if cause is not None else str(exc)},
         headers={"X-Gateway-Error-Code": "core_config_unreadable"},
     )
+
+
+# A music request the layers below refused (music_catalog.MusicRequestRefused): its status with the
+# sentence (`detail`) and the runtime's typed fields (`failure_kind`, `named_by`, `named_by_source` ...).
+from .music_catalog import MusicRequestRefused as _MusicRequestRefused  # noqa: E402
+
+
+@app.exception_handler(_MusicRequestRefused)
+async def _music_request_refused(request, exc):  # noqa: ANN001 - FastAPI handler signature
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(status_code=exc.status_code, content=exc.body)
 
 
 # The gateway is paused (host_control: the kill switch) and a request asked for work: one handler

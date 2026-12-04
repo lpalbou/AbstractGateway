@@ -649,6 +649,13 @@ def text_route_provider_warnings(
     ]
 
 
+def core_text_provider_names() -> list:
+    """The provider ids AbstractCore can build a TEXT client for (its provider registry, names only:
+    nothing is probed); `[]` when the registry cannot be read (Runtime `config_facade`)."""
+
+    return [str(name) for name in config_facade.list_llm_provider_names()]
+
+
 def text_default(*, base_dir: Optional[Path] = None) -> Dict[str, Any]:
     """The execution host's text-generation default, read BY NAME.
 

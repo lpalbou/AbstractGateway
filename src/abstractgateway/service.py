@@ -2095,6 +2095,33 @@ def turn_notices(run: Any) -> List[Dict[str, Any]]:
     return [dict(n) for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
 
 
+def _json_safe_dict(value: Any) -> Optional[Dict[str, Any]]:
+    """A dict as JSON can carry it (a value JSON cannot hold becomes its text), else None."""
+    if not isinstance(value, dict) or not value:
+        return None
+    import json
+
+    try:
+        return json.loads(json.dumps(value, default=str))
+    except (TypeError, ValueError):
+        return None
+
+
+def _public_error(error: Any) -> Any:
+    if not isinstance(error, str):
+        return error
+    from .public_text import public_text
+
+    return public_text(error)
+
+
+def _public_error_details(details: Any) -> Optional[Dict[str, Any]]:
+    out = _json_safe_dict(details)
+    if out is not None and isinstance(out.get("message"), str):
+        out["message"] = _public_error(out["message"])
+    return out
+
+
 def run_summary(run: Any) -> Dict[str, Any]:
     """HTTP-safe run summary (do not return full run.vars)."""
 
@@ -2110,7 +2137,13 @@ def run_summary(run: Any) -> Dict[str, Any]:
         "actor_id": getattr(run, "actor_id", None),
         "session_id": getattr(run, "session_id", None),
         "parent_run_id": getattr(run, "parent_run_id", None),
-        "error": getattr(run, "error", None),
+        # The failure sentence without host paths or credentials (`public_text`, the rule of every answer).
+        "error": _public_error(getattr(run, "error", None)),
+        # The runtime's typed failure of a failed run (`RunState.error_details`): `failure_kind`
+        # (`request_refused` / `generation_failed` for a capability node), `named_by`, `named_by_source`,
+        # `capability`, `message` (as `error`). A client tells "the flow named something this gateway
+        # refuses" from "the model failed" without reading the sentence. None for any other run.
+        "error_details": _public_error_details(getattr(run, "error_details", None)),
         "flow_warnings": None,
         # Best-effort pause metadata. We intentionally do not return full run.vars over HTTP.
         "paused": False,

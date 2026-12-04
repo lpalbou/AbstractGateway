@@ -33,7 +33,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Literal, NamedTuple, NoReturn, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Literal, NamedTuple, NoReturn, Optional, Tuple, Union
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -68,6 +68,7 @@ from ..embeddings_config import resolve_embedding_config
 from ..core_config import (
     stamp_server_engine_missing,
     apply_recommended_gateway_capability_defaults,
+    capability_default_rows,
     clear_gateway_capability_default,
     gateway_capability_defaults_payload,
     gateway_model_availability_payload,
@@ -13919,10 +13920,42 @@ class VideoGenerateResponse(BaseModel):
 class MusicGenerateRequest(BaseModel):
     prompt: str = Field(..., max_length=20000, description="Music generation prompt.")
     task: Optional[str] = Field(default=None, max_length=64, description="Optional audio task override: text_to_music or text_to_audio.")
-    provider: Optional[str] = Field(default=None, max_length=80, description="Optional LLM/runtime provider override.")
-    model: Optional[str] = Field(default=None, max_length=240, description="Optional LLM/runtime model override.")
-    music_provider: Optional[str] = Field(default=None, max_length=120, description="Optional music provider override.")
-    music_model: Optional[str] = Field(default=None, max_length=240, description="Optional music model id/name.")
+    provider: Optional[str] = Field(
+        default=None,
+        max_length=80,
+        description=(
+            "The TEXT provider of the run (the model AbstractMusic's planner writes captions and lyrics with), never "
+            "the music backend: that is `music_provider`. A name that is not a text provider this gateway knows (a "
+            "provider AbstractCore lists, or an `endpoint:<id>` profile) is refused (400)."
+        ),
+    )
+    model: Optional[str] = Field(
+        default=None,
+        max_length=240,
+        description=(
+            "The TEXT model of the run (the planner's), never the music model: that is `music_model`. A model a "
+            "registered music backend declares, sent here while `music_model` is absent, is refused (400)."
+        ),
+    )
+    music_provider: Optional[str] = Field(
+        default=None,
+        max_length=120,
+        description=(
+            "The music backend: a registered backend id (`abstractmusic:minimax-music3`) or its short name "
+            "(`minimax-music3`), as GET /audio/music/providers lists them. A name no registered backend has is "
+            "refused (400) with the registered backends; it is never replaced by another backend. Absent: the "
+            "stored default route output.music."
+        ),
+    )
+    music_model: Optional[str] = Field(
+        default=None,
+        max_length=240,
+        description=(
+            "The model id (`AbstractFramework/minimax-music3-8bit`), as GET /audio/music/models lists them. A model "
+            "the selected backend does not run is refused (400). Weights are never downloaded by a generation: "
+            "POST /models/download fetches them on request."
+        ),
+    )
     lyrics: Optional[str] = Field(default=None, max_length=20000, description="Optional lyrics for vocal music backends.")
     duration_s: Optional[float] = Field(default=None, gt=0, le=3600, description="Requested output duration in seconds (same as `seconds`).")
     seconds: Optional[float] = Field(
@@ -13943,9 +13976,38 @@ class MusicGenerateRequest(BaseModel):
     structure_prompt: Optional[bool] = Field(default=None, description="Enable backend structure planning when supported.")
     auto_lyrics: Optional[bool] = Field(default=None, description="Allow backend lyric generation when supported.")
     text_planner_mode: Optional[str] = Field(default=None, max_length=32, description="Optional text-planning mode such as auto, on, or off.")
-    format: str = Field(default="wav", max_length=16, description="Desired output format, usually wav/mp3/flac.")
+    # The rest of the `generate_music` node's vocabulary (AbstractRuntime's visual compiler), one name per
+    # setting across the node, this route and the backend request.
+    vocal_language: Optional[str] = Field(default=None, max_length=64, description="Language the lyrics are sung in (`en`, `fr` ...).")
+    negative_prompt: Optional[str] = Field(default=None, max_length=20000, description="What the music should avoid, when supported.")
+    bpm: Optional[float] = Field(default=None, gt=0, le=1000, description="Tempo in beats per minute, when supported.")
+    keyscale: Optional[str] = Field(default=None, max_length=64, description="Key and scale (`A minor`), when supported.")
+    timesignature: Optional[str] = Field(default=None, max_length=16, description="Time signature (`4`, `3`, `6/8` ...), when supported.")
+    sample_rate: Optional[int] = Field(default=None, gt=0, le=384000, description="Output sample rate in Hz, when supported.")
+    composition_plan: Optional[Dict[str, Any]] = Field(default=None, description="A backend's composition plan, when supported.")
+    positive_styles: Optional[List[str]] = Field(default=None, description="Styles to include, when supported.")
+    negative_styles: Optional[List[str]] = Field(default=None, description="Styles to avoid, when supported.")
+    planning: Optional[bool] = Field(default=None, description="Let the backend plan the song from the prompt, when supported.")
+    fade_out_s: Optional[float] = Field(default=None, ge=0, le=3600, description="Fade-out length in seconds at the end, when supported.")
+    allow_early_end: Optional[bool] = Field(default=None, description="Let the song end before the requested length, when supported.")
+    structure_fill: Optional[bool] = Field(default=None, description="Fill the sections the lyrics leave out, when supported.")
+    silence_after_song_end: Optional[bool] = Field(default=None, description="Keep silence after the song ends up to the requested length, when supported.")
+    format: Optional[str] = Field(
+        default=None,
+        max_length=16,
+        description=(
+            "Output format (wav, mp3, flac ...). Absent: none is sent and the model writes its own (MiniMax-Music3 "
+            "writes WAV only, ElevenLabs Music MP3 only); a format the model does not write is refused below."
+        ),
+    )
     request_id: Optional[str] = Field(default=None, max_length=160, description="Optional idempotency key (UUID recommended).")
-    extra: Optional[Dict[str, Any]] = Field(default=None, description="Optional provider-specific music-generation extras.")
+    extra: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "A backend's own options, sent to it by name (MiniMax-Music3: `ar_temperature` ...). A key that repeats a field of this request (any spelling: `durationS`, `Seed`) or names a "
+            "backend or model is refused (400) naming the field to use; a null value is not given."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -13969,6 +14031,13 @@ class MusicGenerateResponse(BaseModel):
     request_id: str
     child_run_id: Optional[str] = None
     music_artifact: Optional[Dict[str, Any]] = None
+    # What ran, as the layers below report it (never the request echoed back):
+    # the backend's provider id, the model id, the full backend id, and the
+    # backend's own record of the run (duration, seed, settings sources ...).
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    backend_id: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
     code: Optional[str] = None
     error: Optional[str] = None
 
@@ -14233,19 +14302,6 @@ def _gateway_generated_image_content_type(fmt: str) -> Tuple[str, str]:
     if f in {"png"}:
         return "image/png", "png"
     return f"image/{f}", f
-
-
-def _gateway_generated_music_content_type(fmt: str) -> Tuple[str, str]:
-    f = str(fmt or "wav").strip().lower() or "wav"
-    if f in {"wav", "wave"}:
-        return "audio/wav", "wav"
-    if f in {"mp3", "mpeg"}:
-        return "audio/mpeg", "mp3"
-    if f == "flac":
-        return "audio/flac", "flac"
-    if f:
-        return f"audio/{f}", f
-    return "application/octet-stream", "bin"
 
 
 def _gateway_generated_video_content_type(fmt: str) -> Tuple[str, str]:
@@ -15828,7 +15884,7 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
     try:
         run = rs.load(rid)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load run: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to load run: {_music_public_text(e)}")
     if run is None:
         run = _load_or_create_session_memory_owner_run(run_store=rs, run_id=rid)
     if run is None:
@@ -15842,6 +15898,8 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
     prompt = str(getattr(req, "prompt", "") or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="prompt is required")
+    extra = _music_extra_options(req.extra)
+    await _refuse_music_names_in_text_fields(req)
 
     run_facade, err = _gateway_abstractcore_run_facade()
     if err or run_facade is None:
@@ -15855,7 +15913,8 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
             error=err or "Gateway runtime does not expose AbstractCore durable media helpers.",
         )
 
-    fmt = str(getattr(req, "format", "wav") or "wav").strip().lower() or "wav"
+    # No format named: none is sent, and the layers below decide (the model's own format).
+    fmt = str(getattr(req, "format", "") or "").strip().lower()
     session_id = str(getattr(run, "session_id", "") or "")
     task_value = str(getattr(req, "task", "") or "").strip().lower().replace("-", "_") or "text_to_music"
     if task_value in {"music", "song", "t2m", "music_generation"}:
@@ -15875,15 +15934,17 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
         "source": "gateway_direct_music" if response_modality == "music" else "gateway_direct_sound",
         "request_id": request_id,
         "session_id": session_id,
-        "format": fmt,
     }
+    if fmt:
+        tags["format"] = fmt
     output_spec: Dict[str, Any] = {
         "modality": response_modality,
         "task": task_value,
-        "format": fmt,
         "run_id": str(getattr(run, "run_id", rid)),
         "tags": tags,
     }
+    if fmt:
+        output_spec["format"] = fmt
     # One length: `seconds` (agents, Sandbox) or `duration_s` (older callers); the
     # engine receives it as duration_s (its seconds_total conditioning).
     seconds_value = getattr(req, "seconds", None)
@@ -15892,26 +15953,12 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
         raise HTTPException(status_code=400, detail="seconds and duration_s disagree; send one.")
     if seconds_value is not None:
         output_spec["duration_s"] = float(seconds_value)
-    for key in (
-        "lyrics",
-        "duration_s",
-        "seed",
-        "num_inference_steps",
-        "guidance_scale",
-        "instrumental",
-        "enhance_prompt",
-        "structure_prompt",
-        "auto_lyrics",
-        "text_planner_mode",
-    ):
+    for key in _MUSIC_SPEC_FIELDS:
         value = getattr(req, key, None)
         if value is not None:
             output_spec[key] = value
-    if isinstance(req.extra, dict) and req.extra:
-        for key, value in req.extra.items():
-            if key in output_spec or value is None:
-                continue
-            output_spec[str(key)] = value
+    # The model's own options, by name (`_music_extra_options` refused any that repeats a field above).
+    output_spec.update(extra)
 
     music_provider = str(getattr(req, "music_provider", "") or "").strip()
     music_model = str(getattr(req, "music_model", "") or "").strip()
@@ -15949,6 +15996,10 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
             child_vars=child_vars,
         )
     except Exception as e:
+        # A refusal raised before the child run started is still the caller's error, never a 200.
+        from abstractruntime.integrations.abstractcore.capability_failures import capability_failure_details
+
+        _raise_music_refusal_details(capability_failure_details(e), fallback=str(e))
         return MusicGenerateResponse(
             ok=False,
             supported=False,
@@ -15956,9 +16007,18 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
             request_id=request_id,
             child_run_id=None,
             code="generated_music_error",
-            error=str(e),
+            error=_music_public_text(e),
         )
 
+    if child.status != RunStatus.COMPLETED:
+        _raise_music_refusal(child)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"{response_modality} generation child run did not complete successfully: "
+                f"{_music_public_text(child.error or child.status.value)}"
+            ),
+        )
     result = _gateway_completed_child_result(child, operation=f"{response_modality} generation")
     outputs = result.get("outputs") if isinstance(result.get("outputs"), dict) else {}
     items = None
@@ -15976,15 +16036,18 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
             error="Music generation completed without a stored audio artifact.",
         )
 
-    fallback_content_type, fmt_norm = _gateway_generated_music_content_type(fmt)
+    # The runtime's item says what was written: its MIME type (always) and its format (the extension; the
+    # MIME subtype when the backend named none). Nothing is guessed here.
+    item_content_type = str(item.get("content_type") or "").strip().lower()
+    item_format = str(item.get("format") or "").strip().lower() or item_content_type.rpartition("/")[2]
     music_ref = _gateway_generated_artifact_ref_from_item(
         item,
         store=store,
         run_id=str(getattr(run, "run_id", rid)),
         request_id=request_id,
         session_id=session_id,
-        fallback_content_type=fallback_content_type,
-        fallback_filename=f"{response_modality}.{fmt_norm}",
+        fallback_content_type=item_content_type,
+        fallback_filename=f"{response_modality}.{item_format}",
         modality=response_modality,
         task=response_task,
         source="gateway_direct_music" if response_modality == "music" else "gateway_direct_sound",
@@ -16000,6 +16063,7 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
             error="Music generation completed without a stored audio artifact.",
         )
 
+    ran = _music_item_identity(item)
     return MusicGenerateResponse(
         ok=True,
         supported=True,
@@ -16007,7 +16071,194 @@ async def music_generate(run_id: str, req: MusicGenerateRequest) -> MusicGenerat
         request_id=request_id,
         child_run_id=str(child.run_id),
         music_artifact=music_ref,
+        **ran,
     )
+
+
+def _raise_music_refusal(child: Any) -> None:
+    """A request the layers below refused is the caller's error: 4xx with their sentence (no host path or
+    credential in it: `_music_public_text`).
+
+    The runtime types the failure (`RunState.error_details.failure_kind`):
+    `request_refused` answers 400, or 409 when the refused value came from the
+    host's settings or a stored route (`named_by`); anything else is left to
+    the generic child-run failure (a server error).
+    """
+    _raise_music_refusal_details(getattr(child, "error_details", None), fallback=str(child.error or ""))
+
+
+def _raise_music_refusal_details(details: Any, *, fallback: str = "") -> None:
+    from ..music_catalog import music_refusal_status
+
+    status = music_refusal_status(details)
+    if status is not None:
+        _raise_typed_music_refusal(status, details, details.get("message") or fallback)
+
+
+def _raise_typed_music_refusal(status: int, details: Dict[str, Any], message: Any, *, keys: Iterable[Optional[str]] = ()) -> NoReturn:
+    """The refusal answer: the sentence (no host path or credential) and the runtime's typed fields."""
+    from ..music_catalog import MusicRequestRefused, music_refusal_body
+
+    raise MusicRequestRefused(status, music_refusal_body(details, _music_public_text(message, keys=keys)))
+
+
+def _music_public_text(message: Any, *, keys: Iterable[Optional[str]] = ()) -> str:
+    """An error from the layers below (AbstractRuntime, AbstractCore, a music backend) as a music answer
+    carries it: `public_text.public_text` (no host path, no credential); the full message goes to the log."""
+    from ..public_text import public_text
+
+    text = str(message or "")
+    public = public_text(text, keys=keys)
+    if public != text:
+        logger.warning("music: an error from below answered without host paths or credentials; in full: %s", text)
+    return public
+
+
+# The request fields that become the backend request's own fields (the `generate_music` node's vocabulary).
+_MUSIC_SPEC_FIELDS = (
+    "lyrics", "duration_s", "seed", "num_inference_steps", "guidance_scale", "instrumental", "enhance_prompt",
+    "structure_prompt", "auto_lyrics", "text_planner_mode", "vocal_language", "negative_prompt", "bpm", "keyscale",
+    "timesignature", "sample_rate", "composition_plan", "positive_styles", "negative_styles", "planning",
+    "fade_out_s", "allow_early_end", "structure_fill", "silence_after_song_end",
+)
+# What the route itself writes into the backend request.
+_MUSIC_SPEC_SET_BY_ROUTE = ("modality", "tags", "run_id")
+
+
+def _letters(name: Any) -> str:
+    """A field name by its letters and digits only, case folded (`Music-Model-Id` -> `musicmodelid`)."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def _music_selector_field(letters: str) -> Optional[str]:
+    """The field that selects what `letters` names, when it names the music backend or model: a key that,
+    with `music` before or after it and `id` after it set aside, is `provider`, `backend` or `model`."""
+    word = letters
+    if word.startswith("music"):
+        word = word[len("music"):]
+    if word.endswith("music"):
+        word = word[: -len("music")]
+    if word.endswith("id"):
+        word = word[: -len("id")]
+    if word in {"provider", "backend"}:
+        return "music_provider"
+    if word == "model":
+        return "music_model"
+    return None
+
+
+def _music_extra_options(extra: Any) -> Dict[str, Any]:
+    """`extra`: the model's own options (`allow_early_end`, `fade_out_s` ...), sent to the backend by name.
+
+    One rule: an `extra` key may not repeat a field the route already has, under any spelling (case, `_`
+    and `-` aside: `durationS` is `duration_s`), nor name the music backend or model; it is refused (400)
+    naming the key and the field to use, never dropped for the top-level value or sent as a second
+    selector. A null value is not given.
+    """
+    if not isinstance(extra, dict):
+        return {}
+    route_fields = {_letters(name): name for name in MusicGenerateRequest.model_fields if name != "extra"}
+    out: Dict[str, Any] = {}
+    for key, value in extra.items():
+        if value is None:
+            continue
+        letters = _letters(key)
+        selector = _music_selector_field(letters)
+        if selector:
+            raise HTTPException(
+                status_code=400,
+                detail=f"`extra` cannot select the music backend or model ({key!r}): send it as `{selector}`.",
+            )
+        if letters in route_fields:
+            field = route_fields[letters]
+            raise HTTPException(
+                status_code=400,
+                detail=f"`extra` repeats the request field `{field}` ({key!r}): send it as `{field}` only.",
+            )
+        if letters in {_letters(name) for name in _MUSIC_SPEC_SET_BY_ROUTE}:
+            raise HTTPException(status_code=400, detail=f"`extra` cannot set {key!r}: the gateway sets it.")
+        out[str(key)] = value
+    return out
+
+
+async def _refuse_music_names_in_text_fields(req: Any) -> None:
+    """`provider` / `model` select the TEXT model of the run (the planner that writes captions and lyrics); they
+    are checked for what they are, with no probe of any provider and no network.
+
+    - `provider` must be a text provider this gateway knows: one AbstractCore's provider registry names (the
+      runtime's `config_facade.list_llm_provider_names`, through `core_config`), or a configured `endpoint:<id>`
+      profile. Any other name is refused (400); when it is a registered
+      music backend the answer says to send it as `music_provider`. A text provider that shares its name with
+      a music backend is never refused for it.
+    - `model`, while `music_model` is absent, is refused (400) when a registered music backend declares it
+      (AbstractCore's declarations, through the runtime's `resolve_capability_selection`).
+    """
+    provider = str(getattr(req, "provider", "") or "").strip()
+    model = str(getattr(req, "model", "") or "").strip()
+    if provider:
+        await _require_text_provider(provider)
+    if model and not str(getattr(req, "music_model", "") or "").strip():
+        selection = await _discovery_to_thread(_music_discovery().resolve_capability_selection, "music", model=model)
+        owners = [str(b) for b in (selection.get("declaring_backends") or [])]
+        if owners:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"`model` selects the text model of the run (it plans captions and lyrics); {model!r} is a music "
+                    f"model ({', '.join(owners)}): send it as `music_model`."
+                ),
+            )
+
+
+def _music_discovery() -> Any:
+    """The runtime's discovery facade, or 503 when this gateway's runtime has none."""
+    discovery, err = _gateway_abstractcore_discovery_facade()
+    if err or discovery is None:
+        raise HTTPException(status_code=503, detail=err or "Gateway runtime does not expose AbstractCore discovery helpers.")
+    return discovery
+
+
+async def _require_text_provider(provider: str) -> None:
+    """400 unless `provider` is a text provider this gateway knows (see `_refuse_music_names_in_text_fields`)."""
+    if provider.lower().startswith("endpoint:"):
+        current_base, root_base = _gateway_profile_dirs()
+        if resolve_effective_endpoint_profile(provider, base_dir=current_base, root_base_dir=root_base) is not None:
+            return
+        raise HTTPException(
+            status_code=400,
+            detail=f"`provider` {provider!r} names no enabled endpoint profile of this gateway (Providers in the console).",
+        )
+    from ..core_config import core_text_provider_names
+
+    # AbstractCore's provider registry, names only: the list its own "Unknown provider" error prints.
+    # Empty when the registry cannot be read: nothing is refused on that basis (the run says it).
+    names = sorted({name.strip() for name in core_text_provider_names() if name.strip()})
+    if not names or provider.casefold() in {name.casefold() for name in names}:
+        return
+    detail = (
+        f"`provider` selects the text model of the run (it plans captions and lyrics); {provider!r} is not a text "
+        f"provider this gateway knows ({', '.join(names)}, or an `endpoint:<id>` profile)."
+    )
+    selection = await _discovery_to_thread(_music_discovery().resolve_capability_selection, "music", provider=provider)
+    if selection.get("backend_id"):
+        detail += f" It is the music backend {selection['backend_id']}: to choose the music backend, send `music_provider`."
+    raise HTTPException(status_code=400, detail=detail)
+
+
+def _music_item_identity(item: Dict[str, Any]) -> Dict[str, Any]:
+    """provider / model / backend_id / metadata of a generated music item (JSON only)."""
+    out: Dict[str, Any] = {}
+    for key in ("provider", "model", "backend_id"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
+    metadata = item.get("metadata")
+    if isinstance(metadata, dict) and metadata:
+        try:
+            out["metadata"] = json.loads(json.dumps(metadata, default=str))
+        except Exception:  # noqa: BLE001 - the identity never fails a generated song
+            pass
+    return out
 
 
 @router.post("/runs/{run_id}/decisions", response_model=DecisionResponse)
@@ -20751,25 +21002,33 @@ async def audio_music_providers_catalog(
             items=_gateway_catalog_provider_items(out, provider_keys=("providers", "available_providers"), detail_keys=("provider_details",)),
             task=task_value,
         )
+    api_key = _typed_address_api_key(request, None, base_url)
     try:
         payload = await _discovery_to_thread(
             discovery.list_music_providers,
             task=task_value,
             base_url=base_url,
-            provider_api_key=_typed_address_api_key(request, None, base_url),
+            provider_api_key=api_key,
         )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        raise HTTPException(status_code=502, detail=_music_public_text(e, keys=[api_key])) from e
     out = _runtime_discovery_payload(payload)
     out.setdefault("task", task_value)
     out.setdefault("providers", [])
     out.setdefault("available_providers", [])
     out.setdefault("provider_details", [])
+    # Every provider the runtime reports, with its models and (when the plugin's
+    # provider_details reached us) the downloaded ones: no list kept here.
+    from ..music_catalog import annotate_music_provider_items
+
     return _gateway_catalog_response(
         out,
         kind="providers",
         scope="music",
-        items=_gateway_catalog_provider_items(out, provider_keys=("providers", "available_providers"), detail_keys=("provider_details",)),
+        items=annotate_music_provider_items(
+            _gateway_catalog_provider_items(out, provider_keys=("providers", "available_providers"), detail_keys=("provider_details",)),
+            out,
+        ),
         task=task_value,
     )
 
@@ -20784,7 +21043,7 @@ async def audio_music_models_catalog(
     ),
     provider: Optional[str] = Query(default=None, description="Optional music provider filter."),
 ) -> Dict[str, Any]:
-    """List music model ids through the Gateway Runtime discovery facade."""
+    """Every model the music backends declare (one backend with `provider`), through the runtime's discovery."""
     task_value = str(task or "").strip() or "text_to_music"
     discovery, err = _gateway_abstractcore_discovery_facade()
     if err or discovery is None:
@@ -20820,36 +21079,31 @@ async def audio_music_models_catalog(
             task=task_value,
             provider=provider,
         )
+    from ..music_catalog import music_refusal_status
+
+    api_key = _typed_address_api_key(request, provider, base_url)
     try:
         payload = await _discovery_to_thread(
             discovery.list_music_models,
             task=task_value,
             base_url=base_url,
-            provider_api_key=_typed_address_api_key(request, provider, base_url),
+            provider_api_key=api_key,
             provider=provider,
         )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
-    out = _filter_provider_model_catalog_response(
-        _runtime_discovery_payload(payload),
-        provider=provider,
-        model_keys=("models_by_provider",),
-    )
-    return _gateway_catalog_response(
-        out,
-        kind="models",
-        scope="music",
-        items=_gateway_catalog_model_items(
-            out,
-            provider=provider,
-            task=task_value,
-            detail_keys=("provider_models", "models"),
-            map_keys=("models_by_provider",),
-            value_keys=("models",),
-        ),
-        task=task_value,
-        provider=provider,
-    )
+        raise HTTPException(status_code=502, detail=_music_public_text(e, keys=[api_key])) from e
+    out = _runtime_discovery_payload(payload)
+    # The runtime resolves `provider` (full backend id or short name) against AbstractCore's registry and
+    # lists that backend's models; a name that selects no registered backend comes back typed
+    # (`error_details.failure_kind == "request_refused"`): the caller's error, said with the registry's words.
+    refused = out["error_details"]
+    status = music_refusal_status(refused)
+    if status is not None:
+        _raise_typed_music_refusal(status, refused, refused.get("message") or out.get("error"), keys=[api_key])
+    from ..music_catalog import music_model_items
+
+    # Every model the backend(s) declare, downloaded or not (the runtime's `declared_models` rows).
+    return _gateway_catalog_response(out, kind="models", scope="music", items=music_model_items(out), task=task_value, provider=provider)
 
 
 async def _endpoint_profile_vision_entries(
@@ -27753,20 +28007,21 @@ def _gateway_host_facade_payload_call(
     return out
 
 
-def _model_residency_locked_refusal(out: Dict[str, Any]) -> bool:
-    """True when a facade unload answer is the model_locked refusal, any spelling.
+def _model_residency_locked_refusal(out: Dict[str, Any], code: str = "model_locked") -> bool:
+    """True when a facade unload answer is the `code` refusal (`model_locked`, `in_use`), any spelling.
 
-    Tolerated shapes: `error`/`code` as the bare string, or a dict whose own
-    `code`/`error` says model_locked (never a hash of the value — dict/list
+    Tolerated shapes: `reason` / `error` / `code` as the bare string (AbstractRuntime's unload names
+    why nothing was unloaded in `reason`, the plugin's sentence in `error`), or a dict whose own
+    `code`/`error` says `code` (never a hash of the value — dict/list
     error payloads must not 500 the route). Failure itself may be spelled
     `ok: false` OR `success: false` (older facades never mint `ok`).
     """
     if out.get("ok") is not False and out.get("success") is not False:
         return False
-    for value in (out.get("error"), out.get("code")):
-        if value == "model_locked":
+    for value in (out.get("reason"), out.get("error"), out.get("code")):
+        if value == code:
             return True
-        if isinstance(value, dict) and "model_locked" in (value.get("code"), value.get("error")):
+        if isinstance(value, dict) and code in (value.get("code"), value.get("error")):
             return True
     return False
 
@@ -28733,8 +28988,15 @@ async def models_delete_start(req: _GatewayModelDeleteRequest, request: Request)
     deleted safely at all. `dry_run: true` returns the finished job naming what
     would be removed and the command."""
     from ..core_config import core_model_delete
+    from .model_download_delete import resident_refusal
 
     _require_admin_principal(request)
+    if not req.force:
+        # A model loaded in this gateway's model host process: AbstractCore (in this process) cannot see it.
+        block = await off_loop("heavy", resident_refusal, req.provider, req.artifact)
+        if block is not None:
+            extra = {k: v for k, v in block.body.items() if k not in ("ok", "status", "message", "schema")}
+            return _host_action_error(409, "refused", str(block.body["message"]), **extra, delete_blockers=["loaded"])
     return await _core_host_call(core_model_delete, req.provider, req.artifact, dry_run=req.dry_run, force=req.force)
 
 
@@ -29381,17 +29643,63 @@ async def provider_endpoint_profiles_delete(request: Request, profile_id: str) -
     }
 
 
-def _apply_capability_defaults_to_live_runtime(svc: Any) -> Dict[str, Any]:
-    """Push freshly-written capability defaults onto the running host.
+class _CapabilityDefaultsRefused(Exception):
+    """The running host refused a saved default (AbstractRuntime `DefaultsChange.applied == "refused"`):
+    the save was rolled back, and the route answers `response` (409)."""
+
+    def __init__(self, response: JSONResponse) -> None:
+        super().__init__("capability defaults refused")
+        self.response = response
+
+
+def _capability_defaults_before(svc: Any) -> Dict[str, Dict[str, Any]]:
+    """The stored routes before a write: what a refused change is rolled back to."""
+    return capability_default_rows(base_dir=Path(svc.config.data_dir))
+
+
+def _restore_capability_defaults(svc: Any, before: Dict[str, Dict[str, Any]]) -> None:
+    """Put back every route that differs from `before` (the routes a refused write changed)."""
+    base_dir = Path(svc.config.data_dir)
+    now = capability_default_rows(base_dir=base_dir)
+    fields = ("provider", "model", "base_url", "reasoning", "options")
+    for key in sorted(set(before) | set(now)):
+        old, new = before.get(key) or {}, now.get(key) or {}
+        if {f: old.get(f) for f in fields} == {f: new.get(f) for f in fields} and bool(old.get("configured")) == bool(new.get("configured")):
+            continue
+        parts = key.split(".", 2)
+        kind, modality, task = parts[0], parts[1], (parts[2] if len(parts) > 2 else None)
+        if old.get("configured"):
+            save_gateway_capability_default(
+                kind, modality, task=task, provider=old.get("provider") or "", model=old.get("model") or "",
+                base_url=old.get("base_url") or "", reasoning=old.get("reasoning") or "",
+                options=old.get("options") if isinstance(old.get("options"), dict) else {}, base_dir=base_dir,
+            )
+        else:
+            clear_gateway_capability_default(kind, modality, task=task, base_dir=base_dir)
+
+
+def _apply_capability_defaults_to_live_runtime(svc: Any, *, before: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Push freshly-written capability defaults onto the running host, and say what the host did.
 
     A default the operator just set in the console must be what the NEXT run
     uses. The host resolves its default provider/model once at bundle load, so
     without this the write only landed in the config file and the live runtime
     kept serving the previous default until a restart (reproduced live
-    2026-07-31). Best-effort by design: the config write already succeeded, and
-    a refresh failure is reported in the response rather than failing the save.
+    2026-07-31). The answer carries the host's report (`runtime_refresh`) and,
+    when AbstractRuntime reports it, `applied`:
+
+    - `now`: in force for the next request (a capability route is handed to the
+      running media host in place);
+    - `after_running_generation`: saved; a model is generating, and the change
+      (new media-host settings) applies when that generation ends: said in
+      `warnings` and `applies_after`;
+    - `refused`: a model would not unload, so the runtime changed nothing; the
+      write is rolled back to `before` (stored and running stay one truth) and
+      `_CapabilityDefaultsRefused` carries the 409.
+
+    A refresh that FAILED (an exception, not a refusal) is reported in the
+    response rather than failing the save, as before.
     """
-    payload = gateway_capability_defaults_payload(base_dir=Path(svc.config.data_dir))
     refresh: Dict[str, Any]
     try:
         host = getattr(svc, "host", None)
@@ -29400,8 +29708,27 @@ def _apply_capability_defaults_to_live_runtime(svc: Any) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - never fail a successful save
         logger.warning("capability defaults saved but the live runtime refresh failed: %s", exc)
         refresh = {"ok": False, "changed": False, "error": str(exc)}
-    payload = dict(payload)
+    if refresh.get("applied") == "refused":
+        if before is not None:
+            _restore_capability_defaults(svc, before)
+        sentence = (
+            f"The default was not changed: {refresh.get('error') or 'the running host refused it'} "
+            "Unload that model (Models > Loaded) or wait for it to finish, then save again."
+        )
+        raise _CapabilityDefaultsRefused(JSONResponse(status_code=409, content=jsonable_encoder({
+            "detail": sentence, "code": "capability_defaults_refused", "applied": "refused",
+            "error": refresh.get("error"), "saved": False, "runtime_refresh": refresh,
+        })))
+    payload = dict(gateway_capability_defaults_payload(base_dir=Path(svc.config.data_dir)))
     payload["runtime_refresh"] = refresh
+    if refresh.get("applied"):
+        payload["applied"] = refresh["applied"]
+        payload["applies_after"] = refresh.get("applies_after")
+    if refresh.get("applied") == "after_running_generation":
+        payload["warnings"] = list(payload.get("warnings") or []) + [
+            "Saved. A model is generating: the change applies when that generation ends; requests that start "
+            "before then use the previous settings."
+        ]
     return payload
 
 
@@ -29463,6 +29790,7 @@ async def capability_defaults_put(kind: str, modality: str, req: _GatewayCapabil
     refused = await _refuse_voice_not_downloaded(kind, modality, req)
     if refused is not None:
         return refused
+    before = _capability_defaults_before(svc)
     try:
         save_gateway_capability_default(
             kind,
@@ -29478,14 +29806,62 @@ async def capability_defaults_put(kind: str, modality: str, req: _GatewayCapabil
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    payload = _apply_capability_defaults_to_live_runtime(svc)
+    try:
+        payload = _apply_capability_defaults_to_live_runtime(svc, before=before)
+    except _CapabilityDefaultsRefused as refused:
+        return refused.response
+    payload = await _with_music_default_warnings(payload, kind, modality, provider=req.provider, model=req.model)
     return _with_capability_default_warnings(payload, kind, modality, provider=req.provider)
+
+
+async def _with_music_default_warnings(
+    payload: Dict[str, Any], kind: str, modality: str, *, provider: Any, model: Any = None
+) -> Dict[str, Any]:
+    """A music / sound route saved with names that select nothing registered now: SAVED, and said.
+
+    A stored route is resolved when it is used (the backend may be installed later), so this is a warning,
+    not a refusal. One source decides, the one a run uses: AbstractCore's registry, asked through the
+    runtime what the route selects as a stored route (`resolve_capability_selection(route_backend=,
+    route_model=)`, no backend built, no model loaded; a refusal is `named_by: "stored_route"`). Its refusal sentence (a backend no plugin registers, a model the backend does not run,
+    a model no backend declares) is the warning.
+    """
+    route_modality = str(modality).strip().lower()
+    name = str(provider or "").strip()
+    model_id = str(model or "").strip()
+    if str(kind).strip().lower() != "output" or route_modality not in {"music", "sound"} or not (name or model_id):
+        return payload
+    # The route is already saved: what could not be checked is said as a warning too, never a failed save.
+    discovery, err = _gateway_abstractcore_discovery_facade()
+    try:
+        if err or discovery is None:
+            raise RuntimeError(err or "Gateway runtime does not expose AbstractCore discovery helpers.")
+        selection = await _discovery_to_thread(
+            discovery.resolve_capability_selection, "music", route_backend=name or None, route_model=model_id or None
+        )
+    except Exception as exc:  # noqa: BLE001 - said in the answer, below
+        warning = (
+            f"output.{route_modality} is saved; whether it selects a registered music backend could not be "
+            f"checked: {_music_public_text(exc)}"
+        )
+    else:
+        if selection.get("available") is not False:
+            return payload
+        reason = _music_public_text((selection.get("error_details") or {}).get("message") or selection.get("error"))
+        warning = (
+            f"output.{route_modality} is saved, and it selects nothing now: {reason} Runs that use this route "
+            "fail until it is changed or what it names is installed."
+        )
+    out = dict(payload)
+    existing = out.get("warnings")
+    out["warnings"] = ([*existing] if isinstance(existing, list) else []) + [warning]
+    return out
 
 
 @router.put("/config/capability-defaults/{kind}/{modality}/{task}")
 async def capability_defaults_task_put(kind: str, modality: str, task: str, req: _GatewayCapabilityDefaultRequest) -> Dict[str, Any]:
     """Persist one task-specific execution-host Core/Runtime capability route default."""
     svc = get_gateway_service()
+    before = _capability_defaults_before(svc)
     try:
         save_gateway_capability_default(
             kind,
@@ -29502,7 +29878,10 @@ async def capability_defaults_task_put(kind: str, modality: str, task: str, req:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    payload = _apply_capability_defaults_to_live_runtime(svc)
+    try:
+        payload = _apply_capability_defaults_to_live_runtime(svc, before=before)
+    except _CapabilityDefaultsRefused as refused:
+        return refused.response
     return _with_capability_default_warnings(payload, kind, modality, task=task, provider=req.provider)
 
 
@@ -29522,6 +29901,7 @@ async def capability_defaults_apply_recommended(
     -- alongside the refreshed defaults grid.
     """
     svc = get_gateway_service()
+    before = None if req.dry_run else _capability_defaults_before(svc)
     try:
         payload = apply_recommended_gateway_capability_defaults(
             only=req.only,
@@ -29536,7 +29916,10 @@ async def capability_defaults_apply_recommended(
     if req.dry_run:
         return payload
     report = payload.get("applied_recommended")
-    live = _apply_capability_defaults_to_live_runtime(svc)
+    try:
+        live = _apply_capability_defaults_to_live_runtime(svc, before=before)
+    except _CapabilityDefaultsRefused as refused:
+        return refused.response
     live = dict(live)
     live["applied_recommended"] = report
     return live
@@ -29546,26 +29929,34 @@ async def capability_defaults_apply_recommended(
 async def capability_defaults_delete(kind: str, modality: str) -> Dict[str, Any]:
     """Clear one execution-host Core/Runtime capability route default."""
     svc = get_gateway_service()
+    before = _capability_defaults_before(svc)
     try:
         clear_gateway_capability_default(kind, modality, base_dir=Path(svc.config.data_dir))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return _apply_capability_defaults_to_live_runtime(svc)
+    try:
+        return _apply_capability_defaults_to_live_runtime(svc, before=before)
+    except _CapabilityDefaultsRefused as refused:
+        return refused.response
 
 
 @router.delete("/config/capability-defaults/{kind}/{modality}/{task}")
 async def capability_defaults_task_delete(kind: str, modality: str, task: str) -> Dict[str, Any]:
     """Clear one task-specific execution-host Core/Runtime capability route default."""
     svc = get_gateway_service()
+    before = _capability_defaults_before(svc)
     try:
         clear_gateway_capability_default(kind, modality, task=task, base_dir=Path(svc.config.data_dir))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return _apply_capability_defaults_to_live_runtime(svc)
+    try:
+        return _apply_capability_defaults_to_live_runtime(svc, before=before)
+    except _CapabilityDefaultsRefused as refused:
+        return refused.response
 
 
 def _kept_target(body: Dict[str, Any], out: Any) -> Dict[str, Any]:
@@ -29679,10 +30070,11 @@ async def model_residency_unload(request: Request, req: _GatewayModelResidencyUn
     if body.get("force") and _residency_ok(out):
         # An explicit forced unload of a kept model ends its keep: a restart must not load it again.
         _forget_kept_model(body, out)
-    if _model_residency_locked_refusal(out):
-        # A locked-model refusal is the ONE unload failure clients must
-        # distinguish (offer force / point at unlock), so it gets a real
-        # status code instead of the in-band 200 envelope. jsonable_encoder:
+    if _model_residency_locked_refusal(out) or _model_residency_locked_refusal(out, "in_use"):
+        # The unload failures clients must distinguish get a real status code
+        # instead of the in-band 200 envelope: a locked model (offer force /
+        # point at unlock) and a model in use (a generation is running on it,
+        # e.g. AbstractMusic's `in_use`: unload once it ends). jsonable_encoder:
         # the 200 lane gets FastAPI's encoder for free; a raw JSONResponse
         # would 500 on datetimes and friends in the facade payload.
         return JSONResponse(status_code=409, content=jsonable_encoder(out))

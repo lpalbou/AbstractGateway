@@ -938,7 +938,8 @@ def test_gateway_direct_music_generation_uses_runtime_child_run_contract(tmp_pat
             f"/api/gateway/runs/{run_id}/music/generate",
             json={
                 "prompt": "warm lo-fi piano with brushed drums",
-                "provider": "stub",
+                # The run's TEXT model (the planner's): a text provider AbstractCore's registry names.
+                "provider": "lmstudio",
                 "model": "stub-chat",
                 "music_provider": "acemusic",
                 "music_model": "ace-step",

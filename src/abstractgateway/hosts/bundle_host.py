@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from abstractruntime import EffectType, Runtime, WorkflowRegistry, WorkflowSpec, persist_workflow_snapshot, run_mutation_lock
 from abstractruntime.core.runtime import START_FAILURE_WORKFLOW_NOT_ALLOWED, EffectOutcome, start_failure_details
-from abstractruntime.visualflow_compiler import compile_visualflow
+from abstractruntime.visualflow_compiler import MODEL_CALL_NODE_TYPES, compile_visualflow
 from abstractruntime.workflow_bundle import WorkflowBundle, WorkflowBundleError, open_workflow_bundle
 
 from ..core_config import (
@@ -99,6 +99,27 @@ def _history_reader_entity_id(vars0: Dict[str, Any]) -> Optional[str]:
     if str(author.get("kind") or "") != "entity":
         return None
     return str(author.get("entity_id") or "").strip() or None
+
+
+def _defaults_change_fields(change: Any) -> Dict[str, Any]:
+    """What a pool's `set_default_provider_model` / `set_capability_defaults` answered, as fields.
+
+    AbstractRuntime's in-process pool answers a `DefaultsChange` (`to_dict()`: `changed`, `applied`
+    `now` | `after_running_generation` | `refused`, `applies_after`, `error`, `media_host`); a remote
+    client answers a bool, and the model host proxy `None` while it records a setter it applies later
+    (paused, or not built yet): those carry no `applied`, and none is claimed for them here.
+    """
+    to_dict = getattr(change, "to_dict", None)
+    if not callable(to_dict):
+        return {"ok": True, "changed": bool(change)}
+    report = dict(to_dict())
+    out: Dict[str, Any] = {"ok": report["applied"] != "refused", "changed": bool(report["changed"]),
+                           "applied": report["applied"], "applies_after": report["applies_after"]}
+    if report.get("error"):
+        out["error"] = report["error"]
+    if report.get("media_host"):
+        out["media_host"] = report["media_host"]
+    return out
 
 
 @dataclass(frozen=True)
@@ -707,7 +728,10 @@ def _flow_uses_llm(raw: Dict[str, Any]) -> bool:
         return False
     for n in nodes:
         t = _node_type_from_raw(n)
-        if t in {"llm_call", "agent"}:
+        # AbstractRuntime's one definition of the node types that need the AbstractCore
+        # effect handlers: the media and decision nodes are lowered to LLM_CALL too, so a
+        # bundle whose only model use is `generate_music` still gets them.
+        if t in MODEL_CALL_NODE_TYPES:
             return True
     return False
 
@@ -2607,12 +2631,12 @@ class WorkflowBundleGatewayHost:
             capability_setter = getattr(client, "set_capability_defaults", None)
             if callable(capability_setter):
                 return {
-                    "ok": True, "changed": bool(capability_setter(payload)),
+                    **_defaults_change_fields(capability_setter(payload)),
                     "reason": "capability defaults refreshed; remote model routing remains host-owned",
                 }
             return {"ok": True, "changed": False, "reason": "runtime LLM client does not support live default refresh"}
 
-        changed = bool(
+        outcome = _defaults_change_fields(
             setter(
                 provider=provider_for_runtime or "",
                 model=model or "",
@@ -2620,6 +2644,11 @@ class WorkflowBundleGatewayHost:
                 capability_defaults=payload,
             )
         )
+        if outcome.get("applied") == "refused":
+            # NOTHING changed in the pool (the runtime checks a media-host rebuild before applying):
+            # the runtime's own default is left as it is too, so the two stay one truth.
+            return outcome
+        changed = bool(outcome["changed"])
         try:
             # The pool serves `endpoint:<id>` virtual providers under their
             # real family; the runtime records the virtual name for evidence.
@@ -2658,7 +2687,7 @@ class WorkflowBundleGatewayHost:
 
         if changed:
             _attach_provider_endpoint_profile_resolver(runtime=runtime, data_root=data_root, catalog_root=catalog_root)
-        return {
+        out = {
             "ok": True,
             "changed": bool(changed or config_changed),
             "client_changed": changed,
@@ -2667,6 +2696,8 @@ class WorkflowBundleGatewayHost:
             "model": model or None,
             "source": resolution.source,
         }
+        out.update({k: v for k, v in outcome.items() if k in ("applied", "applies_after", "media_host")})
+        return out
 
     def refresh_capability_defaults_if_config_changed(self) -> bool:
         """Refresh ONLY when a capability-defaults config file actually moved.
@@ -2861,7 +2892,10 @@ class WorkflowBundleGatewayHost:
             # text route (used only when no capability default is configured).
             # Re-point the live client through the same cascade as load, in place.
             try:
-                self.refresh_capability_defaults()
+                refreshed = self.refresh_capability_defaults()
+                if refreshed.get("applied") in ("refused", "after_running_generation"):
+                    logger.warning("default refresh after a workflow swap: %s (%s)", refreshed.get("applied"),
+                                   refreshed.get("error") or refreshed.get("applies_after"))
             except Exception as exc:  # noqa: BLE001 - a default refresh must not fail a publish
                 logger.warning("default refresh after a workflow swap failed: %s", exc)
         out = self._reload_result()

@@ -102,7 +102,7 @@ docker compose --env-file docker/abstractgateway-server/.env \
   -f docker/abstractgateway-server/compose.yml up -d
 ```
 
-The Compose files default to Gateway 0.26.0 for both the image tag and PyPI build version.
+The Compose files default to Gateway 0.27.0 for both the image tag and PyPI build version.
 To pin another release, set both `ABSTRACTGATEWAY_IMAGE_TAG` and `ABSTRACTGATEWAY_VERSION`
 in the env file; for the experimental NVIDIA overlay also set `ABSTRACTGATEWAY_NVIDIA_IMAGE_TAG`.
 
@@ -380,7 +380,7 @@ Before a version is published to PyPI, build from the checkout:
 
 ```bash
 ABSTRACTGATEWAY_INSTALL_MODE=local \
-ABSTRACTGATEWAY_IMAGE_TAG=0.26.0-local \
+ABSTRACTGATEWAY_IMAGE_TAG=0.27.0-local \
 docker compose -f docker/abstractgateway-server/compose.yml up -d --build
 ```
 

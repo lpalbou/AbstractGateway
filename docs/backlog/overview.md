@@ -22,13 +22,15 @@ can trust without importing local gateway packages.
 ## Counts
 
 - Planned: 28
-- Proposed: 60
+- Proposed: 63
 - Completed: 69
 - Deprecated: 5
 - Recurrent: 0
 
 2026-11-07: 1012 proposed (lean entity tile read + card cache, operator ask): proposed 56.
 2026-11-29: 1217 proposed (on Windows the gateway binds its port exclusively; security review of the local terminal sign-in): proposed 60.
+2026-12-04: 1218 proposed (the Models tab lists a capability plugin's models that are not installed) and 1219 proposed (no host path in ledger answers; typed bodies for the music route's own 400s), both from the 0.27.0 review: proposed 62.
+2026-12-04: 1220 proposed (the watchdog's re-check waits two ticks before calling a live loop hung; measured during the 0.27.0 release): proposed 63.
 2026-11-07: 1011 completed (operator scope G4 for 0.21.0, unreleased): proposed 54, completed 71.
 2026-11-07: 1012 completed (operator scope G5 for 0.21.0: GET /entities/{name}/tile + card cache, unreleased): proposed 54, completed 72.
 2026-11-07: 1147 planned (P0: every installed workflow version stays loadable; new runs take the latest; a session resumes on its own version): planned 23.
