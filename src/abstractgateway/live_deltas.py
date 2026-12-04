@@ -144,7 +144,13 @@ _role_lock = threading.Lock()
 # 0.22.1: a run's node outputs and variables live with the run, not on the compiled workflow, and a workflow's
 #         fixed values are copied when read (the gateway ticks several runs of one workflow at the same moment);
 #         a failing `shell_exec` is a failed tool result (behaviours: version-gated below).
-ABSTRACTRUNTIME_FLOOR = "0.22.1"
+# 0.23.0: a refused capability request is typed on the failed run (`error_details.failure_kind`, `named_by`:
+#         the music route answers 4xx) and never retried; music discovery lists `registered_backends` and
+#         `declared_models` (behaviours: version-gated below); `MODEL_CALL_NODE_TYPES` (imported by the bundle host).
+# 0.24.0: `AbstractCoreDiscoveryFacade.resolve_capability_selection` (the music route's text-field check and the
+#         saved-default warning: probed below); music listings carry `declared_models[].download` and a typed
+#         `error_details`, an unload refusal is `ok: false` with `reason` (behaviours: version-gated below).
+ABSTRACTRUNTIME_FLOOR = "0.24.0"
 
 
 def _installed_runtime_version() -> str:
@@ -1089,6 +1095,14 @@ def require_runtime_features(runtime: Any) -> None:
             raise ImportError("the automation recovery is not callable")
     except ImportError:
         missing.append("automations that come back by themselves (abstractruntime.automations.commands.revive_dead_controller / recover_stopped_automations, AbstractRuntime 0.22.0)")
+    # AbstractRuntime 0.24.0: what a request's names select, asked by the music route and the saved-default check.
+    try:
+        from abstractruntime.integrations.abstractcore.discovery_facade import AbstractCoreDiscoveryFacade
+
+        if not callable(getattr(AbstractCoreDiscoveryFacade, "resolve_capability_selection", None)):
+            missing.append("what a request's names select (AbstractCoreDiscoveryFacade.resolve_capability_selection, AbstractRuntime 0.24.0)")
+    except ImportError:
+        missing.append("the AbstractCore discovery facade (abstractruntime.integrations.abstractcore.discovery_facade.AbstractCoreDiscoveryFacade)")
     installed = _installed_runtime_version()
     # The API probes above cannot tell 0.15.2 from 0.15.3 (same surface): the fix is behavioural, so this one
     # is a version gate. "unknown" metadata is not refused (a source checkout without dist-info).
@@ -1096,7 +1110,9 @@ def require_runtime_features(runtime: Any) -> None:
         missing.append(
             "runs of the same workflow that keep their own values (AbstractRuntime 0.22.1; with an older release "
             "two runs of one workflow working at the same moment can finish with each other's node outputs or "
-            "variables)"
+            "variables), refused music requests answered as the caller's error (AbstractRuntime 0.23.0), and music "
+            "models listed with their download state and size, typed listing failures and unload refusals "
+            f"(AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
         )
     if installed != "unknown" and _version_tuple(installed) < _version_tuple("0.22.0"):
         missing.append(

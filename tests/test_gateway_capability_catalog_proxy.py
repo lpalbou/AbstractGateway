@@ -836,7 +836,8 @@ def test_audio_music_providers_catalog_proxies_runtime_music_discovery(
         "route_available": True,
         "task": "text_to_music",
     }
-    assert body["items"] == [{"provider": "acemusic", "tasks": ["text_to_music"], "id": "acemusic", "label": "acemusic", "name": "acemusic"}]
+    # `usable`: the runtime lists the provider among those usable now (`providers`).
+    assert body["items"] == [{"provider": "acemusic", "tasks": ["text_to_music"], "id": "acemusic", "label": "acemusic", "name": "acemusic", "usable": True}]
     assert calls == [
         {
             "task": "text_to_music",
@@ -863,6 +864,10 @@ def test_audio_music_models_catalog_filters_by_provider(
                 "available_providers": ["acemusic"],
                 "models_by_provider": {"acemusic": ["ace-step"]},
                 "provider_models": [{"provider": "acemusic", "model": "ace-step", "id": "acemusic/ace-step"}],
+                # Every model the backend declares (AbstractRuntime: `declared_models`), and the typed failure.
+                "declared_models": [{"backend_id": "abstractmusic:acemusic", "provider_id": "acemusic", "model_id": "ace-step",
+                                     "remote": True, "downloaded": None, "declared": True, "usable": True, "download": None}],
+                "error_details": None,
             }
 
     _patch_discovery_facade(monkeypatch, facade=StubDiscoveryFacade())
@@ -875,12 +880,18 @@ def test_audio_music_models_catalog_filters_by_provider(
     body = resp.json()
     assert body["source"] == "abstractruntime.discovery_facade"
     assert body["providers"] == ["acemusic"]
-    assert body["models"] == ["ace-step"]
+    # The model records of the provider, as the runtime returned them (the
+    # filter matches the short provider id and the full backend id alike).
+    assert body["models"] == [{"provider": "acemusic", "id": "ace-step"}]
+    assert body["models_by_provider"] == {"acemusic": ["ace-step"]}
     assert body["catalog"]["kind"] == "models"
     assert body["catalog"]["scope"] == "music"
     assert body["catalog"]["provider"] == "acemusic"
     assert body["catalog"]["task"] == "text_to_music"
-    assert body["items"] == [{"provider": "acemusic", "model": "ace-step", "id": "ace-step", "label": "ace-step", "tasks": ["text_to_music"]}]
+    # One item per declared model, the usable model's record under the row's fields.
+    assert body["items"] == [{"provider": "acemusic", "id": "ace-step", "model_id": "ace-step", "label": "ace-step",
+                              "backend_id": "abstractmusic:acemusic", "downloaded": None, "usable": True, "remote": True,
+                              "download_size_bytes": None}]
     assert calls == [
         {
             "task": "text_to_music",

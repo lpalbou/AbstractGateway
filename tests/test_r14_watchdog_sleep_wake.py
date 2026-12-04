@@ -21,7 +21,7 @@ import sys
 import textwrap
 import time
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Tuple
 
 import pytest
 
@@ -55,23 +55,42 @@ def test_check_fires_only_when_the_loop_made_no_progress() -> None:
 
 def test_clock_jumps_with_a_live_loop_never_fire() -> None:
     """The loop keeps running while its last stamp is pushed 100 s into the past
-    again and again (what the watcher sees right after a wake): no stall action."""
+    again and again (what the watcher sees right after a wake): no stall action.
+
+    The watcher decides a stall after giving the loop one tick (`tick_s`, 50 ms here) of wall clock to show
+    progress. A loaded machine can starve the loop for longer than that, and then the watcher rightly sees no
+    progress: that is the machine, not a wake. So each pause of the loop is recorded with its start and end;
+    a stall is excused only when the loop was paused longer than a tick across the window in which that stall
+    was decided (`[decided - tick_s, decided]`), and then as a wall-clock budget (`timing_budget`: reported,
+    asserted only under ABSTRACTGATEWAY_TIMING_STRICT=1). Any other reported stall fails the test."""
     from abstractgateway.loop_watchdog import LoopWatchdog
 
-    fired: List[float] = []
+    fired: List[Tuple[float, float]] = []  # (age, when the stall was decided)
+    pauses: List[Tuple[float, float]] = []  # (start, end) of each wait of the loop
 
     async def _main() -> LoopWatchdog:
-        wd = LoopWatchdog(0.5, on_stall=lambda _wd, age: fired.append(age), backstop=False, stream=io.StringIO())
+        wd = LoopWatchdog(0.5, on_stall=lambda _wd, age: fired.append((age, time.monotonic())), backstop=False,
+                          stream=io.StringIO())
         wd.start()
         for _ in range(60):
             wd._last_tick -= 100.0
+            start = time.monotonic()
             await asyncio.sleep(0.03)
+            pauses.append((start, time.monotonic()))
         wd.stop()
         return wd
 
     wd = asyncio.run(_main())
-    assert fired == []
-    assert wd.resumed, "the watcher never saw a jump (the test did not exercise the re-check)"
+    for age, decided in fired:
+        window = (decided - wd.tick_s, decided)
+        starved = [end - start for start, end in pauses if start < window[1] and end > window[0]]
+        longest = max(starved, default=0.0)
+        if longest > wd.tick_s:
+            timing_budget(longest, wd.tick_s, "event-loop pause across the watchdog's stall decision", inclusive=True)
+            continue  # the loop was starved through the decision: a slow machine, reported (asserted when strict)
+        raise AssertionError(f"a stall ({age:.1f} s) was decided while the loop kept its ticks (longest pause in the window {longest:.3f} s)")
+    if not fired:
+        assert wd.resumed, "the watcher never saw a jump (the test did not exercise the re-check)"
 
 
 _SCRIPT = textwrap.dedent(

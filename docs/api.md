@@ -47,6 +47,17 @@ serve:
 | `/api/gateway/me/push/devices` | the watches and iPhones that get your alerts while their app is closed (Apple push) | [below](#push-devices-apigatewaymepushdevices), [push.md](./push.md) |
 | `/api/gateway/push/settings` | the gateway's Push forwarder address (admins) | [below](#push-forwarder-apigatewaypushsettings), [push.md](./push.md#your-own-forwarder) |
 
+A `run_id` or `artifact_id` in a route's path is what AbstractRuntime issues:
+letters, digits, `_` and `-`, at most 200 characters. Any other value names no
+run or artifact and answers **400** ("`run_id` is not a run id: ...") before a
+store is read; a well-formed id of no run answers 404.
+
+`GET /runs/{run_id}` carries, next to `status` and `error`, `error_details`:
+the runtime's typed record of a failed run (`failure_kind`: `request_refused`
+when the run named something the layers below refuse, `generation_failed`
+otherwise; `named_by`, `named_by_source`, `capability`, `message`), `null` for
+any other run.
+
 ## OpenAI API
 
 The OpenAI-compatible API is served at `/v1` on this Gateway listener
@@ -2572,7 +2583,9 @@ Examples:
 - `/audio/*/models`: `items` contain model records with `id`, `label`,
   optional `provider`, optional `tasks`, and optional `parameters`
 - `/audio/music/providers` and `/discovery/providers`: `items` contain provider
-  records with `id`, `label`, and `provider`
+  records with `id`, `label`, and `provider` (music adds `backend_id`, `usable`,
+  `registered`, `models` and, when reported, `downloaded_models`)
+- `/audio/music/models`: music model items also carry `backend_id`
 
 Generated images are available through Runtime workflows when a compatible
 image backend is installed and configured. Gateway also exposes a direct image
@@ -2630,6 +2643,127 @@ discover it from `capabilities.contracts.flow_editor.media.generated_music` or
 `capabilities.contracts.assistant.media.generated_music`, list providers/models
 from the music catalog routes, and treat the returned `child_run_id` plus
 `music_artifact` as the durable output handle.
+
+The Gateway keeps no list of music backends or models: every backend a plugin
+registers in AbstractCore (AbstractMusic 0.3.0 registers seven, among them
+`abstractmusic:minimax-music3`) is listed, filtered and selectable by name
+without a Gateway release.
+
+- `GET /api/gateway/audio/music/providers`: one item per backend. `id` is the
+  short name (`minimax-music3`), `backend_id` the registered id
+  (`abstractmusic:minimax-music3`), `usable` whether it can run on this machine
+  now, `registered: true` for every backend the registry holds (a registered
+  backend that cannot run here is listed with `usable: false`), `models` every
+  model it declares and `downloaded_models` those on this machine (from the
+  runtime's `declared_models`; absent for a remote service).
+- `GET /api/gateway/audio/music/models?provider=<backend>`: the backend's models,
+  as the runtime lists them (every model it declares, with whether it is on this
+  machine). `provider` takes the short name or the full backend id (case and
+  `_`/`-` ignored), resolved by the runtime against AbstractCore's registry. Each
+  item: `id` and `model_id` (the model id), `label`, `provider` (the short name),
+  `backend_id`, `downloaded` (`true`, `false`, or `null` for a remote service or
+  when not known), `usable` (it can run here now), `remote` and
+  `download_size_bytes` (the size of the explicit download the plugin declares;
+  `null` when it states none), one item per row of
+  the runtime's `declared_models`; the record of a model that can run now
+  (license, formats, capabilities ...) is kept under those fields. A `provider` that
+  names no registered backend (the runtime's typed `error_details.failure_kind:
+  request_refused`) answers 400 with the registered backends.
+- `POST /api/gateway/runs/{run_id}/music/generate`: `prompt`, `music_provider`
+  (full id or short name), `music_model`, and the `generate_music` node's own
+  vocabulary, one name per setting across the node, this route and the backend
+  request: `lyrics` (section tags such as `[verse]` kept as written), `seconds`
+  (or `duration_s`), `seed`, `vocal_language`, `bpm`, `keyscale`,
+  `timesignature`, `instrumental`, `negative_prompt`, `sample_rate`,
+  `num_inference_steps`, `guidance_scale`, `enhance_prompt`, `structure_prompt`,
+  `auto_lyrics`, `planning`, `text_planner_mode`, `fade_out_s`,
+  `allow_early_end`, `structure_fill`, `silence_after_song_end`,
+  `composition_plan`, `positive_styles`, `negative_styles`, `format` (text,
+  numbers, whole numbers for `seed` / `sample_rate` / `num_inference_steps`,
+  true/false, objects and lists as the node types them), and `extra`: a
+  backend's own options by name (MiniMax-Music3's `ar_temperature` ...). The
+  request reaches exactly the backend and model it names. The response adds what
+  ran, as the layers below report it: `provider`, `model`, `backend_id` and the
+  backend's `metadata` (duration, seed, settings sources ...); `music_artifact`
+  has the MIME type and format the runtime reports. What the request names wins
+  over the stored route `output.music` (AbstractCore's precedence: the request's
+  backend, the request's model, the host's backend preference, the host's model,
+  the stored route, the highest-priority backend). With no `format`, none is sent
+  and the model writes its own. A request the layers below refuse (the runtime's
+  `error_details.failure_kind: request_refused`: a backend no plugin registers, a
+  model the selected backend does not run) answers **400** with their sentence,
+  or **409** when the refused value came from the host's settings or the stored
+  route (`named_by` `host` / `stored_route`, for example weights that are not on
+  this machine). The body: `{"detail": <sentence>, "request_refused": true,
+  "failure_kind": "request_refused", "named_by", "named_by_source", "capability"}`,
+  plus `code` when the layer below gives one (the same body on
+  `GET /audio/music/models` for a provider no backend answers to). No other backend
+  is tried. Any other failure keeps its 500.
+- Every error from below reaches the caller as its sentence without the host's
+  paths or a credential: a path under a directory the gateway knows is written
+  from that directory's name (`~` for the user's home, also when the gateway runs
+  with another `HOME`; `<hf-cache>`, `<data-dir>`, `<python>`, `<tmp>`) when the
+  path starts with it, whatever punctuation follows (`~/.cache/huggingface/hub/models--...`);
+  never inside a URL or a longer path; any letter case on macOS and Windows, both
+  Windows separators and JSON-escaped slashes. A path under no known directory
+  stays as written. An API key the request carried or a
+  credential in the gateway's environment reads `[redacted]`. The gateway log
+  keeps the full message. The run record (`GET /runs/{run_id}`: `error`,
+  `error_details.message`) follows the same rule.
+- `provider` / `model` on this route select the run's TEXT model (the one
+  AbstractMusic's planner writes captions and lyrics with), never the music
+  backend, and are checked for what they are, with no probe of any provider: a
+  `provider` that is not a text provider AbstractCore's provider registry names
+  (or a configured `endpoint:<id>` profile) answers **400** naming the known ones, and adds "to
+  choose the music backend, send `music_provider`" when it is a registered music
+  backend; a text provider that shares its name with a music backend is never
+  refused. A `model` a registered music backend declares, sent while
+  `music_model` is absent, answers **400** naming `music_model`.
+- `extra` may not repeat a field of the request under any spelling (`Seed`,
+  `durationS`, `vocal-language`) nor name the music backend or model
+  (`provider`, `backend`, `model`, `music_backend`, `Music-Model-Id` ...): **400**
+  naming the key and the field to use. A null value in `extra` is not given.
+- `PUT /api/gateway/config/capability-defaults/output/music` (and
+  `output/sound`) saves any backend and model. The route is then checked the way
+  a run that names nothing would resolve it (the runtime's
+  `resolve_capability_selection(route_backend=, route_model=)`: AbstractCore's
+  registry, no backend built): a backend no plugin registers, a model the
+  backend does not run, or a model no backend declares is saved (it may be
+  installed later) and the answer carries a `warnings` entry with the registry's
+  sentence.
+- Every save or clear of a capability default (`PUT` / `DELETE
+  /config/capability-defaults/...`, `POST .../apply-recommended`) says what the
+  running host did, as AbstractRuntime reports it: `applied: "now"` (in force for
+  the next request; a route is handed to the running media host in place, nothing
+  is unloaded); `applied: "after_running_generation"` with `applies_after` and a
+  `warnings` entry (a change that needs a new media host waits for the generation
+  in progress); or **409** `{"detail", "code": "capability_defaults_refused",
+  "applied": "refused", "error", "saved": false}` when a model would not unload:
+  the runtime changed nothing and the stored route is put back as it was.
+  `runtime_refresh` carries the host's full report.
+- A generation never downloads weights. `POST /api/gateway/models/download`
+  (`{"provider": "minimax-music3", "artifact": "AbstractFramework/minimax-music3-4bit"}`)
+  is the explicit download, through AbstractCore: a music model is fetched as its
+  plugin declares it (repository, the files the backend reads, size), and the job
+  reports that plan (`result.download_plan`) and, while it runs, progress like any
+  other download (`GET /models/download/{job}`). A model the plugin states no
+  download for is refused with how to get it.
+- A flow run with a `generate_music` node: `GET /runs/{run_id}` carries `status`,
+  `error` and, for a failed run, `error_details` (`failure_kind`,
+  `named_by`, `named_by_source`, `capability`, `message`); each song is listed by
+  `GET /runs/{run_id}/artifacts` with `producer.backend`, `producer.model` and
+  `producer.model_id_source` (what ran, and who chose the model) and
+  `generation.params` (what was asked); `GET /runs/{run_id}/artifacts/{id}`
+  adds the backend's record (`metadata.capability_metadata`); the node's completed
+  ledger step carries `result.outputs.music[]` with `backend_id`, `model` and
+  `metadata`.
+- A music model a generation keeps loaded (resident memory mode) is listed by
+  `GET /models/loaded?task=music_generation`: `rows[]` with `provider`
+  (`minimax-music3`), `model`, `resident: true` and `size_bytes` (the weights the
+  backend holds); both delete routes refuse its files (409 `resident`) until
+  `POST /models/unload` (`{"provider", "model", "task": "music_generation"}`)
+  releases it. An unload refused because a generation is running on the model
+  (`in_use`, as AbstractMusic answers it) is a **409**, like a locked model.
 
 Generated video also follows the direct child-run pattern:
 
@@ -2841,7 +2975,7 @@ are the same as AbstractCore's own `/acore/*` routes; `abstractcore` and
 | `GET /models/downloads` | user | | `{"ok": true, "jobs": [...]}`, newest first, parents included |
 | `POST /models/download/{job}/cancel` | admin | none | `{"ok": true, "job": {...}}`; stops the transfer within about a second; a `grp_...` id cancels every running child; 404 when unknown |
 | `GET /models/downloads/stream` | user | `job_id`, `until_idle=1` | Server-Sent Events of the same dicts, see [model-downloads.md](./model-downloads.md) |
-| `POST /models/delete` | admin | `{"provider", "artifact", "dry_run": bool, "force": bool}` | `host_job_v1` (kind `delete`) |
+| `POST /models/delete` | admin | `{"provider", "artifact", "dry_run": bool, "force": bool}` | `host_job_v1` (kind `delete`); 409 `refused` (`reason: "resident"`, `delete_blockers: ["loaded"]`) for a model this gateway or its model host process holds loaded, unless `force` |
 | `POST /models/delete-download` | admin | `{"provider", "artifact", "dry_run": bool}` (the catalog's own names) | `model_download_delete_v1`, see "Delete a download" below |
 | `GET /jobs` | user | `kind`, `status` | `{"schema": "host_jobs_v1", "jobs": [...], "generated_at"}`, newest first |
 | `GET /jobs/{id}` | user | | `host_job_v1`; 404 when unknown |
@@ -2926,7 +3060,7 @@ exact bytes for the confirmation. Answers:
 | Status | Body |
 |---|---|
 | 200 | `{"schema": "model_download_delete_v1", "ok": true, "status": "planned" \| "deleted", "provider", "artifact", "freed_bytes", "paths", "command", "also_used_by", "presence": "installed" \| "absent", "message"}` |
-| 409 `refused` | `reason`: `resident` (this gateway or the engine has it loaded: "Unload it first"), `locked` ("Unlock and unload it first"), `downloading` (its download is still running), `managed_elsewhere` (LM Studio: its CLI has no remove command, delete it in LM Studio), `engine_not_running`, `unknown_location`, `remote_engine`; `message` and `fix` are sentences to show as they are |
+| 409 `refused` | `reason`: `resident` (this gateway, its model host process or the engine has it loaded: "Unload it first"; a music model matches by its backend's short name or registered id, and through the Hugging Face verb by its repository), `locked` ("Unlock and unload it first"), `downloading` (its download is still running), `managed_elsewhere` (LM Studio: its CLI has no remove command, delete it in LM Studio), `engine_not_running`, `unknown_location`, `remote_engine`, `no_declared_download` (a music backend's model it declares no download for: AbstractCore deletes only what a backend declares; the message says how to remove the files), `shared_repository` (the files are also another declared model, named in the message), `required_by` (another declared model needs these files), `loaded_state_unknown` (whether a backend holds the model loaded could not be told); `message` and `fix` are sentences to show as they are. A music model is named as its backend lists it (`{"provider": "minimax-music3", "artifact": "AbstractFramework/minimax-music3-8bit", "dry_run": true}`) |
 | 404 `not_found` | `reason: "not_downloaded"` |
 | 502 `failed` | `reason: "engine_failed"`: the engine did not delete; `command` names what ran |
 
@@ -3103,12 +3237,15 @@ A local image or video model loaded with `task: "image_generation"` (or
 pipeline, in the gateway process; a model that was not loaded runs each
 request in an isolated worker process that loads it for that request.
 
-One unload failure gets a real status code: when the target model is locked,
+Two unload failures get a real status code: when the target model is locked,
 `POST /models/unload` answers **HTTP 409** with the normalized refusal payload
 as the body (`ok: false`, `error: "model_locked"`, plus whatever detail the
 runtime included), so clients can offer force-unload or point at
 `/models/unlock`. Sending `"force": true` in the unload request unloads the
-model despite the lock. Every other unload outcome stays in-band at 200.
+model despite the lock. When a generation is running on the model (`error` or
+`error.code` `"in_use"`, as AbstractMusic answers it), the answer is the same
+**409**: unload it once the generation ends. Every other unload outcome stays
+in-band at 200.
 
 ### Model locks and context estimates
 

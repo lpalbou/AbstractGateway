@@ -7,7 +7,8 @@ Admin only (policy row in `security/authorization.py` AND
   200  {status: "planned", freed_bytes, ...}    dry_run: what a delete would free
   200  {status: "deleted", freed_bytes, presence: "absent", paths, command}
   409  {status: "refused", reason: resident|locked|downloading|managed_elsewhere|
-        engine_not_running|unknown_location|remote_engine, message, fix}
+        engine_not_running|unknown_location|remote_engine|no_declared_download|
+        shared_repository|required_by|loaded_state_unknown, message, fix}
   404  {status: "not_found", reason: "not_downloaded"}
   502  {status: "failed", reason: "engine_failed", message, fix}
 
@@ -42,7 +43,9 @@ class DeleteDownloadRequest(BaseModel):
 
 
 def _resident_rows() -> List[Dict[str, Any]]:
-    """What this gateway holds in memory (`model_residency_row_v1`)."""
+    """What this gateway holds in memory (`model_residency_row_v1`), its model host process included (the
+    host facade reads the child). AbstractCore's own `loaded` blocker sees only this process: both delete
+    routes ask here first (`resident_refusal`)."""
 
     from .gateway import _gateway_model_residency_client_call, _model_residency_rows_v1
 
@@ -74,6 +77,14 @@ async def delete_download_route(req: DeleteDownloadRequest, request: Request) ->
         return JSONResponse(status_code=exc.status_code, content=jsonable_encoder(exc.body))
     _note(request, req, str(out.get("status")))
     return out
+
+
+def resident_refusal(provider: str, artifact: str) -> Any:
+    """The refusal for a model this gateway holds (its model host included), or None; one check for
+    `POST /models/delete-download` (inside `delete_download`) and the admin `POST /models/delete`."""
+    from ..model_download_delete import resident_block
+
+    return resident_block(str(provider or "").strip().lower(), str(artifact or "").strip(), _resident_rows())
 
 
 def _note(request: Request, req: DeleteDownloadRequest, outcome: str) -> None:

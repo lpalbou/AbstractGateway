@@ -1565,6 +1565,8 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    }
 	    .sandbox-system-compact { margin: 0; display: grid; gap: 6px; }
 	    #sandbox-seconds { max-width: 10rem; }
+	    #sandbox-lyrics-label { grid-column: 1 / -1; }
+	    #sandbox-lyrics { min-height: 6rem; resize: vertical; font: inherit; }
 	    .sandbox-system-compact input,
 	    .sandbox-system-compact select { min-height: 36px; }
 	    /* The kit chat island (islands mountSandboxChat) fills this box. */
@@ -2734,6 +2736,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	                  <option value="2">depth 2</option><option value="3">depth 3</option><option value="4">depth 4</option><option value="5">depth 5</option>
 	                </select><span class="sandbox-field-help">Per-request speculative decoding; inherit uses the Core default.</span><span id="sandbox-speculation-note" class="sandbox-field-help">MTP is offered when the gateway confirms this model supports it.</span></label>
 	                <label id="sandbox-seconds-label" class="sandbox-system-compact hidden">Length (seconds)<input id="sandbox-seconds" type="number" min="0.5" max="600" step="0.5" inputmode="decimal" value="5"><span class="sandbox-field-help">How long the generated clip is.</span></label>
+	                <label id="sandbox-music-provider-label" class="sandbox-system-compact hidden">Backend<select id="sandbox-music-provider"></select><span class="sandbox-field-help">Every backend this gateway lists; empty: the Multimodal route.</span></label>
+	                <label id="sandbox-music-model-label" class="sandbox-system-compact hidden">Model<select id="sandbox-music-model"></select><span class="sandbox-field-help">The models the backend lists; empty: its default.</span></label>
+	                <label id="sandbox-lyrics-label" class="sandbox-system-compact hidden">Lyrics<textarea id="sandbox-lyrics" rows="4" placeholder="[verse]&#10;The words to sing&#10;[chorus]&#10;..."></textarea><span class="sandbox-field-help">Sung words, one line each, with section tags such as [verse] and [chorus]. Empty: none are sent.</span></label>
 	              </div>
 	            </div>
 	            <div id="sandbox-chat-root" class="sandbox-chat-root"></div>
@@ -9721,9 +9726,16 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
     function modelOptionsFromCatalog(payload, provider, valueKeys = [], mapKeys = []) {
       const wanted = String(provider || "").trim().toLowerCase();
       const out = [];
-      const add = (value, providerFallback = provider) => {
+      // An item answers to its provider name AND to the backend id it carries: a music route
+      // stored as `abstractmusic:minimax-music3` lists the models whose provider is `minimax-music3`.
+      const answersTo = (value, providerFallback) => {
         const itemProvider = (typeof value === "string" ? String(providerFallback || "").trim() : catalogProviderFromItem(value, providerFallback)).toLowerCase();
-        if (wanted && itemProvider && itemProvider !== wanted) return;
+        if (!wanted || !itemProvider || itemProvider === wanted) return true;
+        const rec = typeof value === "string" ? null : objectValue(value);
+        return Boolean(rec) && [rec.provider_id, rec.backend_id].some((id) => textValue(id).toLowerCase() === wanted);
+      };
+      const add = (value, providerFallback = provider) => {
+        if (!answersTo(value, providerFallback)) return;
         const model = catalogModelFromItem(value);
         if (model) out.push(model);
       };
@@ -14852,11 +14864,14 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          actions.append(busy);
 	        } else if (availability.status && weightView(availability).canDownload) {
 	          const artifact = rowDownloadArtifact(row);
+	          // The size a plugin declares for the download (AbstractCore `download_plan.size_bytes`), when stated.
+	          const planSize = uiBytes(objectValue(availability.download_plan)?.size_bytes);
+	          const what = `Download ${artifact} with ${row.provider}${planSize ? ` (about ${planSize})` : ""}`;
 	          const download = document.createElement("button");
 	          download.className = "secondary icon-only";
 	          download.dataset.action = "download";
-	          download.setAttribute("aria-label", `Download ${artifact} with ${row.provider}`);
-	          download.dataset.afTip = `Download ${artifact} with ${row.provider}`;
+	          download.setAttribute("aria-label", what);
+	          download.dataset.afTip = what;
 	          download.innerHTML = `<span class="button-icon" aria-hidden="true">${ICONS.download}</span>`;
 	          download.onclick = () => downloadRouteModel(row);
 	          actions.append(download);
@@ -15036,6 +15051,53 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        $("sandbox-message").className = "message error";
 	      }
 	    }
+	    // The backend and model pickers of the music and sound modes, fed by the same catalog
+	    // routes as the Multimodal route window (defaultCatalogForRow): every backend the
+	    // gateway lists, and the models of the one picked. A late answer for a mode the
+	    // operator has left is dropped.
+	    async function loadSandboxMusicPickers(row) {
+	      const seq = (state.sandboxPickerSeq = (state.sandboxPickerSeq || 0) + 1);
+	      const providerSelect = $("sandbox-music-provider");
+	      setSelectOptions(providerSelect, [], { emptyLabel: "Loading backends...", disabled: true });
+	      setSelectOptions($("sandbox-music-model"), [], { emptyLabel: "Select a backend first", disabled: true });
+	      let providers;
+	      try {
+	        providers = await fetchDefaultProviders(row);
+	      } catch (err) {
+	        if (seq !== state.sandboxPickerSeq) return;
+	        setSelectOptions(providerSelect, [], { emptyLabel: "Backend discovery failed", disabled: true });
+	        $("sandbox-message").textContent = String(err.message || err);
+	        $("sandbox-message").className = "message error";
+	        return;
+	      }
+	      if (seq !== state.sandboxPickerSeq) return;
+	      const routeProvider = String(row.provider || "").trim();
+	      const offered = routeProvider && !providers.includes(routeProvider) ? [routeProvider, ...providers] : providers;
+	      setSelectOptions(providerSelect, offered, { emptyLabel: "Multimodal route", selected: routeProvider });
+	      await loadSandboxMusicModels(row, String(row.model || "").trim(), seq);
+	    }
+	    async function loadSandboxMusicModels(row, selected = "", seq = state.sandboxPickerSeq) {
+	      const provider = $("sandbox-music-provider").value;
+	      const modelSelect = $("sandbox-music-model");
+	      if (!provider) {
+	        setSelectOptions(modelSelect, [], { emptyLabel: "Multimodal route", disabled: true });
+	        return;
+	      }
+	      setSelectOptions(modelSelect, [], { emptyLabel: "Loading models...", disabled: true });
+	      let models;
+	      try {
+	        models = await fetchDefaultModels(provider, row);
+	      } catch (err) {
+	        if (seq !== state.sandboxPickerSeq) return;
+	        setSelectOptions(modelSelect, [], { emptyLabel: "Model discovery failed", disabled: true });
+	        $("sandbox-message").textContent = String(err.message || err);
+	        $("sandbox-message").className = "message error";
+	        return;
+	      }
+	      if (seq !== state.sandboxPickerSeq) return;
+	      const offered = selected && !models.includes(selected) ? [selected, ...models] : models;
+	      setSelectOptions(modelSelect, offered, { emptyLabel: "The backend's default", disabled: false, selected });
+	    }
 	    function updateSandboxControls() {
 	      const row = selectedSandboxRoute();
 	      const mode = sandboxRouteMode(defaultRowKey(row));
@@ -15049,10 +15111,18 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const timed = mode === "sound" || mode === "music";
 	      $("sandbox-seconds-label").classList.toggle("hidden", !timed);
 	      if (timed) $("sandbox-seconds").value = String(state.sandboxSeconds[mode]);
+	      // Music and sound: the backend and model are picked here from the gateway's catalog
+	      // routes (the Multimodal route preselected), and music takes lyrics.
+	      $("sandbox-music-provider-label").classList.toggle("hidden", !timed);
+	      $("sandbox-music-model-label").classList.toggle("hidden", !timed);
+	      $("sandbox-lyrics-label").classList.toggle("hidden", mode !== "music");
+	      if (timed) loadSandboxMusicPickers(row);
 	      if (mode === "text") refreshSandboxSpeculationSupport(row);
 	      const configured = defaultRowConfigured(row);
 	      const prov = row.provider ? (state.providerLabels.get(row.provider) || row.provider) : "";
-	      $("sandbox-context").textContent = configured
+	      $("sandbox-context").textContent = timed
+	        ? `${sandboxRouteShortLabel(row)} uses the backend and model picked below; the Multimodal route is ${configured ? `${prov} / ${row.model}` : "not configured"}.`
+	        : configured
 	        ? `${mode === "text" ? sandboxRouteLabel(row) : sandboxRouteShortLabel(row)} will use ${prov} / ${row.model}${row.inherited_from ? ` (inherited from ${row.inherited_from})` : ""}.`
 	        : `${mode === "text" ? sandboxRouteLabel(row) : sandboxRouteShortLabel(row)} is not configured yet. Configure it in Multimodal Capabilities first.`;
 	      const buttons = $("sandbox-output-modes")?.children || [];
@@ -15431,7 +15501,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      const row = selectedSandboxRoute();
 	      const key = defaultRowKey(row);
 	      const mode = sandboxRouteMode(key);
-	      if (!defaultRowConfigured(row)) throw new Error(`${sandboxRouteLabel(row)} is not configured.`);
+	      // Music and sound run on the backend picked in the sandbox, even with no Multimodal route.
+	      const pickedBackend = (mode === "music" || mode === "sound") && $("sandbox-music-provider").value;
+	      if (!defaultRowConfigured(row) && !pickedBackend) throw new Error(`${sandboxRouteLabel(row)} is not configured.`);
 	      const promptText = prompt || "Please analyze the attached file(s).";
 	      // The draft and the chips clear BEFORE the request leaves: the
 	      // message is in the thread, the composer is ready for the next one.
@@ -15486,7 +15558,15 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          } else if (mode === "music" || mode === "sound") {
 	            endpoint = `/api/gateway/runs/${encodeURIComponent(runId)}/music/generate`;
 	            const soundTask = key === "output.sound" || mode === "sound";
-	            body = { prompt: promptText, task: soundTask ? "text_to_audio" : "text_to_music", seconds: sandboxSecondsFor(mode), music_provider: row.provider, music_model: row.model, request_id: sandboxRequestId() };
+	            body = { prompt: promptText, task: soundTask ? "text_to_audio" : "text_to_music", seconds: sandboxSecondsFor(mode), request_id: sandboxRequestId() };
+	            // An empty Backend picker (or one still loading) is the Multimodal route, sent as it is.
+	            const pickedProvider = $("sandbox-music-provider").value;
+	            const musicProvider = pickedProvider || row.provider;
+	            const musicModel = pickedProvider ? $("sandbox-music-model").value : row.model;
+	            if (musicProvider) body.music_provider = musicProvider;
+	            if (musicModel) body.music_model = musicModel;
+	            const lyrics = mode === "music" ? $("sandbox-lyrics").value.trim() : "";
+	            if (lyrics) body.lyrics = lyrics;
 	          } else if (mode === "video") {
 	            endpoint = `/api/gateway/runs/${encodeURIComponent(runId)}/videos/generate`;
 	            body = { prompt: promptText, video_provider: row.provider, video_model: row.model, request_id: sandboxRequestId() };
@@ -18123,6 +18203,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    $("clear-default").onclick = () => clearDefault();
 	    $("sandbox-capability").onchange = updateSandboxControls;
 	    $("sandbox-provider").onchange = () => loadSandboxModels();
+	    $("sandbox-music-provider").onchange = () => loadSandboxMusicModels(selectedSandboxRoute());
 	    $("sandbox-seconds").oninput = () => {
 	      const mode = sandboxRouteMode(defaultRowKey(selectedSandboxRoute()));
 	      const seconds = Number($("sandbox-seconds").value);

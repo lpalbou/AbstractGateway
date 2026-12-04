@@ -88,21 +88,38 @@ def _ollama_same(a: str, b: str) -> bool:
     return full(a) == full(b)
 
 
-def _same_model(provider: str, artifact: str, row: Dict[str, Any]) -> bool:
-    """Is this residency row the artifact about to be deleted?"""
+# Engines that keep their own model library (never the Hugging Face cache): only their own rows match.
+_OWN_LIBRARY = frozenset({"ollama", "lmstudio"})
 
-    rp = _norm(row.get("provider"))
+
+def _engine_name(provider: Any) -> str:
+    """A provider as its residency rows name it: a registered capability backend id
+    (`abstractmusic:minimax-music3`) is its short name (`minimax-music3`)."""
+    name = _norm(provider)
+    return name.rsplit(":", 1)[-1] if ":" in name and not name.startswith("endpoint:") else name
+
+
+def _same_model(provider: str, artifact: str, row: Dict[str, Any]) -> bool:
+    """Is this residency row the artifact about to be deleted?
+
+    The rows come from the model host when it holds the models (the host facade reads its child), so a
+    model loaded there is seen here; AbstractCore's own `loaded` blocker sees only this process. A
+    delete through the Hugging Face cache verbs matches any row on the same repository whose engine
+    reads that cache (a music backend's included), not only the cache engines' own rows."""
+
+    rp = _engine_name(row.get("provider"))
+    provider = _engine_name(provider)
     model = str(row.get("model") or "").strip()
     if not model:
         return False
     if provider == "ollama":
         return rp == "ollama" and _ollama_same(model, artifact)
+    names = {_norm(artifact), _norm(_repo_of(artifact))}
     if provider in _HF_FAMILY:
-        if rp not in _HF_FAMILY:
+        if rp in _OWN_LIBRARY:
             return False
-        names = {_norm(artifact), _norm(_repo_of(artifact))}
         return _norm(model) in names or _norm(_repo_of(model)) in names
-    return rp == provider and _norm(model) == _norm(artifact)
+    return rp == provider and (_norm(model) in names or _norm(_repo_of(model)) in names)
 
 
 def resident_block(provider: str, artifact: str, rows: Iterable[Dict[str, Any]]) -> Optional[DownloadDeleteRefused]:
@@ -145,6 +162,35 @@ def _refusal_from_blockers(provider: str, artifact: str, blockers: List[str], me
         return DownloadDeleteRefused(
             409, "unknown_location", "The files of this model could not be located, so nothing was deleted.",
             f"Remove it from {_label(provider)} itself.", delete_blockers=blockers,
+        )
+    if "no_declared_download" in blockers:
+        # A music backend deletes only what it declares (AbstractCore): Core's sentence says how instead.
+        return DownloadDeleteRefused(
+            409, "no_declared_download", message or f"{_label(provider)} declares no download for this model.",
+            "", delete_blockers=blockers,
+        )
+    def named(prefix: str) -> List[str]:
+        return [str(b).split(":", 1)[1] for b in blockers if str(b).startswith(prefix)]
+
+    unknown = named("loaded_state_unknown:")
+    if unknown:
+        return DownloadDeleteRefused(
+            409, "loaded_state_unknown",
+            f"Whether {', '.join(unknown)} holds this model loaded could not be told, so its files are not deleted.",
+            "Check again in a moment; unload the model there first if it is loaded.", delete_blockers=blockers,
+        )
+    required = named("required_by:")
+    if required:
+        return DownloadDeleteRefused(
+            409, "required_by", f"These files are needed by the model {', '.join(required)}, so they are not deleted from here.",
+            "Delete that model first, if it is no longer needed.", delete_blockers=blockers,
+        )
+    shared = named("shared_repository:")
+    if shared:
+        return DownloadDeleteRefused(
+            409, "shared_repository",
+            f"These files are also the model {', '.join(shared)}, so they are not deleted from here.",
+            "Delete it as that model, if it is no longer needed.", delete_blockers=blockers,
         )
     if "remote_engine" in blockers:
         return DownloadDeleteRefused(

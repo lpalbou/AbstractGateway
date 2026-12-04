@@ -257,3 +257,44 @@ def test_delete_download_is_admin_only() -> None:
 
     rows = [p for p in GATEWAY_ROUTE_POLICIES if URL in (getattr(p, "exact", None) or ())]
     assert rows and rows[0].reason_code == "admin_required"
+
+
+@pytest.mark.parametrize(
+    "provider, artifact",
+    [
+        ("minimax-music3", "AbstractFramework/minimax-music3-8bit"),
+        ("abstractmusic:minimax-music3", "AbstractFramework/minimax-music3-8bit"),
+        ("huggingface", "AbstractFramework/minimax-music3-8bit"),
+    ],
+)
+def test_a_music_model_loaded_in_the_model_host_is_not_deleted(gw, provider: str, artifact: str) -> None:
+    """The model host child holds the model; its residency listing (what `_resident_rows` reads through the
+    host facade) names it under the music backend's short name. A delete through the backend, by its full id,
+    or through the generic Hugging Face verb is refused before AbstractCore is asked (whose own `loaded`
+    blocker sees only the gateway's process)."""
+    folder = make_hf_repo(gw["hf"], "AbstractFramework/minimax-music3-8bit", {"model.safetensors": b"m" * 50})
+    gw["resident"].append({"provider": "minimax-music3", "model": "AbstractFramework/minimax-music3-8bit",
+                           "task": "music_generation", "resident": True, "locked": False})
+    got = gw["client"].post(URL, headers=gw["h"], json={"provider": provider, "artifact": artifact, "dry_run": True})
+    assert got.status_code == 409, got.text
+    assert got.json()["reason"] == "resident"
+    got = gw["client"].post(URL, headers=gw["h"], json={"provider": provider, "artifact": artifact})
+    assert got.status_code == 409 and got.json()["reason"] == "resident", got.text
+    assert folder.exists()
+
+
+def test_the_admin_delete_route_refuses_a_model_loaded_in_the_model_host(gw) -> None:
+    """`POST /models/delete` asks the same residency (the model host included) before AbstractCore, whose own
+    `loaded` blocker sees only the gateway's process; `force: true` is the admin's explicit override."""
+    folder = make_hf_repo(gw["hf"], "AbstractFramework/minimax-music3-8bit", {"model.safetensors": b"m" * 50})
+    gw["resident"].append({"provider": "minimax-music3", "model": "AbstractFramework/minimax-music3-8bit", "resident": True, "locked": False})
+    for body in ({"provider": "minimax-music3", "artifact": "AbstractFramework/minimax-music3-8bit", "dry_run": True},
+                 {"provider": "huggingface", "artifact": "AbstractFramework/minimax-music3-8bit"}):
+        got = gw["client"].post("/api/gateway/models/delete", headers=gw["h"], json=body)
+        assert got.status_code == 409, got.text
+        assert (got.json()["status"], got.json()["reason"], got.json()["delete_blockers"]) == ("refused", "resident", ["loaded"])
+    assert folder.exists()
+    forced = gw["client"].post("/api/gateway/models/delete", headers=gw["h"], json={
+        "provider": "huggingface", "artifact": "AbstractFramework/minimax-music3-8bit", "dry_run": True, "force": True})
+    assert forced.status_code == 200, forced.text
+    assert folder.exists()
