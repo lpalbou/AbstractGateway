@@ -2917,6 +2917,12 @@ another computer never counts: see
 <a href="../security/#callers-on-this-computer">security.md</a>. The same rule gates app
 installs (Apps page, tray). <code>install_policy</code> reports <code>caller_on_this_machine</code> and, when that rule
 decided, <code>source: "default_same_machine"</code>.</p>
+<p>Updating a browser app the gateway already installed (Code, Observer, …) to a
+newer published version follows the same setting with one addition: with no
+stored choice, an admin may update from any computer (the console's
+<strong>Update to x.y.z</strong> on the Apps page). A stored <code>false</code> stops updates for
+everyone; installing an app that is not installed yet, moving one to an older
+version, the desktop Assistant and the terminal apps keep the rule above.</p>
 <p>An admin changes it with
 <code>POST /api/gateway/admin/runtime-config {"allow_engine_install": true}</code>
 (<code>false</code> turns it off, <code>null</code> returns to the default). The current value and

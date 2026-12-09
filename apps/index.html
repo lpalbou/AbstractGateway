@@ -1889,6 +1889,11 @@ machine, including one that uses its network address), and for everyone when
 the gateway listens on this machine only. A browser on another computer needs
 an admin to turn the setting on. How "at the gateway machine" is decided is
 in <a href="../configuration/#allow_engine_install">configuration.md</a>.</p>
+<p><strong>Updating an installed browser app</strong> (Code, Observer, Flow, …: <strong>Update to x.y.z</strong>) is also
+open to an admin signed in from any computer: it replaces an app the gateway already runs with
+a newer published version of the same package (never an older one). An admin who turns
+<code>allow_engine_install</code> off stops updates too. Installing an app that is not installed yet, the
+desktop Assistant and the terminal apps keep the rule above.</p>
 <h2 id="opening-an-app-signed-in">Opening an app signed in<a class="headerlink" href="#opening-an-app-signed-in" title="Permanent link">&para;</a></h2>
 <p>The console asks the gateway for a one-time link
 (<code>POST /api/gateway/apps/{id}/open</code>, sending the browser's <code>origin</code>) and
