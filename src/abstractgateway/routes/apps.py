@@ -5,7 +5,9 @@ software on the gateway host); installs are also subject to the host's
 `allow_engine_install` setting, which with no stored choice is on for a
 loopback gateway AND for a caller on the gateway machine itself whatever the
 bind (loopback peer or one of this host's own addresses, no proxy headers:
-security/same_machine.py); a remote caller needs the explicit setting. Any
+security/same_machine.py); a remote caller needs the explicit setting. Updating
+an app that is already installed is also open to an admin from any computer
+unless the setting was stored OFF (runtime_config.allow_app_update_for_caller). Any
 signed-in principal may list the apps and open a running one: opening mints a
 browser session for THAT principal, never for someone else.
 
@@ -271,7 +273,7 @@ def apps_update(request: Request, app_id: str, payload: Optional[AppUpdateReques
     try:
         job, created = get_apps_manager().start_install(
             app_id, version=body.version, update=True, same_machine=_same_machine(request),
-            principal=principal if is_desktop_app(app_id) else None,
+            principal=principal if is_desktop_app(app_id) else None, admin=True,
         )
     except AppsError as exc:
         return _error(exc)

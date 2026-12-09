@@ -831,6 +831,13 @@ another computer never counts: see
 installs (Apps page, tray). `install_policy` reports `caller_on_this_machine` and, when that rule
 decided, `source: "default_same_machine"`.
 
+Updating a browser app the gateway already installed (Code, Observer, …) to a
+newer published version follows the same setting with one addition: with no
+stored choice, an admin may update from any computer (the console's
+**Update to x.y.z** on the Apps page). A stored `false` stops updates for
+everyone; installing an app that is not installed yet, moving one to an older
+version, the desktop Assistant and the terminal apps keep the rule above.
+
 An admin changes it with
 `POST /api/gateway/admin/runtime-config {"allow_engine_install": true}`
 (`false` turns it off, `null` returns to the default). The current value and

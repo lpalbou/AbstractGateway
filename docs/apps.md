@@ -370,6 +370,12 @@ the gateway listens on this machine only. A browser on another computer needs
 an admin to turn the setting on. How "at the gateway machine" is decided is
 in [configuration.md](./configuration.md#allow_engine_install).
 
+**Updating an installed browser app** (Code, Observer, Flow, …: **Update to x.y.z**) is also
+open to an admin signed in from any computer: it replaces an app the gateway already runs with
+a newer published version of the same package (never an older one). An admin who turns
+`allow_engine_install` off stops updates too. Installing an app that is not installed yet, the
+desktop Assistant and the terminal apps keep the rule above.
+
 ## Opening an app signed in
 
 The console asks the gateway for a one-time link

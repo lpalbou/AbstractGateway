@@ -10,6 +10,19 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-09
+
+### Changed
+
+- **An admin can update the installed apps from any computer** (`runtime_config.allow_app_update_for_caller`,
+  `AppsManager.update_allowed`). The console's Apps page offers **Update to x.y.z** for Code, Observer and the
+  other browser apps to an admin signed in from another computer, and `POST /api/gateway/apps/{id}/update`
+  accepts it: an update replaces a browser app the gateway already runs with a newer published version of the
+  same package (never an older one; the desktop Assistant and the terminal apps keep the install rule). Before, only someone at the gateway machine (or every caller of a gateway listening on this machine
+  only) saw the action, so a remote admin of a VPS gateway could not update its apps. An admin who stored
+  `allow_engine_install: false` stops updates too, and installing an app that is not installed yet keeps the
+  `allow_engine_install` rule.
+
 ## [0.27.0] - 2026-12-04
 
 ### Added

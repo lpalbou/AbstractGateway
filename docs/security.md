@@ -621,7 +621,10 @@ your network:
   - **engine and app installs for remote admins**: `allow_engine_install`
     defaults to off on a non-loopback bind for callers on other computers.
     Someone at the gateway machine itself can still install (see
-    [Callers on this computer](#callers-on-this-computer)).
+    [Callers on this computer](#callers-on-this-computer)). One exception: an
+    admin may update a browser app the gateway already installed to a newer
+    published version from any computer, unless `allow_engine_install` was
+    stored off.
 - **`internet`**: the same bind plus an explicit acknowledgement. The gateway
   does **not** terminate TLS and does not configure your router or firewall.
   Put a TLS reverse proxy (Caddy, nginx, Traefik) or a tunnel (Cloudflare

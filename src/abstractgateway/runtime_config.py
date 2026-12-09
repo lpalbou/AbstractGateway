@@ -650,6 +650,26 @@ def _allow_engine_install_payload(stored: Dict[str, Any]) -> Dict[str, Any]:
     return {"value": loopback, "source": "default", "bind_host": bind, "loopback_bind": loopback}
 
 
+def allow_app_update_for_caller(policy: Dict[str, Any], *, caller_on_this_machine: bool, admin: bool) -> Dict[str, Any]:
+    """May this caller UPDATE an app the gateway already installed (Code, Observer, …) to its newer
+    published version? Everything `allow_engine_install_for_caller` allows, and, with no stored
+    choice, an admin from any computer: the update replaces software the host already runs with
+    the same package's newer release (npm integrity-checked), which the signed-in admin is
+    entitled to keep current from the console wherever they are. A stored choice still wins
+    (a stored OFF is off for everyone); a fresh install keeps the install rule."""
+    out = allow_engine_install_for_caller(policy, caller_on_this_machine=caller_on_this_machine)
+    if not out.get("value") and out.get("source") == "default" and admin:
+        out["value"] = True
+        out["source"] = "default_admin_update"
+    return out
+
+
+def resolve_allow_app_update(data_dir: Path, *, caller_on_this_machine: bool = False, admin: bool = False) -> bool:
+    return bool(
+        allow_app_update_for_caller(_allow_engine_install_payload(_read_store(data_dir)), caller_on_this_machine=caller_on_this_machine, admin=admin)["value"]
+    )
+
+
 def resolve_allow_engine_install(data_dir: Path, *, caller_on_this_machine: bool = False) -> bool:
     return bool(allow_engine_install_for_caller(_allow_engine_install_payload(_read_store(data_dir)), caller_on_this_machine=caller_on_this_machine)["value"])
 

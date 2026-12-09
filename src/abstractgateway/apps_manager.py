@@ -827,6 +827,8 @@ class Job:
         # The caller that started it was on the gateway machine (the install
         # rule's same-machine default, re-checked inside the job).
         self.same_machine = False
+        # An admin's update of an installed app (`update_allowed`): checked again inside the job.
+        self.admin_update = False
         self.target = target
         self.app_id = app_id
         self.title = title
@@ -2158,10 +2160,12 @@ class AppsManager:
         *,
         urlopen: Optional[Callable[..., Any]] = None,
         install_allowed: Optional[Callable[[], bool]] = None,
+        update_allowed: Optional[Callable[..., bool]] = None,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.urlopen = urlopen or urllib.request.urlopen
         self._install_allowed_fn = install_allowed
+        self._update_allowed_fn = update_allowed
         try:
             import inspect
 
@@ -2343,12 +2347,34 @@ class AppsManager:
         except Exception:
             return False
 
+    def update_allowed(self, *, same_machine: bool = False, admin: bool = False) -> bool:
+        """May this caller update an app that is already installed? Whatever `install_allowed`
+        allows, and with no stored `allow_engine_install` choice an admin from any computer
+        (runtime_config.allow_app_update_for_caller). Without an update rule (a manager built with
+        only `install_allowed`, as in tests), the install rule."""
+        if self.install_allowed(same_machine=same_machine):
+            return True
+        if self._update_allowed_fn is None:
+            return False
+        try:
+            return bool(self._update_allowed_fn(same_machine=bool(same_machine), admin=bool(admin)))
+        except Exception:
+            return False
+
     def _require_install_allowed(self, *, same_machine: bool = False) -> None:
         if not self.install_allowed(same_machine=same_machine):
             raise InstallsNotAllowed(
                 INSTALLS_OFF_MESSAGE,
                 hint="By default only someone at the gateway machine itself can install (or anyone, when the gateway listens on this machine alone). "
                 "An admin can turn on 'allow engine install' in Settings, or install from the machine itself with `abstractgateway apps install`.",
+            )
+
+    def _require_update_allowed(self, *, same_machine: bool = False, admin: bool = False) -> None:
+        if not self.update_allowed(same_machine=same_machine, admin=admin):
+            raise InstallsNotAllowed(
+                INSTALLS_OFF_MESSAGE,
+                hint="An admin turned off 'allow engine install' for this gateway, which also stops app updates. "
+                "Turn it back on in Settings, or update from the machine itself with `abstractgateway apps update <app>`.",
             )
 
     # -- persisted state -------------------------------------------------------
@@ -2918,7 +2944,13 @@ class AppsManager:
         return path
 
     def _install_app(self, job: Job, spec: AppSpec, version: Optional[str], phase: _Phase) -> Dict[str, Any]:
-        self._require_install_allowed(same_machine=job.same_machine)
+        if getattr(job, "admin_update", False):
+            self._require_update_allowed(same_machine=job.same_machine, admin=True)
+            if not self.installed_version(spec.id):
+                # Uninstalled since the update was queued: installing it again is an install.
+                self._require_install_allowed(same_machine=job.same_machine)
+        else:
+            self._require_install_allowed(same_machine=job.same_machine)
         job.step("resolve", f"Looking up {spec.package} on the npm registry…")
         try:
             info = self.resolve_package(spec, version, use_cache=False)
@@ -3058,8 +3090,10 @@ class AppsManager:
         same_machine: bool = False,
         with_terminal: bool = True,
         principal: Any = None,
+        admin: bool = False,
     ) -> Tuple[Job, bool]:
-        """Install (or update) an app as ONE job. A fresh install of an app with
+        """Install (or update) an app as ONE job. `admin`: the caller is an admin (the route checked);
+        an admin's update of an installed browser app follows `update_allowed`. A fresh install of an app with
         a terminal version (Code) installs the browser app AND the terminal app
         (`install_includes_terminal`), shown as the job's two `parts`; Cancel
         stops both. Nothing is started unless `launch` (CLI `--launch`)."""
@@ -3071,10 +3105,21 @@ class AppsManager:
                 update=update, version=version, principal=principal, gateway_url=gateway_url,
             )
         spec = spec_for(app_id)
-        self._require_install_allowed(same_machine=same_machine)
+        # An admin updating an app that is already installed: the update rule (any computer, unless
+        # installs were turned off); everything else (a fresh install, a reinstall): the install rule.
+        installed_now = self.installed_version(spec.id)
+        # Only forward: no version (the newest published) or one newer than the installed one; an
+        # older version, a reinstall or a fresh install keep the install rule.
+        forward = version is None or bool(installed_now and version_newer(str(version), str(installed_now)))
+        admin_update = bool(update and admin and installed_now and forward and not self.install_allowed(same_machine=same_machine))
+        if admin_update:
+            self._require_update_allowed(same_machine=same_machine, admin=True)
+        else:
+            self._require_install_allowed(same_machine=same_machine)
         tui = self.install_includes_terminal(spec.id) if (with_terminal and not update) else None
         def work(job: Job) -> Dict[str, Any]:
             job.same_machine = bool(same_machine)
+            job.admin_update = admin_update
             # The release pin applies to a FRESH install only: an installed app is never moved to an
             # older version by an install without a version (that stays "reinstall the newest").
             fresh = version is None and not update and not self.installed_version(spec.id)
@@ -4569,6 +4614,8 @@ class AppsManager:
         url = f"http://{_connect_host(self.bind_host)}:{port}/" if running and port else None
         mounted = bool(running and port and snap["status"] == "running" and self.app_mount(spec, int(port)))
         allowed = self.install_allowed(same_machine=bool((caller or {}).get("same_machine")))
+        # Updating an installed app: also an admin from any computer (`update_allowed`).
+        update_ok = self.update_allowed(same_machine=bool((caller or {}).get("same_machine")), admin=bool((caller or {}).get("admin")))
         node = node if node is not None else self.node_status()
         update_available = bool(installed and latest and version_newer(latest, installed))
         actions: List[str] = []
@@ -4580,7 +4627,7 @@ class AppsManager:
                 actions += ["open", "stop"]
             elif snap["status"] != "starting":
                 actions.append("launch")
-            if update_available and allowed:
+            if update_available and update_ok:
                 actions.append("update")
             actions.append("logs")
         blocked = None
@@ -4848,6 +4895,15 @@ def _default_install_allowed(data_dir: Path) -> Callable[..., bool]:
     return _fn
 
 
+def _default_update_allowed(data_dir: Path) -> Callable[..., bool]:
+    def _fn(*, same_machine: bool = False, admin: bool = False) -> bool:
+        from .runtime_config import resolve_allow_app_update
+
+        return bool(resolve_allow_app_update(data_dir, caller_on_this_machine=same_machine, admin=admin))
+
+    return _fn
+
+
 def get_apps_manager(data_dir: Optional[Path] = None) -> AppsManager:
     if data_dir is None:
         from .users import gateway_data_dir_from_env
@@ -4857,7 +4913,7 @@ def get_apps_manager(data_dir: Optional[Path] = None) -> AppsManager:
     with _MANAGERS_LOCK:
         m = _MANAGERS.get(key)
         if m is None:
-            m = AppsManager(Path(key), install_allowed=_default_install_allowed(Path(key)))
+            m = AppsManager(Path(key), install_allowed=_default_install_allowed(Path(key)), update_allowed=_default_update_allowed(Path(key)))
             _MANAGERS[key] = m
         return m
 

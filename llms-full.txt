@@ -631,7 +631,10 @@ your network:
   - **engine and app installs for remote admins**: `allow_engine_install`
     defaults to off on a non-loopback bind for callers on other computers.
     Someone at the gateway machine itself can still install (see
-    [Callers on this computer](#callers-on-this-computer)).
+    [Callers on this computer](#callers-on-this-computer)). One exception: an
+    admin may update a browser app the gateway already installed to a newer
+    published version from any computer, unless `allow_engine_install` was
+    stored off.
 - **`internet`**: the same bind plus an explicit acknowledgement. The gateway
   does **not** terminate TLS and does not configure your router or firewall.
   Put a TLS reverse proxy (Caddy, nginx, Traefik) or a tunnel (Cloudflare
@@ -2726,6 +2729,13 @@ another computer never counts: see
 installs (Apps page, tray). `install_policy` reports `caller_on_this_machine` and, when that rule
 decided, `source: "default_same_machine"`.
 
+Updating a browser app the gateway already installed (Code, Observer, …) to a
+newer published version follows the same setting with one addition: with no
+stored choice, an admin may update from any computer (the console's
+**Update to x.y.z** on the Apps page). A stored `false` stops updates for
+everyone; installing an app that is not installed yet, moving one to an older
+version, the desktop Assistant and the terminal apps keep the rule above.
+
 An admin changes it with
 `POST /api/gateway/admin/runtime-config {"allow_engine_install": true}`
 (`false` turns it off, `null` returns to the default). The current value and
@@ -4547,6 +4557,12 @@ machine, including one that uses its network address), and for everyone when
 the gateway listens on this machine only. A browser on another computer needs
 an admin to turn the setting on. How "at the gateway machine" is decided is
 in [configuration.md](docs/configuration.md#allow_engine_install).
+
+**Updating an installed browser app** (Code, Observer, Flow, …: **Update to x.y.z**) is also
+open to an admin signed in from any computer: it replaces an app the gateway already runs with
+a newer published version of the same package (never an older one). An admin who turns
+`allow_engine_install` off stops updates too. Installing an app that is not installed yet, the
+desktop Assistant and the terminal apps keep the rule above.
 
 ## Opening an app signed in
 
@@ -14998,7 +15014,7 @@ docker compose --env-file docker/abstractgateway-server/.env \
   -f docker/abstractgateway-server/compose.yml up -d
 ```
 
-The Compose files default to Gateway 0.27.0 for both the image tag and PyPI build version.
+The Compose files default to Gateway 0.27.1 for both the image tag and PyPI build version.
 To pin another release, set both `ABSTRACTGATEWAY_IMAGE_TAG` and `ABSTRACTGATEWAY_VERSION`
 in the env file; for the experimental NVIDIA overlay also set `ABSTRACTGATEWAY_NVIDIA_IMAGE_TAG`.
 
@@ -15276,7 +15292,7 @@ Before a version is published to PyPI, build from the checkout:
 
 ```bash
 ABSTRACTGATEWAY_INSTALL_MODE=local \
-ABSTRACTGATEWAY_IMAGE_TAG=0.27.0-local \
+ABSTRACTGATEWAY_IMAGE_TAG=0.27.1-local \
 docker compose -f docker/abstractgateway-server/compose.yml up -d --build
 ```
 
@@ -15315,6 +15331,8 @@ execution owner's local resources. See [configuration](docs/configuration.md#ope
 
 Start here: [docs/first-run.md](docs/first-run.md) on your own machine, or
 [docs/getting-started.md](docs/getting-started.md) for an explicit setup.
+
+**What's new in 0.27.1** ([CHANGELOG](CHANGELOG.md#0271---2026-12-09)): an admin signed in to the console from any computer can update the installed browser apps (Code, Observer, …) to a newer published version from the Apps page; turning `allow_engine_install` off stops it, and fresh installs keep the install rule.
 
 **What's new in 0.27.0** ([CHANGELOG](CHANGELOG.md#0270---2026-12-04)): music generation reaches any backend and model the installed plugins register, with no list kept in the gateway. `GET /api/gateway/audio/music/providers` and `/models` list every registered backend and every model it declares, with whether it is downloaded and the size of its download (MiniMax-Music3's 8-bit, 4-bit and source models); `POST /api/gateway/models/download` fetches a declared model on request. `POST /api/gateway/runs/{run_id}/music/generate` takes `music_provider` (full id or short name) and/or `music_model` and the `generate_music` node's settings by the same names; a request the layers below refuse answers 400 (409 when a stored default or the machine's state named it) with typed fields, never replaced by another backend. The response, a flow's artifacts and a failed run say what ran or why it failed, without host paths. The console's Sandbox has backend and model pickers and a Lyrics field. Pins AbstractCore 2.43.0 and AbstractRuntime 0.24.0.
 
@@ -17037,6 +17055,19 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 `python scripts/changelog.py assemble X.Y.Z` writes them here at release.
 
 ## [Unreleased]
+
+## [0.27.1] - 2026-12-09
+
+### Changed
+
+- **An admin can update the installed apps from any computer** (`runtime_config.allow_app_update_for_caller`,
+  `AppsManager.update_allowed`). The console's Apps page offers **Update to x.y.z** for Code, Observer and the
+  other browser apps to an admin signed in from another computer, and `POST /api/gateway/apps/{id}/update`
+  accepts it: an update replaces a browser app the gateway already runs with a newer published version of the
+  same package (never an older one; the desktop Assistant and the terminal apps keep the install rule). Before, only someone at the gateway machine (or every caller of a gateway listening on this machine
+  only) saw the action, so a remote admin of a VPS gateway could not update its apps. An admin who stored
+  `allow_engine_install: false` stops updates too, and installing an app that is not installed yet keeps the
+  `allow_engine_install` rule.
 
 ## [0.27.0] - 2026-12-04
 
