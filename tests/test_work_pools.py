@@ -112,8 +112,8 @@ def test_serve_flags_size_the_pools(monkeypatch) -> None:
 
     monkeypatch.setattr(wp, "configure_pools", _configure)
     with pytest.raises(SystemExit):
-        cli.main(["serve", "--pool-light", "5", "--pool-heavy", "3", "--pool-watchers", "7", "--no-tray"])
-    assert seen == {"light": 5, "heavy": 3, "watchers": 7}
+        cli.main(["serve", "--pool-light", "5", "--pool-heavy", "3", "--pool-watchers", "7", "--pool-listings", "3", "--no-tray"])
+    assert seen == {"light": 5, "heavy": 3, "watchers": 7, "listings": 3}
     seen.clear()
     with pytest.raises(SystemExit):
         cli.main(["serve", "--no-tray"])
@@ -127,5 +127,5 @@ def test_health_reports_the_pools() -> None:
 
     with TestClient(app) as client:
         body = client.get("/api/health").json()
-    assert set(body["pools"]) == {"light", "heavy", "watchers"}
+    assert set(body["pools"]) == {"light", "heavy", "watchers", "listings"}
     assert all(row["size"] >= 1 for row in body["pools"].values())

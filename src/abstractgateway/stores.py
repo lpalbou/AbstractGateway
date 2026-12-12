@@ -22,13 +22,13 @@ class GatewayStores:
     command_cursor_store: Any
 
 
-_run_index_mode: str = "verify"  # `serve --run-index trusted|verify`; verify = shadow mode for this release
+_run_index_mode: str = "trusted"  # `serve --run-index trusted|verify`; trusted by default (backlog 1195), verify re-checks every listing
 
 
 def set_run_index_mode(mode: str, *, source: str = "serve") -> None:
     """Record `serve --run-index trusted|verify` for this process (read when a store is built)."""
     global _run_index_mode
-    value = str(mode or "verify").strip().lower()
+    value = str(mode or "trusted").strip().lower()
     if value not in ("trusted", "verify"):
         raise ValueError(f"run index mode must be trusted or verify, not {mode!r}")
     _run_index_mode = value

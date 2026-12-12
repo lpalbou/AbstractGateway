@@ -143,7 +143,7 @@ def test_runs_docs_chat_migration_runs_in_the_heavy_pool(env) -> None:
     _assert_off_loop(calls, gap, "heavy")
 
 
-def test_runs_children_page_runs_in_the_heavy_pool(env) -> None:
+def test_runs_children_page_runs_in_the_listings_pool(env) -> None:
     calls = _Calls()
 
     def do(c: TestClient) -> Any:
@@ -155,10 +155,10 @@ def test_runs_children_page_runs_in_the_heavy_pool(env) -> None:
     r, gap = _drive(env, calls, do)
     assert r.status_code == 200, r.text
     assert sorted(it["run_id"] for it in r.json()["items"]) == ["child-0", "child-1", "child-2"]
-    _assert_off_loop(calls, gap, "heavy")
+    _assert_off_loop(calls, gap, "listings")
 
 
-def test_runs_shared_listing_runs_in_the_heavy_pool(env) -> None:
+def test_runs_shared_listing_runs_in_the_listings_pool(env) -> None:
     calls = _Calls()
 
     def do(c: TestClient) -> Any:
@@ -172,7 +172,7 @@ def test_runs_shared_listing_runs_in_the_heavy_pool(env) -> None:
     r, gap = _drive(env, calls, do)
     assert r.status_code == 200, r.text
     assert "parent-1" in [it["run_id"] for it in r.json()["items"]]
-    _assert_off_loop(calls, gap, "heavy")
+    _assert_off_loop(calls, gap, "listings")
 
 
 # ----------------------------------------------------------------------------- /host/*

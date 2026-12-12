@@ -13,9 +13,16 @@ behind each busy thread). The gateway now runs blocking work in three bounded po
 - ``watchers``: long waits on something outside the process: mail and feed polling,
   provider endpoints and model generation, remote probes. They hold a thread for seconds
   to minutes while mostly releasing the GIL, so they must never fill the heavy pool.
+- ``listings``: the run and automation LISTINGS (`GET /runs`, `GET /automations`), which a
+  page load asks beside its start reads (2026-12-12: four listings of other clients filled
+  the heavy pool and the app's `workspace/policy` and `discovery/tools` waited 17 s behind
+  them). They queue among themselves, never in front of a start read. Four threads: with four
+  clients each asking the conversation list, all automations, a Docs list and the archived count
+  at once (44 requests), the short listings answered in 0.6 s (median) instead of 1.1 s with two,
+  the whole set in the same 1.5 s (the work is bound by the interpreter lock, not by threads).
 
-Sizes come from `serve --pool-light N --pool-heavy N --pool-watchers N` (no environment
-variable). `off_loop(kind, fn, ...)` is the one way in: it copies the caller's context
+Sizes come from `serve --pool-light N --pool-heavy N --pool-watchers N --pool-listings N`
+(no environment variable). `off_loop(kind, fn, ...)` is the one way in: it copies the caller's context
 variables (the request principal), exactly like `asyncio.to_thread`.
 """
 
@@ -28,8 +35,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional
 
-KINDS = ("light", "heavy", "watchers")
-DEFAULT_SIZES: Dict[str, int] = {"light": 8, "heavy": 4, "watchers": 16}
+KINDS = ("light", "heavy", "watchers", "listings")
+DEFAULT_SIZES: Dict[str, int] = {"light": 8, "heavy": 4, "watchers": 16, "listings": 4}
 MAX_SIZE = 256
 
 _sizes: Dict[str, int] = dict(DEFAULT_SIZES)
@@ -61,10 +68,11 @@ def _check_size(kind: str, value: Any) -> int:
     return n
 
 
-def configure_pools(*, light: Optional[int] = None, heavy: Optional[int] = None, watchers: Optional[int] = None) -> Dict[str, int]:
+def configure_pools(*, light: Optional[int] = None, heavy: Optional[int] = None, watchers: Optional[int] = None,
+                    listings: Optional[int] = None) -> Dict[str, int]:
     """Set pool sizes (None keeps the current one). A resized pool is replaced: work already
     queued on the old one finishes there, new work goes to the new one. Returns the sizes."""
-    wanted = {"light": light, "heavy": heavy, "watchers": watchers}
+    wanted = {"light": light, "heavy": heavy, "watchers": watchers, "listings": listings}
     with _guard:
         for kind, value in wanted.items():
             if value is None:

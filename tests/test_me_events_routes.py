@@ -76,6 +76,12 @@ def test_each_principal_reads_only_their_own_stream(tmp_path: Path, monkeypatch:
         assert [e["sequence"] for e in one["events"]] == [1] and one["next_after"] == 1 and one["more"] is True
         rest = _events(client, alice, after=one["next_after"])
         assert [e["sequence"] for e in rest["events"]] == [2] and rest["more"] is False and rest["head"] == 2
+        # limit=0: the head alone, no event read (a client follows from there instead of replaying).
+        head_only = _events(client, alice, limit=0)
+        # The head only: nothing to page on (a client paging on `more` must not loop).
+        assert head_only["events"] == [] and head_only["head"] == 2 and head_only["next_after"] == 0 and head_only["more"] is False
+        assert _events(client, alice, after=1, limit=0) == {**head_only, "next_after": 1}
+        assert client.get("/api/gateway/me/events", headers=alice, params={"limit": -1}).status_code == 422
 
         # The tray channel's report lands in the caller's own stream only.
         r = client.post("/api/gateway/me/events/notifications", headers=bob, json={"channel": "tray", "outcome": "sent", "record_key": "automation:completed:a:1"})

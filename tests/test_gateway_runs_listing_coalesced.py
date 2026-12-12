@@ -41,7 +41,7 @@ def _count_listing_computations(monkeypatch: pytest.MonkeyPatch) -> dict:
     counter = {"computed": 0, "asked": 0}
     orig = gw._coalesced_runs_listing
 
-    async def spy(key, compute):
+    async def spy(key, compute, run_store=None):
         counter["asked"] += 1
 
         def counted():
@@ -51,7 +51,7 @@ def _count_listing_computations(monkeypatch: pytest.MonkeyPatch) -> dict:
             time.sleep(0.25)
             return compute()
 
-        return await orig(key, counted)
+        return await orig(key, counted, run_store)
 
     monkeypatch.setattr(gw, "_coalesced_runs_listing", spy)
     return counter
