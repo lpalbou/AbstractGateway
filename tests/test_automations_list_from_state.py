@@ -1,10 +1,11 @@
 """`GET /automations` reads each card from the controller's own state (2026-12-12: after a
 restart, 120 cards opened 120 controller ledgers and 120 occurrence runs, 3.9 to 4.7 s).
 
-Real automations on the live runner (echo target, notifications): the list answered from the
-recorded summary and attention rows equals, card for card, the list answered from the ledgers and
-runs as before (the path an automation written before the summary takes), and the recorded path
-reads no ledger and loads no occurrence run."""
+Real automations on the live runner (echo target, notifications): the list answered from each
+controller's `pending_occurrence` / `last_outcome` and `occurrence_excerpt` equals, card for card,
+the list answered from the ledgers and runs (the path an automation last changed by an older
+runtime takes), except `last_occurrence.notify`, which is `{title}` (never the body) on both, and
+the state path reads no ledger and loads no occurrence run."""
 
 from __future__ import annotations
 
@@ -88,6 +89,19 @@ def test_the_list_from_the_state_equals_the_list_from_the_ledgers(live: TestClie
     occurrence_runs = {it["last_occurrence"]["run_id"] for it in from_state["items"]}
     assert calls["latest"] == 0 and not (occurrence_runs & set(calls["loads"]))
     assert all(it["last_occurrence"]["excerpt"] for it in from_state["items"])
+    # `notify: true`: the card says it notified, with the title; the body (the whole answer) is
+    # the occurrence page's and the attention items', never the card's.
+    for it in from_state["items"]:
+        assert set(it["last_occurrence"]["notify"]) == {"title"} and it["last_occurrence"]["notify"]["title"]
+
+    # An excerpt kept for another run (the previous occurrence's, a crash before the save) is never
+    # served for this card: the card reads its own run.
+    victim = rs.load(ids[1])
+    want = {it["automation_id"]: it for it in from_state["items"]}[ids[1]]["last_occurrence"]["excerpt"]
+    victim.vars["_runtime"]["automation"]["occurrence_excerpt"] = {"run_id": "another-run", "excerpt": "stale words", "context_used_tokens": 7}
+    rs.save(victim)
+    other = {it["automation_id"]: it for it in _list(live)["items"]}[ids[1]]
+    assert other["last_occurrence"]["excerpt"] == want != "stale words" and other["context_used_tokens"] != 7
 
     # A deleted occurrence run: its words are not served any more (the excerpt is kept for that run
     # id only while the run exists), as the ledger path never served them.

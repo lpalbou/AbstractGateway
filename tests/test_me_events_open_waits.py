@@ -1,10 +1,12 @@
-"""`GET /me/events?state=open_waits&limit=0`: the waits on a person open at `head`, in one read
-(2026-12-12: the web app replayed the whole retained history, ten pages of 1,000 events, on every
-load, only to learn which questions and approvals were still open).
+"""`GET /me/waits`: the waits on a person open at `head`, in one read (2026-12-12: the web app
+replayed the whole retained history, ten pages of 1,000 events, on every load, only to learn
+which questions and approvals were still open).
 
 The answer is the runner's own record (`open_waits` in the stream state, saved after each wait
-event under its lock, stamped with `open_waits_head`) plus the wait events after that stamp: the
-same as folding the history to `head`, which these tests check against a full fold."""
+event under its lock, stamped with `open_waits_head`) plus the events after that stamp: the same
+as folding the history to `head`, which these tests check against a full fold. The runner saves
+the stamp again once more than `OPEN_WAITS_RESTAMP_AFTER` events are past it, so the fold is
+bounded; a wait stored by an older gateway gets its `since` from its raise event at the next start."""
 
 from __future__ import annotations
 
@@ -135,3 +137,56 @@ def test_a_wait_saved_between_the_two_reads_on_a_pruned_stream(tmp_path: Path, m
 
     monkeypatch.setattr(stream, "state", state_after_a_concurrent_raise)
     assert sorted(w["run_id"] for w in waits_at_head(stream)["waits"]) == ["a", "c"]
+
+
+def test_the_runner_restamps_past_the_bound_so_the_fold_stays_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Thousands of events and no wait change (a day of occurrences without a question): the
+    runner's pass saves the stamp again once more than OPEN_WAITS_RESTAMP_AFTER events are past
+    it, and `me/waits` then reads only the events after it (was: every event since the last wait
+    change, 607 ms for 10,000)."""
+    from test_events_stream_waits import _make
+
+    from abstractgateway.runner import OPEN_WAITS_RESTAMP_AFTER
+
+    runtime, wf, runner, stream, _rs, _l = _make(tmp_path)
+    rid = runtime.start(workflow=wf, actor_id="gateway", session_id="s1")
+    runner._tick_run(rid)
+    runner._drain_user_stream()
+    stamp = stream.state()["open_waits_head"]
+    for i in range(OPEN_WAITS_RESTAMP_AFTER):
+        stream.append("run.started", event_id=f"run.started:a{i}", data={"run_id": f"a{i}"})
+    runner._drain_user_stream()
+    assert stream.state()["open_waits_head"] == stamp  # within the bound: nothing written
+    stream.append("run.started", event_id="run.started:over", data={"run_id": "over"})
+    runner._drain_user_stream()
+    assert stream.state()["open_waits_head"] == stream.head()
+    reads: List[int] = []
+    real = stream.read
+    monkeypatch.setattr(stream, "read", lambda **kw: (reads.append(kw.get("after")), real(**kw))[1])
+    snap = waits_at_head(stream)
+    assert reads == [] and [w["run_id"] for w in snap["waits"]] == _full_fold(stream) == [rid]
+
+
+def test_a_wait_stored_by_an_older_gateway_gets_its_since_at_the_next_start(tmp_path: Path) -> None:
+    """0.29.0 stored the open waits without `since`. A start fills it from the wait's raise event
+    while the stream still holds it; past retention it stays null (documented)."""
+    from test_events_stream_waits import _make
+
+    from abstractgateway.runner import GatewayRunner
+
+    runtime, wf, runner, stream, _rs, _l = _make(tmp_path)
+    rid = runtime.start(workflow=wf, actor_id="gateway", session_id="s1")
+    runner._tick_run(rid)
+    runner._drain_user_stream()
+    raised = [e for e in stream.read(after=0, limit=100) if e["type"] == "attention.raised"]
+    assert len(raised) == 1
+    state = stream.state()
+    state["open_waits"][rid].pop("since")  # as 0.29.0 wrote it
+    state.pop("open_waits_head")
+    stream.set_state(state)
+    runner2 = GatewayRunner(base_dir=tmp_path, host=runner._host, enable=False)
+    runner2.attach_user_stream(stream)
+    runner2._drain_user_stream()  # the start's repair
+    assert stream.state()["open_waits"][rid]["since"] == raised[0]["time"]
+    (w,) = waits_at_head(stream)["waits"]
+    assert w["run_id"] == rid and w["since"] == raised[0]["time"]

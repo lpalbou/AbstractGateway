@@ -7851,12 +7851,15 @@ curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0"   # {..., events: 
 
 `{head, waits: [{run_id, session_id, wait_key, step_id, kind: question|approval, wait_kind,
 record_key, prompt_ref, since}]}`: the waits on you still open at `head` (a question or an approval
-waiting on any of your runs, conversations and automations alike), oldest first; `since` is the
-time of the wait's `attention.raised` event. It is what folding the stream's `attention.raised` /
-`attention.seen` events up to `head` gives, answered from the runner's own record of the open
-waits plus the few events after it, in one read: show them, then follow
-`/me/events/stream?after=<head>` for what changes. A gateway without this route (0.29.0 and
-earlier) answers `404`; a client then reads the history from `after=0`.
+waiting on any of your runs, conversations and automations alike), oldest first. `since` is the
+time of the wait's `attention.raised` event; it is `null` for a wait raised under 0.29.0 or
+earlier whose event left the stream (retention) before the gateway was updated. It is what
+folding the stream's `attention.raised` / `attention.seen` events up to `head` gives, answered
+from the runner's own record of the open waits plus the events after that record: the runner
+saves the record again once more than 256 events are past it, so a read folds at most about 256
+events: show them, then follow `/me/events/stream?after=<head>` for what changes. A gateway
+without this route (0.29.0 and earlier) answers `404`; a client then reads the history from
+`after=0`.
 
 ```bash
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/waits"
@@ -13782,6 +13785,10 @@ earlier gateway (created-order `auto1:` cursors) is refused with 422
  "session_kind": "automation"}
 ```
 
+- `last_occurrence` is the newest occurrence as a card shows it: `excerpt` is the first 280
+  characters of its answer (empty once its run is deleted), `notify` is `{title}` when it
+  notified you and `null` when it was quiet. The notification's body is served whole by the
+  occurrence page (`GET /automations/{id}/occurrences`, `notify`) and the attention items.
 - `workspace_root` is the automation's folder, the same value as
   `definition.workspace_root` (an older scheduled run shows its own folder
   when it has one).

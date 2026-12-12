@@ -1804,12 +1804,15 @@ curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0"   # {..., events: 
 
 `{head, waits: [{run_id, session_id, wait_key, step_id, kind: question|approval, wait_kind,
 record_key, prompt_ref, since}]}`: the waits on you still open at `head` (a question or an approval
-waiting on any of your runs, conversations and automations alike), oldest first; `since` is the
-time of the wait's `attention.raised` event. It is what folding the stream's `attention.raised` /
-`attention.seen` events up to `head` gives, answered from the runner's own record of the open
-waits plus the few events after it, in one read: show them, then follow
-`/me/events/stream?after=<head>` for what changes. A gateway without this route (0.29.0 and
-earlier) answers `404`; a client then reads the history from `after=0`.
+waiting on any of your runs, conversations and automations alike), oldest first. `since` is the
+time of the wait's `attention.raised` event; it is `null` for a wait raised under 0.29.0 or
+earlier whose event left the stream (retention) before the gateway was updated. It is what
+folding the stream's `attention.raised` / `attention.seen` events up to `head` gives, answered
+from the runner's own record of the open waits plus the events after that record: the runner
+saves the record again once more than 256 events are past it, so a read folds at most about 256
+events: show them, then follow `/me/events/stream?after=<head>` for what changes. A gateway
+without this route (0.29.0 and earlier) answers `404`; a client then reads the history from
+`after=0`.
 
 ```bash
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/waits"

@@ -254,7 +254,7 @@ def test_automations_read_the_seen_cursors_once_and_stay_exact(client: TestClien
     reads: List[int] = []
     real = AttentionPreferenceStore._read
     monkeypatch.setattr(AttentionPreferenceStore, "_read", lambda self: (reads.append(1), real(self))[1])
-    monkeypatch.setattr(R, "_unseen_items", lambda svc, aid, seen, latest, rows=None: [])
+    monkeypatch.setattr(R, "_unseen_items", lambda svc, aid, seen, latest: [])
     R._LIST_MEMO.clear()
     body = client.get("/api/gateway/automations?limit=200", headers=HEADERS).json()
     assert len(reads) == 1, len(reads)  # was one per row

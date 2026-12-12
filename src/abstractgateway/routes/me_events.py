@@ -168,7 +168,7 @@ async def sse_frames(
                 return
             if dirty.is_set():
                 dirty.clear()
-                token = await off_loop("light", stream.change_token)
+                token = await off_loop("light", stream.head)
                 events = await off_loop("light", stream.read, after=cursor, limit=BATCH)
                 if events:
                     cursor = int(events[-1]["sequence"])
@@ -186,8 +186,8 @@ async def sse_frames(
             try:
                 await asyncio.wait_for(dirty.wait(), timeout=min(float(poll_s), float(heartbeat_s)))
             except asyncio.TimeoutError:
-                # Another process may have appended: one stat decides whether to read.
-                if await off_loop("light", stream.change_token) != token:
+                # Another process may have appended: the head decides whether to read.
+                if await off_loop("light", stream.head) != token:
                     dirty.set()
     finally:
         off()

@@ -269,6 +269,9 @@ class UserEventStream:
         return [to_cloudevent(r) for r in self.inbox.read(after_seq=max(0, int(after)), stream=self.name, limit=max(1, int(limit)))]
 
     def head(self) -> int:
+        """The newest sequence; it moves on every append, by any process (the inbox reads it from
+        its index, completed from the event files past it; 0.05 ms): a reader that waits on
+        another process's appends compares it."""
         return int(self.inbox.head_seq())
 
     def index_event_ids(self) -> Dict[str, int]:
@@ -290,11 +293,6 @@ class UserEventStream:
                 out.append(rows[0])
         return out
 
-    def change_token(self) -> Tuple[int, int]:
-        """Moves on every append, by any process: the stream's head (the inbox reads it from its
-        index, completed from the event files past it; 0.05 ms)."""
-        return (int(self.head()), 0)
-
     def state(self) -> Dict[str, Any]:
         return self.inbox.stream_state(self.name)
 
@@ -312,7 +310,7 @@ _STREAMS_LOCK = threading.Lock()
 
 def stream_for(data_dir: Path, tenant: Any, user: Any) -> UserEventStream:
     """The process-wide object of a stream (shared by writers and SSE readers, so an append wakes
-    the readers in this process at once; other processes are seen through `change_token`)."""
+    the readers in this process at once; other processes are seen through `head`)."""
     t, u = stream_principal(tenant, user)
     key = (str(Path(data_dir).expanduser().resolve()), t, u)
     with _STREAMS_LOCK:
@@ -883,6 +881,18 @@ def _wait_event_id(prefix: str, item: Mapping[str, Any]) -> str:
     return f"{prefix}:{item['run_id']}:{item['wait_key']}:{item['step_id']}"
 
 
+def wait_raised_times(stream: UserEventStream, items: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """`{run_id: time}` of these waits' `attention.raised` events still in the stream (one read of
+    the index, one event file per hit); a pruned one is absent."""
+    ids: Dict[str, str] = {}
+    for w in items:
+        try:
+            ids[_wait_event_id("attention.raised", w)] = str(w["run_id"])
+        except KeyError:
+            continue
+    return {ids[e["id"]]: e.get("time") for e in stream.events_by_ids(list(ids)) if e.get("id") in ids}
+
+
 def record_wait_raised(stream: UserEventStream, item: Mapping[str, Any], *, session_id: Optional[str]) -> bool:
     """`attention.raised {kind: approval|question, run_id, session_id, wait_key, step_id,
     record_key, prompt_ref}`: the client fetches the prompt (and the calls awaiting approval) from
@@ -989,11 +999,15 @@ def waits_at_head(stream: "UserEventStream") -> Dict[str, Any]:
     (`GET /me/waits`).
 
     From the stream state the runner keeps (`open_waits`, written under its waits lock after the
-    wait event it records, stamped with `open_waits_head`, the sequence it includes) plus the wait
+    wait event it records, stamped with `open_waits_head`, the sequence it includes) plus the
     events after that stamp up to `head`. Exactly what folding the history to `head` gives, in one
-    state read and usually no event read. `since` is the `attention.raised` event's time either
-    way. A state without a stamp (a runner of 0.29.0) is folded from the start of the retained
-    stream once more (the runner stamps it at its next start or wait change)."""
+    state read and a read of the events past the stamp: at most `runner.OPEN_WAITS_RESTAMP_AFTER`
+    (256) plus those appended since the runner's last pass, which saves the stamp again past that
+    bound. `since` is the `attention.raised` event's time either way; it is null for a wait
+    raised under AbstractGateway 0.29.0 or earlier whose raise event was pruned from the stream
+    before the runner's start (a start fills it from the event while the event is retained). A
+    state without a stamp (a runner of 0.29.0) is folded from the start of the retained stream
+    (the runner stamps it at its next start)."""
     # The state FIRST, then the head: every wait event the state includes is at or below the
     # head read after it, and any later one is folded below (or arrives on the stream).
     state = stream.state()
