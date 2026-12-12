@@ -974,15 +974,26 @@ def _start_model_host(args: argparse.Namespace, *, data_dir: Any, process_label:
     else:
         ceiling = int(float(gb) * 1e9) if float(gb) > 0 else None
     nice = getattr(args, "model_host_nice", None)
-    sup = model_host.start(data_dir, memory_ceiling_bytes=ceiling,
-                           nice=model_host.DEFAULT_NICE if nice is None else int(nice), process_label=process_label)
-    snap = sup.snapshot()
     limit = f"{ceiling / 1e9:.1f} GB" if ceiling else "none"
-    if snap.get("state") == "up":
-        return (f"[INFO] model host: models run in child process {snap.get('pid')} (memory ceiling {limit}, "
-                f"nice {sup.nice}); a crash there is restarted and recorded in {data_dir / 'incidents'}")
-    return (f"[ERROR] model host: the child process did not start ({snap.get('last_error')}); model requests fail "
-            f"until it does (it is retried with backoff). Log: {sup.log_path}")
+
+    def _banner(sup: Any) -> str:
+        snap = sup.snapshot()
+        if snap.get("state") == "up":
+            return (f"[INFO] model host: models run in child process {snap.get('pid')} (memory ceiling {limit}, "
+                    f"nice {sup.nice}); a crash there is restarted and recorded in {data_dir / 'incidents'}")
+        return (f"[ERROR] model host: the child process did not start ({snap.get('last_error')}); model requests fail "
+                f"until it does (it is retried with backoff). Log: {sup.log_path}")
+
+    # `serve` does not wait for the child's readiness line (0.45 s of idle time before the routes
+    # were even imported): it goes on starting; a model request waits for the child; the banner
+    # line is printed when the child is ready. The split `runner` waits, as before.
+    wait = process_label != "serve"
+    sup = model_host.start(data_dir, memory_ceiling_bytes=ceiling,
+                           nice=model_host.DEFAULT_NICE if nice is None else int(nice), process_label=process_label,
+                           wait_ready=wait, on_ready=None if wait else (lambda s: _stderr(_banner(s))))
+    if not wait:
+        return None
+    return _banner(sup)
 
 
 def main(argv: list[str] | None = None) -> None:

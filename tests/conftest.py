@@ -985,9 +985,13 @@ def _each_test_compiles_its_own_bundles() -> None:
     registers their workflows deferred (`_compiled_here`). A test starts like a new process: its first
     host compiles its bundle files for real, whatever an earlier test compiled."""
     import abstractgateway.hosts.bundle_host as _bh
+    import abstractgateway.hosts.compile_verdicts as _cv
 
     with _bh._compiled_here_lock:
         _bh._compiled_here.clear()
+    # The verdicts kept on disk for the next process live in each test's own data dir; forget the
+    # ones an earlier test loaded.
+    _cv.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

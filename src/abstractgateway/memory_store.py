@@ -246,8 +246,49 @@ def memory_store_exists(config: GatewayMemoryStoreConfig) -> bool:
     return Path(config.path).exists()
 
 
-def memory_backend_unavailable_reason(backend: str) -> Optional[str]:
-    """Return a human-readable reason when the selected AbstractMemory backend is unavailable."""
+# `import lancedb` (pyarrow, lance) costs 1-2 s of CPU the first time in a process, and the gateway's
+# capability answer (`GET /discovery/capabilities`, which every app reads before its first turn) used
+# to pay it on its first read after a restart: 2.1 s of its 2.3 s. That answer now checks the package
+# without importing it (`import_check=False`): not installed -> said at once; installed -> available,
+# unless an import in this process failed (a broken install: opening a memory store imports it and
+# fails with the reason), which every later answer then reports. The import itself is left to the
+# first real use of the store, so a gateway that never opens one never pays for it.
+_lancedb_import_error: Optional[str] = None
+
+
+def _lancedb_import_reason(error: Any) -> str:
+    return (
+        "Memory backend 'lancedb' requires the `lancedb` package. "
+        "Install/repair with `pip install abstractgateway` or `pip install AbstractMemory[lancedb]`. "
+        f"Import error: {error}"
+    )
+
+
+def _lancedb_unavailable_without_import() -> Optional[str]:
+    """What `import lancedb` would say, without paying for it on this thread."""
+    import importlib.util
+    import sys
+
+    if _lancedb_import_error is not None:
+        return _lancedb_import_error
+    if sys.modules.get("lancedb") is not None:
+        return None
+    try:
+        spec = importlib.util.find_spec("lancedb")
+    except Exception as e:  # noqa: BLE001 - a broken package entry: the import says why
+        return _lancedb_import_reason(e)
+    if spec is None:
+        return _lancedb_import_reason("No module named 'lancedb'")
+    return None
+
+
+def memory_backend_unavailable_reason(backend: str, *, import_check: bool = True) -> Optional[str]:
+    """Return a human-readable reason when the selected AbstractMemory backend is unavailable.
+
+    `import_check=False` (the capability answer): a lancedb that is installed counts as available
+    without importing it here, unless an import in this process failed (see
+    `_lancedb_unavailable_without_import`); opening a store (`_memory_store_class`) always imports it."""
+    global _lancedb_import_error
 
     resolved_backend = _normalize_backend(backend)
     class_name = _BACKEND_CLASS_NAMES[resolved_backend]
@@ -279,14 +320,14 @@ def memory_backend_unavailable_reason(backend: str) -> Optional[str]:
         )
 
     if resolved_backend == "lancedb":
+        if not import_check:
+            return _lancedb_unavailable_without_import()
         try:
             import lancedb  # noqa: F401
         except Exception as e:
-            return (
-                "Memory backend 'lancedb' requires the `lancedb` package. "
-                "Install/repair with `pip install abstractgateway` or `pip install AbstractMemory[lancedb]`. "
-                f"Import error: {e}"
-            )
+            _lancedb_import_error = _lancedb_import_reason(e)
+            return _lancedb_import_error
+        _lancedb_import_error = None
 
     return None
 

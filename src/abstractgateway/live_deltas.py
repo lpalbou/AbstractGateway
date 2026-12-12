@@ -150,7 +150,9 @@ _role_lock = threading.Lock()
 # 0.24.0: `AbstractCoreDiscoveryFacade.resolve_capability_selection` (the music route's text-field check and the
 #         saved-default warning: probed below); music listings carry `declared_models[].download` and a typed
 #         `error_details`, an unload refusal is `ok: false` with `reason` (behaviours: version-gated below).
-ABSTRACTRUNTIME_FLOOR = "0.24.0"
+# 0.24.1: a copied, restored or moved run folder is parsed again once, not at every start (the run store saves
+#         the fields it read again: behaviour, version-gated below).
+ABSTRACTRUNTIME_FLOOR = "0.24.1"
 
 
 def _installed_runtime_version() -> str:
@@ -1112,7 +1114,8 @@ def require_runtime_features(runtime: Any) -> None:
             "two runs of one workflow working at the same moment can finish with each other's node outputs or "
             "variables), refused music requests answered as the caller's error (AbstractRuntime 0.23.0), and music "
             "models listed with their download state and size, typed listing failures and unload refusals "
-            f"(AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
+            "(AbstractRuntime 0.24.0), and a run folder that was copied, restored or moved read again once "
+            f"instead of at every start (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
         )
     if installed != "unknown" and _version_tuple(installed) < _version_tuple("0.22.0"):
         missing.append(

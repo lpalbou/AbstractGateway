@@ -261,7 +261,14 @@ browser on this computer from one elsewhere on the network
   wait for it; requests await the build, and a request that reaches a service still being built
   answers `503 service_starting` with `Retry-After: 1`. A bundle file is compiled once per process:
   the first runtime that reads it compiles it, every other runtime compiles a workflow's node
-  handlers the first time it is used (`hosts/bundle_host.py`). `serve --gc-tuning on` raises the
+  handlers the first time it is used (`hosts/bundle_host.py`). Whether each file compiled is kept
+  for the next process (`<data dir>/cache/workflow_compile_verdicts.json`, `hosts/compile_verdicts.py`,
+  keyed by the file's path and content (SHA-256) and by the compiler: the Python version and the versions of
+  the packages the compile path imports, see troubleshooting), so after a restart the first runtime compiles only
+  what changed; a recorded workflow that fails at its first use drops its record. The run store's indexes are warmed on
+  their own thread once a service is built (`stores.warm_json_run_store_in_background`), not inside
+  the build. The boot's warm-up of every account's runtime lets a person's own build go first (and the requests waiting for the gateway to start), visits the accounts with the most recent browser activity first, and while it runs, every runtime gets each bundle file's flows from the first one's copy (`share_flow_json`). `serve` does not wait for the model host child to say it is ready before importing its routes; a model request waits for it. A bearer token is checked as before, on its caller's own request (the loopback rule with that caller's address, the cache, the shared operator token), except the registry scan (one PBKDF2 per account), which runs in its own pool of two threads (`gw-auth-scan`), never on the event loop or in `light`; requests share a scan only for the same token and the same registry file.
+  `GET /me` says whether the caller's runtime is ready (`runtime`). `serve --gc-tuning on` raises the
   garbage collector's thresholds when the boot starts and freezes the objects the boot built once
   it is done.
 - **Reading only what changed**: run listings come from AbstractRuntime's run index

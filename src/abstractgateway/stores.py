@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,3 +142,53 @@ def warm_json_run_store(stores: GatewayStores) -> None:
     started = time.perf_counter()
     inner.warm_session_index()
     logger.info("run store session index warmed in %.2fs (%s)", time.perf_counter() - started, stores.base_dir)
+
+
+# Warms started by `warm_json_run_store_in_background` (a service build), newest last; finished ones are
+# dropped at the next start. Read by `wait_for_run_store_warms` (tests, a caller that needs them done).
+_warm_threads: list[threading.Thread] = []
+_warm_threads_lock = threading.Lock()
+
+
+def warm_json_run_store_in_background(stores: GatewayStores) -> threading.Thread:
+    """`warm_json_run_store` on its own daemon thread, so a service build does not wait for the scan.
+
+    The scan (1.3-1.6 s at 15,600 runs on the measuring machine, a quarter of the operator's runtime build)
+    used to run inside the build, and every request of that person waited for it, the workflow
+    catalog included, which never reads the runs. The store's indexes are lazy and locked (a listing
+    that arrives first builds them itself, the warm then finds them built), so warming them beside the
+    first requests changes no answer: it only moves the scan off the build."""
+    inner = stores.run_store.inner
+    from abstractruntime import JsonFileRunStore
+
+    if not isinstance(inner, JsonFileRunStore):
+        raise TypeError(f"warm_json_run_store needs a JSON file run store, got {type(inner).__name__}")
+
+    def _run() -> None:
+        try:
+            warm_json_run_store(stores)
+        except Exception:  # noqa: BLE001 - an optimisation: the first listing builds the indexes itself
+            logger.warning("run store index warm failed (%s); the first listing builds it", stores.base_dir, exc_info=True)
+
+    t = threading.Thread(target=_run, name="run-store-warm", daemon=True)
+    with _warm_threads_lock:
+        _warm_threads[:] = [w for w in _warm_threads if w.is_alive()]
+        _warm_threads.append(t)
+    t.start()
+    return t
+
+
+def run_store_warms_in_progress() -> int:
+    """How many background warms are still scanning (the boot's rehydration waits for them)."""
+    with _warm_threads_lock:
+        return sum(1 for t in _warm_threads if t.is_alive())
+
+
+def wait_for_run_store_warms(timeout_s: float = 60.0) -> bool:
+    """Wait for every background warm started so far; True when all are done."""
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    with _warm_threads_lock:
+        pending = list(_warm_threads)
+    for t in pending:
+        t.join(timeout=max(0.0, deadline - time.monotonic()))
+    return not any(t.is_alive() for t in pending)

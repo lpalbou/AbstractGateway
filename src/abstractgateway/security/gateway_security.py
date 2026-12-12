@@ -593,6 +593,30 @@ class _AuthLockoutTracker:
                 self._state.pop(ip, None)
 
 
+_auth_scan_pool_lock = threading.Lock()
+_auth_scan_executor: Any = None
+
+
+def _auth_scan_pool(workers: int) -> Any:
+    """The bearer-token registry scans' own pool (see GatewaySecurityMiddleware): never `light`.
+    It stops with the other pools (`work_pools.shutdown_all`: queued scans cancelled, threads
+    joined within the same bound); a pool already stopped is replaced on the next use."""
+    global _auth_scan_executor
+    with _auth_scan_pool_lock:
+        if _auth_scan_executor is None or getattr(_auth_scan_executor, "_shutdown", False):
+            from concurrent.futures import ThreadPoolExecutor
+
+            from ..work_pools import register_extra_pool
+
+            _auth_scan_executor = ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix="gw-auth-scan")
+            register_extra_pool("auth-scan", _auth_scan_executor)
+        return _auth_scan_executor
+
+
+class _ScanCancelled(Exception):
+    """The token's registry scan was cancelled because the gateway is stopping."""
+
+
 class GatewaySecurityMiddleware:
     """ASGI middleware to secure /api/gateway/* endpoints."""
 
@@ -914,7 +938,13 @@ class GatewaySecurityMiddleware:
                 principal = dataclasses.replace(rec.to_principal(token_fingerprint_value=key_item.fingerprint),
                                                 source="openai-key")
         elif token:
-            principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
+            try:
+                principal = await self._authenticate_token_off_loop(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
+            except _ScanCancelled:
+                await self._send_json(send, status=503, payload={"error": {
+                    "message": "The gateway is stopping; try again in a moment.", "type": "server_error", "param": None,
+                    "code": "gateway_stopping"}}, headers=[(b"retry-after", b"1")])
+                return
         if token and principal is None and named is None:
             wait = self._lockouts.check_locked(ip)
             if wait:
@@ -1094,69 +1124,181 @@ class GatewaySecurityMiddleware:
         except Exception:
             return ("unreadable",)
 
-    def _authenticate_token(self, token: str, *, peer_ip: Optional[str] = None, scope: Optional[dict] = None) -> Optional[GatewayPrincipal]:
+    # ---------------------------------------------------------------- bearer tokens
+    #
+    # HEAD answered a bearer token in one synchronous function ON the event loop: the ephemeral
+    # loopback rule (this caller's socket peer and scope), the cache of successful checks (keyed by
+    # the token's SHA-256 and the registry file's identity), the registry scan (one PBKDF2-SHA256
+    # of 260,000 iterations per account until the owner is found: 0.12 s each, 1.2 s for the ninth
+    # account, during which the whole gateway stood still), then the shared operator token.
+    #
+    # The same steps, in the same order, now run like this (`_authenticate_token_off_loop`):
+    # - everything that depends on the caller (the ephemeral rule with ITS peer and scope, the
+    #   cache read with the registry identity IT observes, the shared operator token) runs on that
+    #   caller's own request, on the loop, exactly as on HEAD (`_token_before_registry`,
+    #   `_token_cache_hit`, `_token_after_registry`);
+    # - only the registry scan runs in a thread (`_token_registry_scan`): a pure function of the
+    #   token and the registry file, with no input from any request. It returns the principal and
+    #   the registry identity it read (read again if the file changed during the scan);
+    # - concurrent requests share a scan only when they present the same token AND observed the
+    #   same registry identity on arrival: a request that arrives after an account was disabled
+    #   (the file changed) never joins a scan that started before;
+    # - scans run in their own pool of `AUTH_SCAN_WORKERS` threads, never the `light` pool: a flood
+    #   of unknown tokens queues there (PBKDF2 releases the GIL: at most that many cores) while
+    #   sign-ins, `/me` and streams keep their pool.
+    # `_authenticate_token` (synchronous) is the same composition without the thread, for callers
+    # that are not on the loop.
+
+    AUTH_SCAN_WORKERS = 2
+
+    def _token_user_auth(self) -> bool:
+        return bool(self._policy.user_auth_enabled or gateway_user_auth_enabled())
+
+    def _token_before_registry(
+        self, token: str, *, peer_ip: Optional[str] = None, scope: Optional[dict] = None
+    ) -> Tuple[bool, Optional[GatewayPrincipal]]:
+        """(True, answer) when this caller's token is decided without the registry: empty, or an
+        ephemeral loopback token presented by a loopback peer (HEAD's first step, unchanged:
+        depends on THIS caller's peer and scope, so it is never shared). Else (False, None)."""
         if not token:
-            return None
+            return True, None
         # Ephemeral loopback token (tray helper): checked FIRST and never
         # cached — the cache is keyed on the token alone and a cached hit
         # would answer for a non-loopback peer later. Cheap (hmac compare),
         # so it also spares the PBKDF2 registry scan under user auth.
         ephemeral = ephemeral_loopback_identity(token, peer_ip=peer_ip) if peer_ip is not None else None
-        if ephemeral is not None:
-            import dataclasses
+        if ephemeral is None:
+            return False, None
+        import dataclasses
 
-            label, bound = ephemeral
-            if label == LOCAL_TERMINAL_LABEL:
-                # The local terminal credential: straight from this computer
-                # only, and as the account is now (LOCAL_TERMINAL_LABEL).
-                if scope is None or bound is None or not self._direct_from_this_machine(scope):
-                    return None
+        label, bound = ephemeral
+        if label == LOCAL_TERMINAL_LABEL:
+            # The local terminal credential: straight from this computer
+            # only, and as the account is now (LOCAL_TERMINAL_LABEL).
+            if scope is None or bound is None or not self._direct_from_this_machine(scope):
+                return True, None
+            live = self._active_account(bound)
+            if live is None:
+                return True, None
+            return True, dataclasses.replace(live, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
+        if bound is not None:
+            # A terminal app opened for a signed-in caller (apps_manager
+            # launch-tui): that caller's own identity, never more, AS THE ACCOUNT IS NOW
+            # (security review 2026-11-29): archived, disabled or gone -> refused; its roles
+            # and scopes from the current record, not from when the window was opened. The
+            # operator's shared token has no account record: its identity is kept.
+            if getattr(bound, "source", "") not in OPERATOR_SOURCES:
                 live = self._active_account(bound)
                 if live is None:
-                    return None
-                return dataclasses.replace(live, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
-            if bound is not None:
-                # A terminal app opened for a signed-in caller (apps_manager
-                # launch-tui): that caller's own identity, never more, AS THE ACCOUNT IS NOW
-                # (security review 2026-11-29): archived, disabled or gone -> refused; its roles
-                # and scopes from the current record, not from when the window was opened. The
-                # operator's shared token has no account record: its identity is kept.
-                if getattr(bound, "source", "") not in OPERATOR_SOURCES:
-                    live = self._active_account(bound)
-                    if live is None:
-                        return None
-                    bound = live
-                return dataclasses.replace(bound, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
-            # Same identity as the operator (one operator, one world), but the
-            # audit log must be able to tell the desktop helper from a human.
-            return dataclasses.replace(
-                local_admin_principal(token_fingerprint=token_fingerprint(token)),
-                source=TRAY_SOURCE,
-            )
-        user_auth = self._policy.user_auth_enabled or gateway_user_auth_enabled()
-        cache_key = hashlib.sha256(str(token).encode("utf-8", errors="ignore")).hexdigest()
-        registry_id = self._registry_file_identity() if user_auth else ("no-user-auth",)
+                    return True, None
+                bound = live
+            return True, dataclasses.replace(bound, token_fingerprint=token_fingerprint(token), source=f"loopback-ephemeral:{label}")
+        # Same identity as the operator (one operator, one world), but the
+        # audit log must be able to tell the desktop helper from a human.
+        return True, dataclasses.replace(
+            local_admin_principal(token_fingerprint=token_fingerprint(token)),
+            source=TRAY_SOURCE,
+        )
+
+    def _token_registry_id(self) -> tuple:
+        return self._registry_file_identity() if self._token_user_auth() else ("no-user-auth",)
+
+    def _token_cache_hit(self, token: str, registry_id: tuple) -> Optional[GatewayPrincipal]:
         cache = getattr(self, "_auth_cache", None)
         if cache is None:
-            cache = {}
-            self._auth_cache = cache
-        hit = cache.get(cache_key)
+            return None
+        hit = cache.get(hashlib.sha256(str(token).encode("utf-8", errors="ignore")).hexdigest())
         if hit is not None and hit[0] == registry_id:
             return hit[1]
+        return None
 
-        principal: Optional[GatewayPrincipal] = None
-        try:
-            if user_auth:
+    def _token_registry_scan(self, token: str) -> Tuple[Optional[GatewayPrincipal], Optional[tuple]]:
+        """THE shared, threaded step: the token against the account registry (PBKDF2 per account).
+        Depends on the token and the registry file only. Returns (principal or None, the registry
+        identity the answer was read under), or identity None when the file kept changing."""
+        for _ in range(3):
+            before = self._registry_file_identity()
+            principal: Optional[GatewayPrincipal] = None
+            try:
                 principal = GatewayUserRegistry().authenticate(token)
-        except Exception as e:
-            logger.warning("Gateway user registry auth failed: %s", e)
+            except Exception as e:
+                logger.warning("Gateway user registry auth failed: %s", e)
+            if self._registry_file_identity() == before:
+                return principal, before
+        return principal, None
+
+    def _token_after_registry(
+        self, token: str, principal: Optional[GatewayPrincipal], registry_id: Optional[tuple]
+    ) -> Optional[GatewayPrincipal]:
+        """HEAD's last steps, on the caller's own request: the shared operator token, then the
+        cache of successful checks (under the registry identity the answer was read under)."""
         if principal is None and self._token_valid(token):
             principal = local_admin_principal(token_fingerprint=token_fingerprint(token))
-        if principal is not None:
+        if principal is not None and registry_id is not None:
+            cache = getattr(self, "_auth_cache", None)
+            if cache is None:
+                cache = {}
+                self._auth_cache = cache
             if len(cache) >= self._AUTH_CACHE_MAX:
                 cache.clear()  # tiny cardinality in practice; simplest bound
-            cache[cache_key] = (registry_id, principal)
+            cache[hashlib.sha256(str(token).encode("utf-8", errors="ignore")).hexdigest()] = (registry_id, principal)
         return principal
+
+    def _authenticate_token(self, token: str, *, peer_ip: Optional[str] = None, scope: Optional[dict] = None) -> Optional[GatewayPrincipal]:
+        """The principal a bearer token names, or None (synchronous: not for the event loop)."""
+        decided, principal = self._token_before_registry(token, peer_ip=peer_ip, scope=scope)
+        if decided:
+            return principal
+        registry_id = self._token_registry_id()
+        hit = self._token_cache_hit(token, registry_id)
+        if hit is not None:
+            return hit
+        scanned: Optional[GatewayPrincipal] = None
+        if self._token_user_auth():
+            scanned, registry_id = self._token_registry_scan(token)
+        return self._token_after_registry(token, scanned, registry_id)
+
+    async def _authenticate_token_off_loop(
+        self, token: str, *, peer_ip: Optional[str] = None, scope: Optional[dict] = None
+    ) -> Optional[GatewayPrincipal]:
+        """`_authenticate_token` for a request handled ON the event loop (see the block above):
+        only the registry scan leaves the loop, and only it is shared."""
+        decided, principal = self._token_before_registry(token, peer_ip=peer_ip, scope=scope)
+        if decided:
+            return principal
+        registry_id = self._token_registry_id()
+        hit = self._token_cache_hit(token, registry_id)
+        if hit is not None:
+            return hit
+        if not self._token_user_auth():
+            return self._token_after_registry(token, None, registry_id)
+        key = (hashlib.sha256(str(token).encode("utf-8", errors="ignore")).hexdigest(), registry_id)
+        inflight = getattr(self, "_auth_inflight", None)
+        if inflight is None:
+            inflight = {}
+            self._auth_inflight = inflight
+        fut = inflight.get(key)
+        if fut is None:
+            loop = asyncio.get_running_loop()
+            fut = loop.run_in_executor(_auth_scan_pool(self.AUTH_SCAN_WORKERS), self._token_registry_scan, token)
+            inflight[key] = fut
+
+            def _done(f: "asyncio.Future[Any]", k: tuple = key) -> None:
+                if inflight.get(k) is f:
+                    inflight.pop(k, None)
+                if not f.cancelled():
+                    f.exception()  # consumed even when every waiter went away
+
+            fut.add_done_callback(_done)
+        # One disconnected client must not cancel the scan another request waits for.
+        try:
+            scanned, read_id = await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            if fut.cancelled():
+                # Not this request: its scan, cancelled by the pools' stop (`work_pools.shutdown_all`).
+                raise _ScanCancelled() from None
+            raise
+        return self._token_after_registry(token, scanned, read_id)
 
     def _authenticate_session_cookie(self, cookie_header: Optional[str]) -> Optional[tuple[GatewayPrincipal, str]]:
         session_id = gateway_session_id_from_cookie_header(cookie_header)
@@ -1477,7 +1619,12 @@ class GatewaySecurityMiddleware:
                         token = ""
                 if token:
                     presented_token_fp = _sha256_hex(token)[:12]
-                    principal = self._authenticate_token(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
+                    try:
+                        principal = await self._authenticate_token_off_loop(token, peer_ip=self._socket_peer_ip(scope), scope=scope)
+                    except _ScanCancelled:
+                        await self._reject(_send_wrapped, status=503, detail="The gateway is stopping; try again in a moment.",
+                                           headers=[(b"retry-after", b"1")])
+                        return
                 else:
                     session_auth = self._authenticate_session_header(
                         self._header(scope, gateway_session_header_name())
