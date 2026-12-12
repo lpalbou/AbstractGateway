@@ -5,8 +5,9 @@
   `{head, waits: [{run_id, session_id, wait_key, step_id, kind, wait_kind, record_key, prompt_ref, since}]}`. It is
   the runner's own record of the open waits (kept in the stream state as it records each wait event, now stamped
   with the sequence it includes) plus the events after that stamp: the same as folding the history to `head`
-  (checked against a full fold). The runner saves the stamp again once more than 256 events
-  (`OPEN_WAITS_RESTAMP_AFTER`) are past it, so a read folds at most about 256 events (measured before this bound:
+  (checked against a full fold). The runner stamps the stream at its start (a new stream included) and saves the
+  stamp again once more than 256 events (`OPEN_WAITS_RESTAMP_AFTER`) are past it, never before it has loaded the
+  stored waits, so a read folds at most about 256 events (measured before this bound:
   1,000 events past the stamp 55-65 ms, 10,000 607 ms). `since` is the wait event's time; a wait stored by 0.29.0
   gets it from its raise event at the first start, and it stays `null` when that event was pruned. Instead of
   replaying ten pages of 1,000 events (1 s warm, 5.5 to 7 s right after a restart). An older gateway answers `404`.

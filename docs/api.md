@@ -1809,7 +1809,7 @@ time of the wait's `attention.raised` event; it is `null` for a wait raised unde
 earlier whose event left the stream (retention) before the gateway was updated. It is what
 folding the stream's `attention.raised` / `attention.seen` events up to `head` gives, answered
 from the runner's own record of the open waits plus the events after that record: the runner
-saves the record again once more than 256 events are past it, so a read folds at most about 256
+writes the record at its start and again once more than 256 events are past it, so a read folds at most about 256
 events: show them, then follow `/me/events/stream?after=<head>` for what changes. A gateway
 without this route (0.29.0 and earlier) answers `404`; a client then reads the history from
 `after=0`.
