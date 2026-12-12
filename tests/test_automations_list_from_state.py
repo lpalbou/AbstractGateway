@@ -105,7 +105,9 @@ def test_the_list_from_the_state_equals_the_list_from_the_ledgers(live: TestClie
 
     # A deleted occurrence run: its words are not served any more (the excerpt is kept for that run
     # id only while the run exists), as the ledger path never served them.
-    first = from_state["items"][0]
+    # Another automation than the one above (`ids[1]`), so each guard is tested on its own.
+    first = {it["automation_id"]: it for it in from_state["items"]}[ids[0]]
+    assert first["last_occurrence"]["excerpt"]
     rs.delete(first["last_occurrence"]["run_id"])
     from_state = _list(live)
     assert {it["automation_id"]: it for it in from_state["items"]}[first["automation_id"]]["last_occurrence"]["excerpt"] == ""

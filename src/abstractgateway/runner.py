@@ -474,13 +474,17 @@ class GatewayRunner:
         # `_waits_lock` serializes every stream-state write of this runner.
         self._open_waits: Dict[str, Dict[str, Any]] = {}
         self._waits_lock = threading.RLock()
-        # The `open_waits_head` this runner last saved (None until it has loaded the stored waits).
+        # The `open_waits_head` this runner last saved, and whether it has loaded the stored waits
+        # (its boot repair): until then a save would replace them with this runner's empty set.
         self._open_waits_head: Optional[int] = None
+        self._open_waits_loaded = False
 
     def attach_user_stream(self, stream: Any) -> None:
         """The stream run pointers / attention events of this plane go to."""
         self._user_stream = stream
         self._user_stream_rebuilt = False
+        self._open_waits_loaded = False
+        self._open_waits_head = None
 
     #: The user whose plane this runner serves (set by the service; None = not known).
     _plane_owner_user: Optional[str] = None
@@ -541,12 +545,15 @@ class GatewayRunner:
             self._open_waits_head = head
 
     def _restamp_open_waits_if_behind(self, stream: Any) -> None:
-        """Save the open waits again once more than `OPEN_WAITS_RESTAMP_AFTER` events are past their
-        stamp, whatever they are: `GET /me/waits` folds every event after the stamp, and a day
-        without a question appends thousands (about 4 per occurrence). One head read per pass;
-        nothing before this runner has loaded the stored waits (its boot repair)."""
+        """Save the open waits again when they carry no stamp yet (a new stream, a state written by
+        0.29.0) or more than `OPEN_WAITS_RESTAMP_AFTER` events are past their stamp, whatever they
+        are: `GET /me/waits` folds every event after the stamp, and a day without a question
+        appends thousands (about 4 per occurrence). One head read per pass; never before this
+        runner has loaded the stored waits (its boot repair)."""
+        if not self._open_waits_loaded:
+            return
         stamped = self._open_waits_head
-        if stamped is not None and int(stream.head()) - stamped > OPEN_WAITS_RESTAMP_AFTER:
+        if stamped is None or int(stream.head()) - stamped > OPEN_WAITS_RESTAMP_AFTER:
             self._save_open_waits()
 
     def _resolve_wait_if_closed(self, run: Any) -> None:
@@ -628,6 +635,7 @@ class GatewayRunner:
         with self._waits_lock:
             stored = stream.state().get("open_waits")
             self._open_waits = {str(k): dict(v) for k, v in dict(stored or {}).items()}
+            self._open_waits_loaded = True
             # A wait stored by AbstractGateway 0.29.0 or earlier has no `since`: its raise event's
             # time, when that event is still in the stream (saved with the stamp below).
             unknown = [w for w in self._open_waits.values() if not w.get("since")]

@@ -149,6 +149,7 @@ def test_the_runner_restamps_past_the_bound_so_the_fold_stays_bounded(tmp_path: 
     from abstractgateway.runner import OPEN_WAITS_RESTAMP_AFTER
 
     runtime, wf, runner, stream, _rs, _l = _make(tmp_path)
+    runner._user_stream_rebuilt = False  # a real start: the boot repair loads the stored waits
     rid = runtime.start(workflow=wf, actor_id="gateway", session_id="s1")
     runner._tick_run(rid)
     runner._drain_user_stream()
@@ -190,3 +191,45 @@ def test_a_wait_stored_by_an_older_gateway_gets_its_since_at_the_next_start(tmp_
     assert stream.state()["open_waits"][rid]["since"] == raised[0]["time"]
     (w,) = waits_at_head(stream)["waits"]
     assert w["run_id"] == rid and w["since"] == raised[0]["time"]
+
+
+def test_a_new_stream_is_stamped_and_the_stamp_follows_without_any_wait(tmp_path: Path) -> None:
+    """A new installation or account: the stream is empty at the runner's first start and no
+    question is ever raised. The start stamps it, and the stamp follows the head within the bound
+    (was: never stamped, `me/waits` folded from sequence 0 for the process's lifetime)."""
+    from test_events_stream_waits import _make
+
+    from abstractgateway.runner import OPEN_WAITS_RESTAMP_AFTER
+
+    _runtime, _wf, runner, stream, _rs, _l = _make(tmp_path)
+    runner._user_stream_rebuilt = False  # a real start
+    assert stream.head() == 0
+    runner._drain_user_stream()
+    assert stream.state()["open_waits_head"] == 0
+    for n in range(3):
+        for i in range(400):
+            stream.append("run.started", event_id=f"run.started:{n}:{i}", data={"run_id": f"r{n}-{i}"})
+        runner._drain_user_stream()
+        assert stream.head() - stream.state()["open_waits_head"] <= OPEN_WAITS_RESTAMP_AFTER
+
+
+def test_no_restamp_before_the_stored_waits_are_loaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runner whose boot repair failed has not loaded the stored waits: however far the head
+    moves, it never saves its (empty) set over them."""
+    from test_events_stream_waits import _make
+
+    from abstractgateway import events_stream as E
+    from abstractgateway.runner import OPEN_WAITS_RESTAMP_AFTER
+
+    _runtime, _wf, runner, stream, _rs, _l = _make(tmp_path)
+    a = _item("a")
+    record_wait_raised(stream, a, session_id="sa")
+    _save_state(stream, {"a": a})
+    stored = stream.state()
+    for i in range(OPEN_WAITS_RESTAMP_AFTER + 10):
+        stream.append("run.started", event_id=f"run.started:{i}", data={"run_id": f"x{i}"})
+    monkeypatch.setattr(E, "rebuild_run_pointers", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boot repair failed")))
+    runner._user_stream_rebuilt = False
+    runner._drain_user_stream()
+    runner._drain_user_stream()
+    assert stream.state() == stored
