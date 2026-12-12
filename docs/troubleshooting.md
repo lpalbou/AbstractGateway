@@ -45,7 +45,7 @@ deny rules the gateway relies on; the message names what is missing. Upgrade
 it in the gateway's Python, then start again:
 
 ```bash
-pip install "abstractruntime==0.24.0"   # the version this gateway pins
+pip install "abstractruntime==0.24.2"   # the version this gateway pins
 ```
 
 ### The one-time sign-in link does not work
@@ -85,7 +85,7 @@ from the console's **Accounts** tab (**Rotate** on the account's row).
 
 `serve` or `runner` stops with `No module named 'abstractruntime.automation_queries'`
 (or `abstractruntime.automations`): the installed AbstractRuntime predates
-automations. Install AbstractRuntime 0.24.0 or later in the gateway's Python, then start again. See
+automations. Install AbstractRuntime 0.24.2 or later in the gateway's Python, then start again. See
 [automations.md](./automations.md#before-you-start).
 
 ### The log shows `[FATAL] gateway watchdog` and the gateway restarted (exit code 75)
@@ -540,6 +540,32 @@ The gateway was still building that account's service (the first request of the 
 start, or a restart of its runner). The answer carries `Retry-After: 1`: retry after a second.
 Other accounts and `GET /api/health` are not affected. If it persists, read the gateway log for
 the build's error: the next request answers that error once, then the build is tried again.
+
+### The conversation list is slow after the data folder was copied, restored or moved
+
+The run store remembers each run file's fields in `<data dir>/.runs_scan_cache.json`, keyed by the file's
+modification time, inode and size. A copied, restored or moved folder has new inodes: the first start after
+the copy reads every run file once (seconds for tens of thousands of runs) and saves what it read; later
+starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.24.2). If every start stays slow,
+check `pip show abstractruntime` in the gateway's Python: an older AbstractRuntime reads the whole folder
+again at every start.
+
+### A workflow that worked fails at its first run with "fails to compile now"
+
+To answer faster after a restart, the gateway keeps whether each workflow file compiled
+(`<data dir>/cache/workflow_compile_verdicts.json`), keyed by the file's path and its content (SHA-256) and by
+the compiler: the Python version, the versions of AbstractRuntime, AbstractCore, AbstractAgent, the capability
+plugins (AbstractVoice, AbstractMusic, AbstractVision, Abstract3D), pydantic and RestrictedPython, the files of
+those installed from a source checkout, and the gateway's `hosts/bundle_host.py`. A file whose record matches
+is listed at once and compiled the first time it is used. Should it fail then (something the record does not
+cover changed), that run fails with "compiled when this gateway first read its bundle and fails to compile now",
+the log says the verdict was dropped, and the record is removed at once: after a restart the file is compiled
+again and, if it still fails, left out of the workflow lists with its reason (Console → Workflows). Restart the
+gateway; deleting the file above has the same effect (the next start compiles everything).
+
+Any update of those packages or edit of `bundle_host.py` makes every record obsolete: the first restart after
+most updates compiles everything and gets the smaller gain (measured: 7.6 s instead of 6.4 s to the first
+workflow list), the restarts after it the full one.
 
 ### The gateway answers slowly or uses CPU while idle
 

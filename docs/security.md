@@ -1342,6 +1342,24 @@ All are loaded by `load_gateway_auth_policy_from_env()` (see `src/abstractgatewa
 - `ABSTRACTGATEWAY_LOCKOUT_BASE_S` (default: `1.0`)
 - `ABSTRACTGATEWAY_LOCKOUT_MAX_S` (default: `60.0`)
 
+### Bearer tokens under a flood of unknown tokens
+
+A bearer token that is not in the cache of successful checks is checked against every account
+(one PBKDF2 of 260,000 iterations per account, about 0.12 s each). That check runs in its own pool
+of two threads (`gw-auth-scan`), never on the event loop: cached tokens, browser sessions, `/api/health`
+and every other request keep being answered while it works. Its queue has **no cap and no fairness**:
+under a flood of unknown tokens, a valid token that is not cached yet (a terminal app's first request,
+or the first one after the user registry changed) waits behind them. Measured with ten accounts: 30.8 s
+behind 40 unknown tokens; 8 to 28 s under a trickle of 4 unknown tokens a second from an address that was
+already locked out, because the lockout is checked after a credential is verified (the order the gateway
+has always used, so a locked address never stops a valid credential from being recognised). Before this
+pool, the same checks ran on the event loop and the whole gateway stood still for their duration (62 s for
+the 40 tokens).
+
+Refusing an already locked-out address before queuing its check would shorten that wait; it is not done,
+because it changes the existing rule's order (a valid credential from a locked address would then be
+refused until the lock expires).
+
 ### Audit log (write requests)
 
 - `ABSTRACTGATEWAY_AUDIT_LOG=1|0` (default: enabled for writes)

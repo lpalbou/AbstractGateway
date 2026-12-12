@@ -136,6 +136,7 @@ from ..security.principal import GatewayPrincipal, current_gateway_principal, lo
 from ..service import (
     backlog_exec_runner_status,
     caller_data_dir,
+    caller_runtime_state,
     gateway_multi_user_enabled,
     get_gateway_service,
     invalidate_gateway_service_for_runtime,
@@ -387,6 +388,10 @@ async def gateway_me(request: Request) -> Dict[str, Any]:
             "mode": "per-principal" if gateway_multi_user_enabled() else "single-user",
             "one_user_one_runtime": bool(gateway_multi_user_enabled()),
         },
+        # Whether this person's runtime can answer now (service.caller_runtime_state; never builds):
+        # {"ready": false, "state": "gateway_starting" | "building" | "not_built" | "failed"} right
+        # after a restart. The workflow, tool and settings routes wait for it and then answer in full.
+        "runtime": caller_runtime_state(),
     }
 
 
@@ -19959,7 +19964,8 @@ def _memory_contract_descriptor(caps: Dict[str, Any]) -> Dict[str, Any]:
             embedder_configured = False
             embedding_error = str(e)
         vector_capable = backend == "lancedb" or (backend == "memory" and embedder_configured)
-        backend_error = memory_backend_unavailable_reason(backend)
+        # Without importing lancedb on this request (2.1 s on the first read after a restart).
+        backend_error = memory_backend_unavailable_reason(backend, import_check=False)
         backend_ready = backend_error is None
         return {
             "installed": bool(abstractmemory.get("installed")),

@@ -85,11 +85,19 @@ def test_me_accounts_and_policy_answer_without_building_the_person_s_runtime(gw)
     assert before["/api/gateway/me"]["principal"]["user_id"] == "laurent"
     assert [a["id"] for a in before["/api/gateway/me/accounts"]["accounts"]] == ["laurent", "selka"]
 
-    # A route that needs the runtime still builds it (once), and then the three answer exactly as before.
+    # `GET /me` says the runtime is not built yet (service.caller_runtime_state), without building it.
+    assert before["/api/gateway/me"]["runtime"] == {"ready": False, "state": "not_built"}
+
+    # A route that needs the runtime still builds it (once), and then the three answer exactly as before,
+    # except that /me now says it is ready.
     gw.svc.get_gateway_service_for_principal(gw.principal)
     assert gw.builds == [gw.plane]
     for path in ROUTES:
-        assert gw.client.get(path).json() == before[path], path
+        after = gw.client.get(path).json()
+        if path == "/api/gateway/me":
+            assert after.pop("runtime") == {"ready": True, "state": "ready"}
+            before[path].pop("runtime")
+        assert after == before[path], path
     assert gw.builds == [gw.plane]
 
 

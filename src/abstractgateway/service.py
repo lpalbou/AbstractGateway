@@ -16,7 +16,7 @@ from .embeddings_config import build_embedding_client, resolve_embedding_config
 from .runner import GatewayRunner, GatewayRunnerConfig
 from .security.principal import GatewayPrincipal, current_gateway_principal, safe_principal_component
 from .security import GatewayAuthPolicy, load_gateway_auth_policy_from_env
-from .stores import GatewayStores, build_file_stores, build_sqlite_stores, warm_json_run_store
+from .stores import GatewayStores, build_file_stores, build_sqlite_stores, warm_json_run_store_in_background
 from .users import gateway_user_auth_enabled
 from .workflow_catalog import workflow_catalog_bundles_root_from_env
 
@@ -87,6 +87,9 @@ _service_lock = threading.RLock()
 # (mutated under `_service_lock`; read lock-free by the fast paths, which treat a member
 # as a miss).
 _building_keys: set[str] = set()
+# Keys whose service `create_default_gateway_service` is constructing right now (any thread: a
+# request's build, the eager rehydration): read by `caller_runtime_state` only.
+_creating_keys: set[str] = set()
 _backlog_exec_runner: Optional[Any] = None
 _backlog_exec_runner_error: Optional[str] = None
 
@@ -324,6 +327,41 @@ def current_service_if_ready() -> Optional[GatewayService]:
     return _resolved_service_target()[1]
 
 
+def caller_runtime_state() -> Dict[str, Any]:
+    """Whether the runtime this request is served by (the caller's own, or the single-user one) can
+    answer now: {"ready": bool, "state": ...}. Never builds and never takes `_service_lock`.
+
+    state: `gateway_starting` (the boot is still running: every request but /me, /me/accounts,
+    /workspace/policy and /api/health waits for it), `building` (this runtime is being built: its
+    requests wait for it), `not_built` (no build yet: the next request that needs it starts one and
+    waits), `ready`, or `failed` (the boot failed, or this runtime's last build failed: `error`).
+
+    `ready` means the runtime is built and its runner started: from then on no request waits for
+    it. It does not mean every answer is already computed: each route still takes its own time
+    (measured right after a start: the workflow lists within a few ms of `ready`, the first
+    `discovery/capabilities` 0.2-0.3 s). While not ready, the routes that need the runtime WAIT and
+    then answer in full; they never answer an empty or partial catalog."""
+    boot = gateway_boot_state()
+    if boot.get("state") == "starting":
+        return {"ready": False, "state": "gateway_starting"}
+    if boot.get("state") == "failed":
+        return {"ready": False, "state": "failed", "error": boot.get("error")}
+    key, ready, _build = _resolved_service_target()
+    if ready is not None:
+        return {"ready": True, "state": "ready"}
+    with _build_guard:
+        fut = _build_futures.get(key)
+        inflight = fut is not None and not fut.done()
+        err = _build_errors.get(key)
+    if inflight or key in _building_keys or key in _creating_keys:
+        return {"ready": False, "state": "building"}
+    if err is not None:
+        # The last build of this runtime failed; the next request that needs it answers that error
+        # once and tries again (`_miss_on_loop`).
+        return {"ready": False, "state": "failed", "error": f"{type(err).__name__}: {err}"}
+    return {"ready": False, "state": "not_built"}
+
+
 def current_plane_data_dir() -> Path:
     """The data dir of the runtime `get_gateway_service()` resolves to for this context (the
     service's own `config.data_dir`), computed WITHOUT building that service: what a read of the
@@ -432,6 +470,13 @@ class ServicePrewarmMiddleware:
             _PREWARM_ACTIVE.set(True)
             return await self._app(scope, receive, send)
         try:
+            waiting = _boot_state == "starting" or _resolved_service_target()[1] is None
+        except Exception:  # noqa: BLE001 - only an ordering hint for the gateway's own builds
+            waiting = False
+        if waiting:
+            # A person waits for the gateway or their runtime: the gateway's own builds go after.
+            _waiting_request(+1)
+        try:
             # Boot gate (c4063 follow-up): while the background boot runs,
             # API requests wait for it OFF the event loop — their inline
             # get_gateway_service() then hits the cache instead of racing a
@@ -456,6 +501,9 @@ class ServicePrewarmMiddleware:
             logging.getLogger("abstractgateway.service").exception(
                 "Service pre-warm failed; the route path will retry inline"
             )
+        finally:
+            if waiting:
+                _waiting_request(-1)
         return await self._app(scope, receive, send)
 
 
@@ -680,14 +728,139 @@ def _ready_principal_service(principal: GatewayPrincipal) -> Optional[GatewaySer
     return svc
 
 
+# Builds asked for by a request (a person waiting) that are waiting for `_service_lock` or running
+# under it. The boot's eager rehydration (`_eager_rehydrate_principal_runners`) lets them go first:
+# it builds every account's runtime one after the other under the same lock, and that lock promises
+# no order: a person who signed in right after a restart could wait for every account the sweep took
+# the lock for before theirs (each 0.7-1.3 s to build on the measuring machine).
+_demand_builds = 0
+_demand_builds_lock = threading.Lock()
+DEMAND_YIELD_MAX_S = 120.0  # one wait never lasts longer than this, however many requests keep coming
+DEMAND_YIELD_TOTAL_S = 300.0  # the whole warm-up never waits longer than this in total
+
+
+# Requests the pre-warm middleware holds while the gateway starts or their runtime is built: a
+# person is waiting. Builds started by the gateway itself (the warm-up, the model policy at boot)
+# let them go first.
+_waiting_requests = 0
+_system_build_local = threading.local()
+
+
+def _on_rehydrate_thread() -> bool:
+    return threading.current_thread() is _rehydrate_thread
+
+
+@_contextmanager
+def system_build():
+    """Mark the builds of this block as the gateway's own (not a person's): they wait while a
+    person's request waits (`_yield_to_demand_builds`). Used by the model policy apply at boot."""
+    before = getattr(_system_build_local, "on", False)
+    _system_build_local.on = True
+    try:
+        yield
+    finally:
+        _system_build_local.on = before
+
+
+def _waiting_request(delta: int) -> None:
+    global _waiting_requests
+    with _demand_builds_lock:
+        _waiting_requests += delta
+
+
+def _plane_has_scheduled_work(principal: GatewayPrincipal) -> bool:
+    """A run waiting or running in this account's run store (its scan cache, `.runs_scan_cache.json`,
+    as the run store saved it: 0.1 s for 15,600 runs). False when unknown."""
+    try:
+        path = Path(_config_for_principal(principal).data_dir) / ".runs_scan_cache.json"
+        import json as _json
+
+        entries = (_json.loads(path.read_text(encoding="utf-8")) or {}).get("entries") or {}
+        for row in entries.values():
+            fields = row[1] if isinstance(row, list) and len(row) == 2 else None
+            if isinstance(fields, dict) and str(fields.get("status") or "") in ("running", "waiting"):
+                return True
+    except Exception:  # noqa: BLE001 - only an order
+        return False
+    return False
+
+
+def _warm_up_order(records: List[Any]) -> List[Any]:
+    """Scheduled or parked work first, then the most recent browser use, then the registry's order
+    (stable: equal keys keep their order)."""
+    try:
+        from .security.sessions import GatewaySessionStore
+
+        seen = GatewaySessionStore().last_seen_by_account()
+    except Exception:  # noqa: BLE001 - only an order
+        seen = {}
+    keyed = []
+    for i, rec in enumerate(records):
+        try:
+            busy = _plane_has_scheduled_work(rec.to_principal(token_fingerprint_value=""))
+        except Exception:  # noqa: BLE001
+            busy = False
+        last = seen.get((str(getattr(rec, "tenant_id", "") or "default"), str(getattr(rec, "user_id", "") or "")), "")
+        keyed.append((rec, busy, last, i))
+    # Newest browser use first among equals: sort by (busy desc, last desc) with the index as the tie.
+    keyed.sort(key=lambda t: t[3])
+    keyed.sort(key=lambda t: t[2], reverse=True)
+    keyed.sort(key=lambda t: t[1], reverse=True)
+    return [t[0] for t in keyed]
+
+
+def _yield_to_demand_builds(max_s: float = DEMAND_YIELD_MAX_S, *, budget: Optional[Dict[str, float]] = None) -> None:
+    """The eager rehydration, before each account: wait while a person's build waits or runs, or a
+    runtime's run index is still being warmed (`stores.warm_json_run_store_in_background`: that scan
+    used to be part of the build, so the sweep never ran beside it; beside it, it delayed the
+    person's conversation list by 2-3 s)."""
+    from .stores import run_store_warms_in_progress
+
+    limit = max(0.0, float(max_s))
+    if budget is not None:
+        limit = min(limit, max(0.0, float(budget.get("left", 0.0))))
+    started = time.monotonic()
+    deadline = started + limit
+    while (
+        (_demand_builds > 0 or _waiting_requests > 0 or run_store_warms_in_progress() > 0)
+        and time.monotonic() < deadline
+        and not _rehydrate_shutdown.is_set()
+    ):
+        time.sleep(0.02)
+    if budget is not None:
+        budget["left"] = max(0.0, float(budget.get("left", 0.0)) - (time.monotonic() - started))
+
+
 def _build_principal_service(principal: GatewayPrincipal) -> GatewayService:
     """Look up or build (and self-heal) a principal's service under `_service_lock`. Called in
     a worker or build thread only: it can hold the lock for minutes."""
+    global _demand_builds
+    system = _on_rehydrate_thread() or bool(getattr(_system_build_local, "on", False))
+    demand = not system
+    if system and not _on_rehydrate_thread() and _principal_service_key(principal) not in _services_by_principal:
+        # The gateway's own build (not the sweep, which yields per account): a person first.
+        _yield_to_demand_builds()
+    if demand:
+        with _demand_builds_lock:
+            _demand_builds += 1
+    try:
+        return _build_principal_service_locked(principal)
+    finally:
+        if demand:
+            with _demand_builds_lock:
+                _demand_builds -= 1
+
+
+def _build_principal_service_locked(principal: GatewayPrincipal) -> GatewayService:
     key = _principal_service_key(principal)
     with _service_lock:
         svc = _services_by_principal.get(key)
         if svc is None:
-            svc = create_default_gateway_service(config=_config_for_principal(principal))
+            _creating_keys.add(key)
+            try:
+                svc = create_default_gateway_service(config=_config_for_principal(principal))
+            finally:
+                _creating_keys.discard(key)
             # Published before its runner and mail start (a re-entrant lookup during that
             # setup finds it), but marked as building: the lock-free path above must not
             # hand out a half-started service.
@@ -767,8 +940,10 @@ def create_default_gateway_service(*, config: Optional[GatewayHostConfig] = None
     cfg.flows_dir.mkdir(parents=True, exist_ok=True)
     backend = str(getattr(cfg, "store_backend", "file") or "file").strip().lower() or "file"
     if backend == "file":
+        # The run store's indexes are warmed once the service is built (`warm_json_run_store_in_background`
+        # at the end of this factory), not here: the scan is a third of a large plane's build, and the
+        # person's workflow catalog, tools and settings waited for it.
         stores = build_file_stores(base_dir=cfg.data_dir)
-        warm_json_run_store(stores)
     elif backend == "sqlite":
         stores = build_sqlite_stores(base_dir=cfg.data_dir, db_path=getattr(cfg, "db_path", None))
     else:
@@ -1180,6 +1355,8 @@ def create_default_gateway_service(*, config: Optional[GatewayHostConfig] = None
         import logging
 
         logging.getLogger("abstractgateway.service").exception("email worker could not be built; email is off for this plane")
+    if backend == "file":
+        warm_json_run_store_in_background(stores)
     return service
 
 
@@ -1707,7 +1884,17 @@ def _eager_rehydrate_principal_runners() -> Dict[str, Any]:
             result["skipped_by_cap"],
         )
 
-    for rec in candidates[:cap]:
+    # WHO is warmed is decided above exactly as before (the registry's order, then the cap). Only the
+    # ORDER within that set changes, once the people already waiting have their runtimes
+    # (`_yield_to_demand_builds`): accounts with scheduled or parked work first (a run waiting or
+    # running in their run store), then the accounts used most recently in a browser, then the others
+    # in the registry's order.
+    selected = candidates[:cap]
+    yield_budget = {"left": DEMAND_YIELD_TOTAL_S}
+    _yield_to_demand_builds(budget=yield_budget)
+    selected = _warm_up_order(selected)
+
+    for rec in selected:
         if _rehydrate_shutdown.is_set():
             result["stopped"] = "shutdown"
             break
@@ -1715,6 +1902,11 @@ def _eager_rehydrate_principal_runners() -> Dict[str, Any]:
             principal = rec.to_principal(token_fingerprint_value="")
             if not _principal_runtime_dir_exists(principal):
                 continue  # never-run principal — no parked work, no mkdir on warm
+            # A person waiting for their own runtime goes first (`_demand_builds`).
+            _yield_to_demand_builds(budget=yield_budget)
+            if _rehydrate_shutdown.is_set():
+                result["stopped"] = "shutdown"
+                break
             result["attempted"] += 1
             svc = get_gateway_service_for_principal(principal)
             # get_gateway_service_for_principal already starts the runner on
@@ -1732,6 +1924,16 @@ def _eager_rehydrate_principal_runners() -> Dict[str, Any]:
     _rehydrate_result.clear()
     _rehydrate_result.update(result)
     return result
+
+
+def _rehydrate_thread_main() -> None:
+    """The boot warm-up thread: the sweep, then the shared flow copies are dropped."""
+    try:
+        _eager_rehydrate_principal_runners()
+    finally:
+        from .hosts.bundle_host import share_flow_json
+
+        share_flow_json(False)
 
 
 def start_gateway_runner() -> None:
@@ -1788,8 +1990,13 @@ def start_gateway_runner() -> None:
         with _service_lock:
             _boot_checkpoint()
             _rehydrate_shutdown.clear()
+            # Every account's runtime is built now, one after the other: they read each bundle
+            # file's flows once (hosts/bundle_host.py `share_flow_json`) until the warm-up ends.
+            from .hosts.bundle_host import share_flow_json
+
+            share_flow_json(True)
             _rehydrate_thread = threading.Thread(
-                target=_eager_rehydrate_principal_runners,
+                target=_rehydrate_thread_main,
                 name="gateway-eager-rehydrate",
                 daemon=True,
             )
@@ -1940,6 +2147,12 @@ def stop_gateway_runner() -> None:
         sweep = _rehydrate_thread
     if sweep is not None and sweep is not threading.current_thread() and sweep.is_alive():
         sweep.join(timeout=REHYDRATE_STOP_WAIT_S)
+    try:
+        from .hosts.bundle_host import share_flow_json
+
+        share_flow_json(False)
+    except Exception:  # noqa: BLE001 - stop must always keep going
+        pass
     try:
         # Entity mailbox workers (round 3 §3.1) are gateway-wide, not per service.
         from .mail.worker import stop_all_entity_workers

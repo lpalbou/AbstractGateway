@@ -34,7 +34,15 @@ MAX_SIZE = 256
 
 _sizes: Dict[str, int] = dict(DEFAULT_SIZES)
 _pools: Dict[str, ThreadPoolExecutor] = {}
+# Pools other modules own but that stop with these (the bearer-token scans' `gw-auth-scan`).
+_extra_pools: Dict[str, ThreadPoolExecutor] = {}
 _guard = threading.Lock()
+
+
+def register_extra_pool(name: str, pool: ThreadPoolExecutor) -> None:
+    """Stop `pool` with the others in `shutdown_all` (queued work cancelled, threads joined)."""
+    with _guard:
+        _extra_pools[str(name)] = pool
 
 
 def _check_kind(kind: str) -> str:
@@ -118,8 +126,9 @@ def shutdown_all(*, timeout_s: float = 2.0) -> None:
     import time
 
     with _guard:
-        pools = list(_pools.values())
+        pools = list(_pools.values()) + list(_extra_pools.values())
         _pools.clear()
+        _extra_pools.clear()
     for pool in pools:
         pool.shutdown(wait=False, cancel_futures=True)
     deadline = time.monotonic() + max(0.0, float(timeout_s))

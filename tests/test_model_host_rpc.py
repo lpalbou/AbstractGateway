@@ -450,3 +450,24 @@ def test_encoding_failure_is_nonretryable_correlated_and_does_not_send(tmp_path,
         assert "after" in client.generate(prompt="after")["content"]
     finally:
         sup.stop()
+
+
+def test_a_start_that_does_not_wait_serves_the_first_request_once_ready(tmp_path, fake):
+    """`serve` no longer waits for the child's readiness line before importing its routes (0.45 s of idle
+    time on every start): `start(wait_ready=False)` returns with the child spawned, `on_ready` is called
+    with the outcome, and a model request made meanwhile waits for the child instead of failing."""
+    seen: list = []
+    sup = mh.ModelHostSupervisor(tmp_path / "data", nice=0, backoff_s=(0.1,))
+    sup.on_ready = lambda s: seen.append(s.snapshot().get("state"))
+    t0 = time.monotonic()
+    sup.start(wait_ready=False)
+    try:
+        assert time.monotonic() - t0 < 0.3, "returns once spawned"
+        assert sup.state in {"starting", "up"}
+        client = mh.ModelHostClient(sup, kind="local", ctor=_ctor(fake))
+        out = client.generate(prompt="first")  # waits for readiness, then answers
+        assert "first" in out["content"]
+        assert _until(lambda: seen == ["up"], 10.0), seen
+        assert sup.on_ready is None, "called once"
+    finally:
+        sup.stop()

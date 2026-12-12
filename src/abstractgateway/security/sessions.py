@@ -591,6 +591,24 @@ class GatewaySessionStore:
             return False
         return hmac.compare_digest(rec.csrf_hash, csrf_token_hash(token))
 
+    def last_seen_by_account(self) -> dict[tuple[str, str], str]:
+        """{(tenant_id, user_id): newest `last_seen_at` (ISO text)} over the live sessions: who used a
+        browser app most recently (the boot warms their runtimes first). Reads the file; no secret
+        leaves this store (session ids and CSRF hashes are not returned)."""
+        now = _now()
+        out: dict[tuple[str, str], str] = {}
+        with self._lock:
+            records = self._load_unlocked()
+        for rec in records.values():
+            expires = _parse_dt(rec.expires_at)
+            if expires is not None and expires <= now:
+                continue
+            key = (str(rec.tenant_id or "default"), str(rec.user_id or ""))
+            seen = str(rec.last_seen_at or rec.created_at or "")
+            if seen > out.get(key, ""):
+                out[key] = seen
+        return out
+
     def delete_sessions_for(self, *, user_id: str, tenant_id: str = "default", keep_session_id: str = "") -> int:
         """End every browser session of one account (a credential changed), except `keep_session_id`.
         Eager on purpose: a session bound to an OLD credential fingerprint could otherwise come back

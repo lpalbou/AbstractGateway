@@ -985,9 +985,44 @@ def _each_test_compiles_its_own_bundles() -> None:
     registers their workflows deferred (`_compiled_here`). A test starts like a new process: its first
     host compiles its bundle files for real, whatever an earlier test compiled."""
     import abstractgateway.hosts.bundle_host as _bh
+    import abstractgateway.hosts.compile_verdicts as _cv
 
     with _bh._compiled_here_lock:
         _bh._compiled_here.clear()
+    # The verdicts kept on disk for the next process live in each test's own data dir; forget the
+    # ones an earlier test loaded.
+    _cv.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_run_store_warm_outlives_its_test():
+    """A service build warms its run store on a `run-store-warm` thread
+    (`stores.warm_json_run_store_in_background`), and the boot's warm-up waits while one is scanning.
+    A warm still running when its test ends would be counted by the next tests. Each test waits for
+    the warms it started; one that does not end fails that test with the thread's stack, and is then
+    left out of the count so that it cannot fail the tests after it."""
+    yield
+    import sys
+    import traceback
+
+    stores = sys.modules.get("abstractgateway.stores")
+    if stores is None:
+        return
+    with stores._warm_threads_lock:
+        pending = [t for t in stores._warm_threads if t.is_alive()]
+    stuck = []
+    for t in pending:
+        t.join(15.0)
+        if t.is_alive():
+            stuck.append(t)
+    with stores._warm_threads_lock:
+        stores._warm_threads[:] = [t for t in stores._warm_threads if t.is_alive() and t not in stuck]
+    if stuck:
+        frames = sys._current_frames()
+        stacks = "\n".join(
+            "".join(traceback.format_stack(frames[t.ident])) if t.ident in frames else "<no frame>" for t in stuck
+        )
+        pytest.fail(f"{len(stuck)} run-store-warm thread(s) still scanning 15 s after the test ended:\n{stacks}")
 
 
 @pytest.fixture(autouse=True)

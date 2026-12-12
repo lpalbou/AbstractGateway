@@ -94,6 +94,16 @@ or a restart of its runner), requests for that account wait for it without block
 A request that reaches a service still being built answers `503` with `{"detail": {"reason_code":
 "service_starting", …}}` and `Retry-After: 1`: retry after a second.
 
+Right after a start, the routes that need the person's runtime (workflows, `workflow-catalog`, tools,
+capabilities, capability defaults, preferences, runs) wait for it and then answer in full: never an
+empty or partial list. `GET /api/gateway/me` answers at once and says whether that runtime is ready:
+`runtime: {"ready": true, "state": "ready"}`, or `ready: false` with `state` `gateway_starting` (the
+gateway's own start is still running), `building`, `not_built` (the next request that needs it builds it)
+or `failed` (with `error`: the gateway's start, or this runtime's last build, failed; the next request that needs
+it tries again). `ready` means no request waits for the runtime any more; each answer still takes its own time
+(right after a start the workflow lists within a few ms, the first `discovery/capabilities` 0.2-0.3 s). A client
+that shows "getting ready" reads it there; an empty workflow list with `ready: true` means there is no workflow.
+
 All examples below assume:
 
 ```bash

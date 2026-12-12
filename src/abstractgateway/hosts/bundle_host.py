@@ -910,6 +910,8 @@ class _WorkflowCompileCache:
 # Only a compile that SUCCEEDED is recorded: a bundle that failed is compiled again by every
 # runtime, as before (its skip verdict stays each runtime's own). A full rebuild
 # (`reload_bundles_from_disk(full=True)`) recompiles everything for real and renews the records.
+# The records are also kept on disk for the next process (`compile_verdicts.py`): after a restart
+# the first runtime registers unchanged files deferred too, instead of compiling all of them.
 # ---------------------------------------------------------------------------
 _compiled_here_lock = threading.Lock()
 # (bundle file path, host bundle id, version) -> (file signature, {flow id: (workflow id, entry node)})
@@ -917,13 +919,36 @@ _compiled_here: Dict[tuple, tuple] = {}
 
 
 def _compiled_here_get(ckey: tuple) -> Optional[Dict[str, tuple]]:
-    """What this process recorded for (host bundle id, version, file signature), else None."""
+    """What this process recorded for (host bundle id, version, file signature), else what an
+    earlier process recorded for the same file with the same compiler (`compile_verdicts`), else None."""
     bid, bver, sig = ckey
     if sig is None:
         return None
     with _compiled_here_lock:
         hit = _compiled_here.get((sig[0], bid, bver))
-    return hit[1] if hit is not None and hit[0] == sig else None
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    from . import compile_verdicts
+
+    flows = compile_verdicts.lookup(ckey)
+    if flows is None:
+        return None
+    with _compiled_here_lock:
+        _compiled_here[(sig[0], bid, bver)] = (sig, dict(flows))
+    return flows
+
+
+def _compiled_here_forget(ckey: Optional[tuple]) -> bool:
+    """Drop a file's verdict in this process and on disk (a deferred workflow failed to compile)."""
+    if not ckey or len(ckey) != 3 or ckey[2] is None:
+        return False
+    bid, bver, sig = ckey
+    with _compiled_here_lock:
+        _compiled_here.pop((sig[0], bid, bver), None)
+    from . import compile_verdicts
+
+    compile_verdicts.forget(ckey)
+    return True
 
 
 def _compiled_here_put(ckey: tuple, flows: Dict[str, tuple]) -> None:
@@ -932,13 +957,70 @@ def _compiled_here_put(ckey: tuple, flows: Dict[str, tuple]) -> None:
         return
     with _compiled_here_lock:
         _compiled_here[(sig[0], bid, bver)] = (sig, dict(flows))
+    from . import compile_verdicts
+
+    compile_verdicts.record(ckey, flows)
+
+
+# ---------------------------------------------------------------------------
+# Flow JSON read once per bundle file while the boot builds every account's runtime.
+#
+# Every runtime reads every flow of every bundle file again (zip read + json.loads: 2.1 ms for a
+# 236 KB bundle, 0.5-0.6 s for the 280 files of the measuring machine, per runtime). While the boot
+# builds the runtimes one after the other (`share_flow_json(True)`, multi-user boot only), the
+# first runtime that reads a file keeps a `marshal` copy of each flow (0.2 ms per bundle) and every
+# later runtime gets its own objects back from it (`marshal.loads`, 0.5 ms per bundle).
+#
+# Why it is safe: nothing is shared. `marshal` holds bytes; every `loads` builds new dicts, lists
+# and strings, exactly the JSON types `read_json` returns (`marshal` round-trips them exactly;
+# tests compare both), so no runtime can see another's mutations, whatever the compiler or the
+# namespacing does with them. The key is the bundle file's signature (path, mtime, size) and the
+# flow's path in it: a changed file is read again. The copies are dropped when the boot's
+# warm-up ends (`share_flow_json(False)`): memory is held only while it saves work.
+# ---------------------------------------------------------------------------
+_flow_json_lock = threading.Lock()
+_flow_json_sharing = False
+_flow_json_cache: Dict[tuple, bytes] = {}
+
+
+def share_flow_json(on: bool) -> None:
+    """Keep (`True`) or drop (`False`) the per-file flow copies (service.py, around the boot warm-up)."""
+    global _flow_json_sharing
+    with _flow_json_lock:
+        _flow_json_sharing = bool(on)
+        if not on:
+            _flow_json_cache.clear()
+
+
+def _read_flow_json(b: WorkflowBundle, ckey: tuple, rel: str) -> Any:
+    """`b.read_json(rel)`, from this process's copy when the boot shares them (see above)."""
+    import marshal
+
+    sig = ckey[2] if len(ckey) > 2 else None
+    if not _flow_json_sharing or sig is None:
+        return b.read_json(rel)
+    key = (sig, str(rel))
+    with _flow_json_lock:
+        blob = _flow_json_cache.get(key)
+    if blob is not None:
+        return marshal.loads(blob)
+    raw = b.read_json(rel)
+    try:
+        blob = marshal.dumps(raw)
+    except ValueError:  # not plain JSON types (cannot happen for json.loads output): just not kept
+        return raw
+    with _flow_json_lock:
+        if _flow_json_sharing:
+            _flow_json_cache[key] = blob
+    return raw
 
 
 class _DeferredWorkflowSpec(WorkflowSpec):
     """A workflow this process already compiled once from the same bundle file, for another
     runtime: the id and entry node now, this runtime's own node handlers at first use."""
 
-    def __init__(self, workflow_id: str, entry_node: str, nodes: Optional[Dict[str, Any]] = None, *, raw: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(self, workflow_id: str, entry_node: str, nodes: Optional[Dict[str, Any]] = None, *,
+                 raw: Optional[Dict[str, Any]] = None, ckey: Optional[tuple] = None) -> None:
         # `nodes` is what `dataclasses.replace` passes (it reads the three fields, which compiles,
         # and builds the same class): such a spec is compiled from the start.
         if nodes is None and raw is None:
@@ -948,6 +1030,9 @@ class _DeferredWorkflowSpec(WorkflowSpec):
         object.__setattr__(self, "_raw", raw)
         object.__setattr__(self, "_nodes", nodes)
         object.__setattr__(self, "_compile_lock", threading.Lock())
+        # The bundle file's key in the verdict records (`_compiled_here`, compile_verdicts.py): dropped
+        # when this workflow fails to compile at first use.
+        object.__setattr__(self, "_ckey", ckey)
 
     # The dataclass's own `==` and `repr` read `nodes`: on a deferred spec they would compile it
     # (a `%r` of a host in a log line would compile every workflow it serves). Identity is what
@@ -961,7 +1046,8 @@ class _DeferredWorkflowSpec(WorkflowSpec):
         import copy
 
         return _DeferredWorkflowSpec(
-            self.workflow_id, self.entry_node, copy.deepcopy(self._nodes, memo), raw=copy.deepcopy(self._raw, memo)
+            self.workflow_id, self.entry_node, copy.deepcopy(self._nodes, memo), raw=copy.deepcopy(self._raw, memo),
+            ckey=self._ckey,
         )
 
     def __repr__(self) -> str:
@@ -981,8 +1067,20 @@ class _DeferredWorkflowSpec(WorkflowSpec):
                 try:
                     spec = compile_visualflow(self._raw)
                 except Exception as e:
+                    # The recorded verdict was wrong for this file (something the compiler fingerprint
+                    # does not cover): drop it at once, so the next restart compiles the file and leaves
+                    # it out with its reason, as without the verdict cache.
+                    dropped = _compiled_here_forget(self._ckey)
+                    logger.warning(
+                        "workflow '%s' was recorded as compiling but fails to compile now (%s); %s",
+                        self.workflow_id, e,
+                        "its bundle's verdict is dropped: the next restart checks it again and leaves it out if it still fails"
+                        if dropped else "no verdict to drop",
+                    )
                     raise WorkflowBundleError(
-                        f"workflow '{self.workflow_id}' compiled when this gateway first read its bundle and fails to compile now: {e}"
+                        f"workflow '{self.workflow_id}' compiled when this gateway first read its bundle and fails to compile now: {e}. "
+                        "The gateway forgot that this bundle compiled: after a restart it is checked again and, if it still "
+                        "fails, left out of the workflow lists with this reason."
                     ) from e
                 if str(spec.workflow_id) != self.workflow_id or spec.entry_node != self.entry_node:
                     raise WorkflowBundleError(
@@ -1818,7 +1916,7 @@ class WorkflowBundleGatewayHost:
                 known = None
             compiled_flows: Dict[str, tuple] = {}
             for flow_id, rel in man.flows.items():
-                raw = b.read_json(rel)
+                raw = _read_flow_json(b, ckey, rel)
                 if not isinstance(raw, dict):
                     return {"skip": ("compile", f"VisualFlow JSON for '{flow_id}' must be an object")}
                 namespaced_raw = _namespace_visualflow_raw(
@@ -1831,7 +1929,7 @@ class WorkflowBundleGatewayHost:
                 staged_flows[nsid] = namespaced_raw
                 if known is not None:
                     wfid, entry_node = known[flow_id]
-                    spec: WorkflowSpec = _DeferredWorkflowSpec(workflow_id=wfid, entry_node=entry_node, raw=namespaced_raw)
+                    spec: WorkflowSpec = _DeferredWorkflowSpec(workflow_id=wfid, entry_node=entry_node, raw=namespaced_raw, ckey=ckey)
                 else:
                     try:
                         spec = compile_visualflow(namespaced_raw)
@@ -1878,6 +1976,12 @@ class WorkflowBundleGatewayHost:
                 needs.update(entry["needs"])
                 if entry["flows"]:
                     derived_jobs.append(entry)
+
+        # The verdicts of this compile, for the next process (compile_verdicts.py); a no-op when
+        # nothing new was compiled.
+        from . import compile_verdicts
+
+        compile_verdicts.flush()
 
         # Computed after the skip drops (see the note above): only SERVING
         # bundles get latest pointers.

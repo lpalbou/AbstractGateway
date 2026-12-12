@@ -146,8 +146,12 @@ def apply_in_background(why: str, *, data_dir: Optional[Path] = None,
             facade = facade_getter()
         else:
             from .routes.gateway import _gateway_abstractcore_host_facade
+            from .service import system_build
 
-            facade, err = _gateway_abstractcore_host_facade()
+            # Getting the facade builds the default runtime when it is not built yet: the gateway's
+            # own work, after any person who is waiting for theirs (service.system_build).
+            with system_build():
+                facade, err = _gateway_abstractcore_host_facade()
             if err or facade is None:
                 logger.error("model policy: no runtime host facade (%s); idle unload and Keep loaded are not applied", err)
                 return

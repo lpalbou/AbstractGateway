@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "abstractgateway"
-version = "0.27.1"
+version = "0.28.0"
 description = "AbstractGateway: deployable Run Gateway host for AbstractRuntime (commands + ledger)."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -88,7 +88,11 @@ dependencies = [
   # music route's text-field check and the saved-default warning), music listings with every declared model,
   # its download state and size (`declared_models[].download`) and a typed failure (`error_details`), an unload
   # refusal reported as such (`reason: in_use`), artifact tags naming what ran; AbstractCore 2.43.0 is its floor.
-  "AbstractRuntime==0.24.0",
+  # 0.24.1: a copied, restored or moved run folder is parsed again once, not at every start (the run store
+  # saves the fields it read again).
+  # 0.24.2: a caller that waits for another thread's index build builds it itself when that build ends without
+  # an index, instead of waiting 300 s (this gateway warms the run store beside its first listings).
+  "AbstractRuntime==0.24.2",
   # Pinned, no extras (Runtime chooses them). The gateway relies on
   # AbstractCore 2.16.1 (abstractcore.utils.identity for the About rows,
   # process-wide model residency and eject semantics, host-job download
@@ -141,7 +145,9 @@ dependencies = [
   # 2.43.0: AbstractRuntime 0.24.0's own floor. A plugin's model declaration carries its explicit download
   # (`POST /models/download` fetches a declared music model), deleting a declared model resolves through it
   # (typed blockers), music residency forwarded to the plugin, a saved route's annotations never reach a request.
-  "abstractcore==2.43.0",
+  # 2.43.1: Python starts in the macOS sandbox through linked paths; web_search leaves out unusable results.
+  # 2.43.2: importing the tools no longer imports pandas (0.47 s off the first runtime build after a start).
+  "abstractcore==2.43.2",
   # Imported directly (routes/gateway.py voice listings):
   # abstractvoice.engine_runtime (0.13.0) decides which local voice engines
   # are available, and voice_openai_api_key (0.13.0) carries the Providers
@@ -219,7 +225,7 @@ dependencies = [
 
 embeddings = [
   # 2.36.0: pinned like the base dependency above.
-  "abstractcore[embeddings]==2.43.0",
+  "abstractcore[embeddings]==2.43.2",
 ]
 
 # Desktop tray / menu-bar icon shown by `abstractgateway serve` (macOS, Windows,
@@ -246,7 +252,7 @@ push-relay = [
 # deployment entry point, Gateway's `apple` profile installs the full native
 # Apple stack and all relevant non-NVIDIA framework capabilities.
 apple = [
-  "AbstractRuntime[apple]==0.24.0",
+  "AbstractRuntime[apple]==0.24.2",
   "abstractagent[apple]==0.7.0",
   "AbstractMemory[all-apple]==0.5.2",
 ]
@@ -254,7 +260,7 @@ apple = [
 # Native/container GPU Gateway profile. This is the full local GPU aggregate for
 # Python installs and for the NVIDIA Docker image.
 gpu = [
-  "AbstractRuntime[gpu]==0.24.0",
+  "AbstractRuntime[gpu]==0.24.2",
   "abstractagent[gpu]==0.7.0",
   "AbstractMemory[all-gpu]==0.5.2",
 ]

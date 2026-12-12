@@ -130,8 +130,12 @@ def active() -> bool:
 
 
 def start(data_dir: Path, *, memory_ceiling_bytes: Optional[int] = None, nice: int = DEFAULT_NICE,
-          process_label: str = "gateway") -> "ModelHostSupervisor":
-    """Start the model host child for this process (once) and route model work there."""
+          process_label: str = "gateway", wait_ready: bool = True,
+          on_ready: Optional[Callable[["ModelHostSupervisor"], None]] = None) -> "ModelHostSupervisor":
+    """Start the model host child for this process (once) and route model work there.
+
+    `wait_ready=False` (`serve`): return as soon as the child is spawned; `on_ready(sup)` is called
+    from a thread once it reported ready (or failed). Model requests wait for it meanwhile."""
     global _supervisor
     with _state_lock:
         if _supervisor is not None:
@@ -148,7 +152,8 @@ def start(data_dir: Path, *, memory_ceiling_bytes: Optional[int] = None, nice: i
     import atexit
 
     atexit.register(stop)
-    sup.start()
+    sup.on_ready = on_ready
+    sup.start(wait_ready=wait_ready)
     # Resume (the gateway pause lifted): the loading setters recorded while paused are applied.
     from . import host_control
 
@@ -1229,12 +1234,16 @@ class ModelHostSupervisor:
         self._threads: List[threading.Thread] = []
         self._wake = threading.Event()
         self.log_path = self.data_dir / "logs" / "model-host.log"
+        # Called once with this supervisor when the first spawn's readiness is known (`start(wait_ready=False)`).
+        self.on_ready: Optional[Callable[["ModelHostSupervisor"], None]] = None
 
     # -- lifecycle
-    def start(self) -> "ModelHostSupervisor":
+    def start(self, *, wait_ready: bool = True) -> "ModelHostSupervisor":
+        """Spawn the child. `wait_ready=False` returns once it is spawned (state `starting`); its
+        readiness is read on a thread and `on_ready(self)` (when set) is called with the outcome."""
         with self._lock:
             self._stopping = False
-        self._spawn()
+        self._spawn(wait_ready=wait_ready)
         for target, name in ((self._sample_loop, "model-host-sampler"), (self._warm_loop, "model-host-warm")):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
@@ -1277,7 +1286,7 @@ class ModelHostSupervisor:
                 os.replace(self.log_path, self.log_path.with_suffix(".log.1"))
         return open(self.log_path, "ab")
 
-    def _spawn(self) -> None:
+    def _spawn(self, *, wait_ready: bool = True) -> None:
         with self._lock:
             if self._stopping:
                 return
@@ -1326,6 +1335,17 @@ class ModelHostSupervisor:
             self.started_at = time.time()
         threading.Thread(target=self._monitor, args=(proc, generation), name=f"model-host-monitor-{generation}",
                          daemon=True).start()
+        if not wait_ready:
+            # The gateway's own start: the child imports its engines (0.45 s on the measuring machine)
+            # while this process goes on importing its routes; the first model request waits for it
+            # (`_acquire`: state "starting", generation 1).
+            threading.Thread(target=self._finish_spawn, args=(proc, generation), name="model-host-ready-wait",
+                             daemon=True).start()
+            return
+        self._finish_spawn(proc, generation)
+
+    def _finish_spawn(self, proc: subprocess.Popen, generation: int) -> None:
+        """Read the child's readiness line and record the outcome (state `up`, or the error)."""
         ready = self._read_ready(proc)
         if ready.get("ready"):
             # The child points its stdout at its log after the readiness line; nothing more to read.
@@ -1349,6 +1369,10 @@ class ModelHostSupervisor:
                 logger.error("model host: %s", self.last_error)
                 with contextlib.suppress(Exception):
                     proc.kill()
+        callback, self.on_ready = self.on_ready, None
+        if callback is not None:
+            with contextlib.suppress(Exception):
+                callback(self)
 
     def _read_ready(self, proc: subprocess.Popen) -> Dict[str, Any]:
         box: Dict[str, Any] = {}
