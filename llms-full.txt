@@ -7840,14 +7840,24 @@ more, channels?}`: send `next_after` as the next `after` (with a channel filter 
 events of other channels too); `head` is the newest sequence; `more` says a further page may exist.
 `limit=0` is the head only: no event, `head` the newest sequence, `more: false` and `next_after`
 equal to `after` (nothing to page on). Use it to learn where the stream stands before reading a
-list, so that you can tell afterwards whether anything happened in between. The retained history
-is still the only place that records every open wait (a question or an approval waiting on any
-run): `GET /api/gateway/automations` carries each automation's unseen results, but a client that
-shows what is waiting on conversations reads the history from `after=0`.
+list, so that you can tell afterwards whether anything happened in between.
+
+`state=open_waits` (with `limit=0`; another `limit` or `state` answers `422`) adds `open_waits`: the
+waits on you still open at `head` (a question or an approval waiting on any of your runs,
+conversations and automations alike), each `{run_id, session_id, wait_key, step_id, kind:
+question|approval, wait_kind, record_key, prompt_ref, since}`, oldest first. It is what folding the
+history's `attention.raised` / `attention.seen` events up to `head` gives, answered from the
+runner's own record of the open waits (kept in your stream's state as it records them) plus the
+few events after that record, in one read: show them, then follow
+`/me/events/stream?after=<head>` for what changes. Available from the gateway release after
+0.29.0; an older gateway answers without the `open_waits` key (0.29.0 ignores the parameter;
+before 0.29.0 `limit=0` is refused with `422`), and a client then reads the history from
+`after=0` as before.
 
 ```bash
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?after=0&limit=100"
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0"   # {..., events: [], head: <newest>}
+curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0&state=open_waits"   # {..., head, open_waits: [...]}
 ```
 
 ### Stay live: `GET /api/gateway/me/events/stream?after=<sequence>&heartbeat_s=15`

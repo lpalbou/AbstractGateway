@@ -523,6 +523,10 @@ class GatewayRunner:
         with self._waits_lock:
             state = stream.state()
             state["open_waits"] = {k: dict(v) for k, v in self._open_waits.items()}
+            # The stream sequence this state includes (every wait event of this runner is appended
+            # BEFORE this save, under `_waits_lock`): `GET /me/events?state=open_waits` answers
+            # this state plus the wait events after it, never the whole history.
+            state["open_waits_head"] = int(stream.head())
             stream.set_state(state)
 
     def _resolve_wait_if_closed(self, run: Any) -> None:
@@ -573,7 +577,7 @@ class GatewayRunner:
             if prev is not None and (prev["wait_key"], prev["step_id"]) != (item["wait_key"], item["step_id"]):
                 record_wait_seen(stream, prev, outcome="answered")  # the run asked again: the last one was answered
             record_wait_raised(stream, item, session_id=session_id)
-            self._open_waits[rid] = {**item, "session_id": session_id}
+            self._open_waits[rid] = {**item, "session_id": session_id, "since": utc_now_iso()}
             self._save_open_waits()
         # Already resolved before this pass (the record is appended BEFORE the run's
         # WAITING save, so a RUNNING run here is ambiguous and is left to its next tick).
@@ -630,9 +634,32 @@ class GatewayRunner:
             with self._waits_lock:
                 if record_wait_raised(stream, item, session_id=getattr(run, "session_id", None)):
                     out["raised"] += 1
-                self._open_waits[rid] = {**item, "session_id": getattr(run, "session_id", None)}
+                self._open_waits[rid] = {**item, "session_id": getattr(run, "session_id", None), "since": str(getattr(run, "updated_at", "") or "") or utc_now_iso()}
                 self._save_open_waits()
+        self._save_open_waits()  # stamps `open_waits_head` once per start, whatever changed
         return out
+
+    def _backfill_automation_states(self) -> None:
+        """Automations created before their controller kept `occurrence_summary` and
+        `attention_rows` get them recorded, once, by this process (the one that runs the
+        controllers), before it ticks any (AbstractRuntime `backfill_automation_state`, under each
+        run's mutation lock). Until then the automation list reads their ledgers. One load per
+        controller at each start (a recorded one is skipped at once); a ledger read per automation
+        only the first time."""
+        from abstractruntime.automations.service import backfill_automation_state
+
+        runtime = getattr(self._host, "runtime", None)
+        if runtime is None:
+            return
+        done = 0
+        for row in self.run_store.list_run_index(role="controller", limit=1_000_000) or []:
+            try:
+                if backfill_automation_state(runtime, str(row.get("run_id"))):
+                    done += 1
+            except Exception:  # noqa: BLE001 - one automation never stops the others (its list reads its ledger)
+                logger.warning("GatewayRunner: recording the list state of automation %s failed", row.get("run_id"), exc_info=True)
+        if done:
+            logger.info("GatewayRunner: recorded the list state of %d automation(s) created before it was kept", done)
 
     def _automation_owner(self, automation_id: str) -> Optional[str]:
         """`<tenant>:<user>` of the automation (`_meta.automation_owner`), None for one created
@@ -1544,6 +1571,10 @@ class GatewayRunner:
                     recover_stopped_automations(self._host.runtime, now=utc_now_iso())
                 except Exception:
                     logger.exception("GatewayRunner: bringing back stopped automations failed (base_dir=%s)", self._base_dir)
+                try:
+                    self._backfill_automation_states()
+                except Exception:
+                    logger.exception("GatewayRunner: recording the automations' list state failed (base_dir=%s)", self._base_dir)
                 yielded = self._loop()
                 if not yielded:
                     return

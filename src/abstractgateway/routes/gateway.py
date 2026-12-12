@@ -10251,30 +10251,6 @@ def _note_runs_scan_depth(key: tuple, *, rows_per_item: Optional[float] = None, 
             _RUNS_SCAN_DEPTH.pop(next(iter(_RUNS_SCAN_DEPTH)), None)
 
 
-_EXCLUDE_KIND_SUPPORT: Dict[type, bool] = {}
-
-
-def _store_takes(rs: Any, parameter: str) -> bool:
-    """The store's `list_run_index` takes `parameter` (`exclude_session_kind`, `row_filter`:
-    AbstractRuntime after 0.24.2; an older store is asked without them and answers the same,
-    slower)."""
-    key = (type(rs), parameter)
-    hit = _EXCLUDE_KIND_SUPPORT.get(key)  # type: ignore[arg-type]
-    if hit is None:
-        import inspect
-
-        try:
-            hit = parameter in inspect.signature(rs.list_run_index).parameters
-        except (TypeError, ValueError, AttributeError):
-            hit = False
-        _EXCLUDE_KIND_SUPPORT[key] = hit  # type: ignore[index]
-    return hit
-
-
-def _store_excludes_session_kinds(rs: Any) -> bool:
-    return _store_takes(rs, "exclude_session_kind")
-
-
 def purpose_row_filter(*, archive_filter: bool, kinds: Any, want_all: bool, want_kinds: Any, kinds_map: Dict[str, str]) -> Optional[Tuple[Any, Any]]:
     """`(row_filter, row_filter_key)` for a turn listing filtered by purpose, or None.
 
@@ -10754,12 +10730,11 @@ async def list_runs(
     # A conversation listing never walks automation occurrences (2026-12-12: on a store of 120
     # automations x 150 occurrences and ten conversations, the 30 conversation turns sat among
     # 17,800 occurrence roots the store listed and the gateway then dropped, 4-5 s per load).
-    excluded_kinds = (
-        conversation_listing_excludes(archive_filter=archive_filter, kinds=kinds, want_kinds=want_kinds, kinds_map=kinds_map)
-        if _store_excludes_session_kinds(rs) else None
-    )
+    # Every run store the gateway is given is one of AbstractRuntime's (JSON files, SQLite, in
+    # memory, under the offloading wrapper), and all of them take these filters (storage/base.py).
+    excluded_kinds = conversation_listing_excludes(archive_filter=archive_filter, kinds=kinds, want_kinds=want_kinds, kinds_map=kinds_map)
     exclude_kw: Dict[str, Any] = {"exclude_session_kind": ",".join(excluded_kinds)} if excluded_kinds else {}
-    if not exclude_kw and _store_takes(rs, "row_filter"):
+    if not exclude_kw:
         # Docs, Notes, automation sessions...: the store applies the purpose rule itself.
         purpose = purpose_row_filter(archive_filter=archive_filter, kinds=kinds, want_all=want_all, want_kinds=want_kinds, kinds_map=kinds_map)
         if purpose is not None:
@@ -11047,7 +11022,7 @@ async def await_run_index(rs: Any, *, limit_s: float = 300.0) -> None:
     """Wait ON THE EVENT LOOP while the run store builds its indexes (the boot's warm-up), so a
     listing never holds a pool thread waiting for that build or scanning beside it
     (2026-12-12: two such listings held both `listings` threads for the length of the build).
-    A store without `index_build_in_progress` (an older runtime, SQLite) never waits."""
+    A store with no index build (SQLite, in memory: no `index_build_in_progress`) never waits."""
     inner = getattr(rs, "inner", None) or getattr(rs, "_inner", None) or rs
     building = getattr(inner, "index_build_in_progress", None)
     if not callable(building):

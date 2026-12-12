@@ -254,7 +254,7 @@ def test_automations_read_the_seen_cursors_once_and_stay_exact(client: TestClien
     reads: List[int] = []
     real = AttentionPreferenceStore._read
     monkeypatch.setattr(AttentionPreferenceStore, "_read", lambda self: (reads.append(1), real(self))[1])
-    monkeypatch.setattr(R, "_unseen_items", lambda svc, aid, seen, latest: [])
+    monkeypatch.setattr(R, "_unseen_items", lambda svc, aid, seen, latest, rows=None: [])
     R._LIST_MEMO.clear()
     body = client.get("/api/gateway/automations?limit=200", headers=HEADERS).json()
     assert len(reads) == 1, len(reads)  # was one per row
@@ -326,8 +326,8 @@ def test_a_purpose_listing_is_filtered_by_the_store_with_the_same_answer(client:
     ids = {i["run_id"] for i in with_filter["items"]}
     want = set(made[expect]) if expect else set(made["notes"]) | set(made["process"])
     assert ids == want
-    # The same listing answered without the store's filter (the path of an older runtime): identical.
-    monkeypatch.setattr(G, "_store_takes", lambda rs, parameter: False)
+    # The same listing answered by the gateway's own filters alone (the store given no filter): identical.
+    monkeypatch.setattr(G, "purpose_row_filter", lambda **kw: None)
     without = client.get(url, headers=HEADERS).json()
     assert without == with_filter
 

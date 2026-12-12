@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict
 # without them fails at import, never silently.
 from abstractruntime.automation_queries import ChangedSinceUnsupported, automation_summary
 from abstractruntime.automations.attention import (
+    attention_page_by_rows,
     list_attention,
     normalize_occurrence_output,
     pending_waits,
@@ -50,7 +51,9 @@ from abstractruntime.automations.service import (
     adopt_legacy_schedule_projection,
     create_automation,
     get_automation,
+    NOT_RECORDED,
     latest_occurrence,
+    recorded_latest_occurrence,
     list_occurrences,
     start_discussion,
 )
@@ -314,7 +317,8 @@ def _attention_block(svc: Any, principal: Any, controller: Any, waits: List[Dict
         # Nothing unseen (the usual case): the ledger is not read at all. Otherwise
         # `list_attention` reads back from the ledger's end to the seen floor, once: the items
         # with seq in (seen, latest] are append-only ledger facts, so that pair names them.
-        items = _unseen_items(svc, str(controller.run_id), seen, latest)
+        state = ((getattr(controller, "vars", None) or {}).get("_runtime") or {}).get("automation") or {}
+        items = _unseen_items(svc, str(controller.run_id), seen, latest, state.get("attention_rows"))
     unseen = max(latest - seen, len(items), 0)
     return {
         "pending_waits": len(waits),
@@ -333,21 +337,7 @@ _UNSEEN_ITEMS: "OrderedDict[Any, List[Dict[str, Any]]]" = OrderedDict()
 _UNSEEN_MAX = 2048
 
 
-_LATEST_HINT: List[bool] = []
-
-
-def _list_attention_takes_latest() -> bool:
-    if not _LATEST_HINT:
-        import inspect
-
-        try:
-            _LATEST_HINT.append("latest_seq" in inspect.signature(list_attention).parameters)
-        except (TypeError, ValueError):
-            _LATEST_HINT.append(False)
-    return _LATEST_HINT[0]
-
-
-def _unseen_items(svc: Any, automation_id: str, seen: int, latest: int) -> List[Dict[str, Any]]:
+def _unseen_items(svc: Any, automation_id: str, seen: int, latest: int, rows: Any = None) -> List[Dict[str, Any]]:
     """The oldest `_ITEMS_MAX` attention items above `seen`, kept per (plane, automation, seen,
     latest): attention records are append-only and numbered, so a new item moves `latest`
     (a new key) and nothing else can change the answer."""
@@ -357,9 +347,12 @@ def _unseen_items(svc: Any, automation_id: str, seen: int, latest: int) -> List[
         if hit is not None:
             _UNSEEN_ITEMS.move_to_end(key)
             return copy.deepcopy(hit)
-    # `latest_seq` lets the runtime read the ledger from the nearer end (AbstractRuntime after 0.24.2).
-    hint = {"latest_seq": int(latest)} if _list_attention_takes_latest() else {}
-    page = list_attention(svc.host.ledger_store, automation_id, after_seq=seen, limit=_ITEMS_MAX, **hint)
+    # The controller's `attention_rows`: each item's record read by its ledger seq. The ledger is
+    # read only when a row is missing or malformed (an item from before the rows were kept and not
+    # backfilled, or a crash between a record and its save).
+    page = attention_page_by_rows(svc.host.ledger_store, automation_id, rows, after_seq=seen, latest_seq=latest, limit=_ITEMS_MAX)
+    if page is None:
+        page = list_attention(svc.host.ledger_store, automation_id, after_seq=seen, limit=_ITEMS_MAX, latest_seq=int(latest))
     items = [_attention_item(i) for i in page["items"]]
     with _UNSEEN_LOCK:
         _UNSEEN_ITEMS[key] = items
@@ -569,10 +562,17 @@ def automation_summary_row(
         reason = pause_reason(svc.config.data_dir, str(controller.run_id))
         if reason:
             out["paused_reason"] = reason
-    occ = latest_occurrence(runtime, str(controller.run_id), user_turn=False)
+    occ, facts = _latest_occurrence_of(runtime, controller)
     if occ is not None:
-        child = svc.host.run_store.load(str(occ["run_id"]))
-        answer = _occurrence_answer(child, svc.host.artifact_store)
+        if facts is not None and str(occ.get("status")) in _TERMINAL_OCCURRENCE:
+            # What the decision that completed it read from its run (kept with the controller's
+            # summary): no ledger read, no run load.
+            answer = {"answer": str(facts.get("answer") or "")}
+            used_tokens = facts.get("context_used_tokens")
+        else:
+            child = svc.host.run_store.load(str(occ["run_id"]))
+            answer = _occurrence_answer(child, svc.host.artifact_store)
+            used_tokens = context_used_tokens(child)
         last = {
             "run_id": occ["run_id"],
             "index": occ["index"],
@@ -589,12 +589,27 @@ def automation_summary_row(
         out["last_occurrence"] = last
         # Observer board (2026-10-15): the context bar's `used` — the history the
         # last occurrence was handed, as its own run recorded it; null when unrecorded.
-        out["context_used_tokens"] = context_used_tokens(child)
+        out["context_used_tokens"] = used_tokens
     else:
         out["context_used_tokens"] = None
     aid = str(controller.run_id)
     out["last_notification"] = notifications.get(aid) if notifications is not None and aid in notifications else _last_notification(svc, aid)
     return out
+
+
+_TERMINAL_OCCURRENCE = ("completed", "failed", "cancelled")
+
+
+def _latest_occurrence_of(runtime: Any, controller: Any) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """`(row, facts)` of the newest occurrence, from the controller's own state (`occurrence_summary`,
+    kept by every occurrence decision; `facts` = what the completing decision read from the
+    occurrence's run, or None: the caller then reads the run). The one fallback, for a state
+    without a valid record (an automation from before it, until the runner's start records it):
+    the ledger's tail (`latest_occurrence`)."""
+    recorded = recorded_latest_occurrence(runtime, controller)
+    if recorded is not NOT_RECORDED:
+        return (None, None) if recorded is None else recorded
+    return latest_occurrence(runtime, str(controller.run_id), user_turn=False), None
 
 
 def _last_notifications(svc: Any, automation_ids: List[str]) -> Optional[Dict[str, Optional[Dict[str, Any]]]]:

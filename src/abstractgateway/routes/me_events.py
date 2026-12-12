@@ -78,6 +78,7 @@ async def list_my_events(
     after: int = Query(0, ge=0, description="The last sequence already consumed (0 = from the start)."),
     limit: int = Query(100, ge=0, le=PAGE_MAX, description="Events per page. 0 = the head only: no event, `head` = the newest sequence, `more` false and `next_after` = `after` (nothing to page on); a client follows the stream from `head`."),
     channel: Optional[str] = Query(None, description="Only these channels (comma-separated); `attention` = attention.* events."),
+    state: Optional[str] = Query(None, description="`open_waits` (with `limit=0`): the answer also carries `open_waits`, the waits on you (questions, approvals) still open at `head`, from the runner's own record of them; follow the stream from `head` for what changes after."),
 ) -> Dict[str, Any]:
     """A page of the caller's events with `sequence > after`, oldest first, optionally only on some
     channels (`channel=a,b`; `attention` is the channel of attention.* events).
@@ -89,6 +90,16 @@ async def list_my_events(
     ten pages of 1,000 events, about 1 s warm and 2 to 8 s after a restart)."""
     stream = _my_stream(request)
     channels = _channels(channel)
+    if state is not None:
+        if str(state).strip() != "open_waits":
+            raise HTTPException(status_code=422, detail="state must be open_waits")
+        if int(limit) != 0:
+            raise HTTPException(status_code=422, detail="state=open_waits answers the state at head: use it with limit=0")
+        from ..events_stream import open_waits_at_head
+
+        snap = await off_loop("light", open_waits_at_head, stream)
+        return {"stream": stream.name, "events": [], "next_after": int(after), "head": snap["head"], "more": False,
+                "open_waits": snap["open_waits"]}
     if int(limit) == 0:
         head = await off_loop("light", stream.head)
         # The head only: nothing to page on (`more` false, `next_after` unchanged).
