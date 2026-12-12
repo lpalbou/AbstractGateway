@@ -74,26 +74,37 @@ def test_the_list_from_the_state_equals_the_list_from_the_ledgers(live: TestClie
             _run(live, aid, f"c{i}-{aid}", i)  # command ids are global
     rs = get_gateway_service().host.run_store
     state0 = rs.load(ids[0]).vars["_runtime"]["automation"]
-    assert state0["occurrence_summary"]["index"] == 3 and state0["occurrence_summary"]["child"]["answer"]
-    assert len(state0["attention_rows"]) == int(state0["attention_seq"]) == 3
+    assert state0["last_outcome"]["index"] == 3 and "fired_at" in state0["last_outcome"]
+    assert state0["occurrence_excerpt"]["run_id"] == state0["last_outcome"]["run_id"]
 
-    # The recorded path: no ledger tail, no occurrence run loaded.
+    # The state path: no ledger tail, no occurrence run loaded.
+    import abstractruntime.automations.service as S
+
     calls = {"latest": 0, "loads": []}
-    real_latest, real_load = R.latest_occurrence, JsonFileRunStore.load
-    monkeypatch.setattr(R, "latest_occurrence", lambda *a, **kw: (calls.__setitem__("latest", calls["latest"] + 1), real_latest(*a, **kw))[1])
+    real_latest, real_load = S.latest_occurrence, JsonFileRunStore.load
+    monkeypatch.setattr(S, "latest_occurrence", lambda *a, **kw: (calls.__setitem__("latest", calls["latest"] + 1), real_latest(*a, **kw))[1])
     monkeypatch.setattr(JsonFileRunStore, "load", lambda self, rid: (calls["loads"].append(rid), real_load(self, rid))[1])
     from_state = _list(live)
     occurrence_runs = {it["last_occurrence"]["run_id"] for it in from_state["items"]}
     assert calls["latest"] == 0 and not (occurrence_runs & set(calls["loads"]))
-    assert all(it["attention"]["unseen_count"] == 3 and len(it["attention"]["items"]) == 3 for it in from_state["items"])
+    assert all(it["last_occurrence"]["excerpt"] for it in from_state["items"])
 
-    # The same automations as an older runtime left them: no summary, no rows.
+    # A deleted occurrence run: its words are not served any more (the excerpt is kept for that run
+    # id only while the run exists), as the ledger path never served them.
+    first = from_state["items"][0]
+    rs.delete(first["last_occurrence"]["run_id"])
+    from_state = _list(live)
+    assert {it["automation_id"]: it for it in from_state["items"]}[first["automation_id"]]["last_occurrence"]["excerpt"] == ""
+
+    # The same automations as a 0.25.0 runtime leaves them (last_outcome without the card's facts,
+    # no excerpt): the one fallback reads the ledger and the runs, and answers the same.
     for aid in ids:
         run = rs.load(aid)
         st = run.vars["_runtime"]["automation"]
-        st.pop("occurrence_summary", None)
-        st.pop("attention_rows", None)
+        st["last_outcome"] = {k: st["last_outcome"][k] for k in ("run_id", "index", "status", "attempts", "finished_at")}
+        st.pop("occurrence_excerpt", None)
         rs.save(run)
     from_ledgers = _list(live)
     assert calls["latest"] == len(ids)
     assert from_ledgers == from_state
+

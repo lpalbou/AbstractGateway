@@ -70,3 +70,23 @@ def test_the_boot_repair_reads_only_above_the_floor(tmp_path: Path, monkeypatch:
     assert [(d["automation_id"], d["seq"]) for d in raised] == [(ids[1], 31), (ids[1], 32)]
     assert full == []  # the tail only (read backwards), never the whole ledger
     assert rebuild_attention(stream, rs, ls)["appended"] == 0
+
+
+def test_a_record_appended_before_a_crash_is_repaired_at_the_next_start(tmp_path: Path) -> None:
+    """Reviewer finding 8: the crash this repair is for leaves the record appended and the state
+    not saved (`attention_seq` still at the floor, an `intent` pending): the tail is read."""
+    from abstractruntime.automations.ledger import _step_record
+
+    rs, ls = _stores(tmp_path)
+    aid = _automation(rs, ls, 5)
+    stream = UserEventStream(tmp_path / "data", "default", "admin")
+    stream.append("run.started", event_id="seed", data={"run_id": "x"})
+    rebuild_attention(stream, rs, ls)  # baseline: floor 5
+    ctl = rs.load(aid)
+    att = {"kind": "notify", "seq": 6, "title": "t", "body": "b"}
+    ls.append(_step_record(ctl, name="automation.completed", key=f"automation:completed:{aid}:6",
+                           payload={"run_id": "r6", "index": 6, "status": "completed", "attempts": 1, "attention": att},
+                           node_id="n", at="2026-12-12T00:00:00+00:00"))
+    ctl.vars["_runtime"]["automation"]["intent"] = {"key": f"automation:completed:{aid}:6", "state_version": 7}
+    rs.save(ctl)  # attention_seq still 5: the crash
+    assert rebuild_attention(stream, rs, ls)["appended"] == 1

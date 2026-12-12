@@ -6090,7 +6090,7 @@ serve:
 | `/api/gateway/automations*`, `/api/gateway/trigger-sources` | automations: recurring workflows, their occurrences and attention | [automations.md](docs/automations.md) |
 | `/api/gateway/runs/{run_id}/decisions` | one calibrated decision about a text (yes/no, choice and score answers with confidence), as a durable child run | [below](#decisions) |
 | `/api/gateway/runs/{run_id}/view`, `/view/stream` | the replay view of a run tree: status, the interaction to answer, messages, activities, artifacts, usage (one reconstruction, every client) | [below](#replay-view-runsrun_idview) |
-| `/api/gateway/me/events`, `/me/events/stream`, `/me/events/notifications` | your own event stream: what happened for you outside the steps of a run (catch-up, SSE) | [below](#your-event-stream-apigatewaymeevents) |
+| `/api/gateway/me/events`, `/me/events/stream`, `/me/waits`, `/me/events/notifications` | your own event stream: what happened for you outside the steps of a run (catch-up, SSE) | [below](#your-event-stream-apigatewaymeevents) |
 | `/api/gateway/me/push/devices` | the watches and iPhones that get your alerts while their app is closed (Apple push) | [below](#push-devices-apigatewaymepushdevices), [push.md](docs/push.md) |
 | `/api/gateway/push/settings` | the gateway's Push forwarder address (admins) | [below](#push-forwarder-apigatewaypushsettings), [push.md](docs/push.md#your-own-forwarder) |
 
@@ -7842,22 +7842,24 @@ events of other channels too); `head` is the newest sequence; `more` says a furt
 equal to `after` (nothing to page on). Use it to learn where the stream stands before reading a
 list, so that you can tell afterwards whether anything happened in between.
 
-`state=open_waits` (with `limit=0`; another `limit` or `state` answers `422`) adds `open_waits`: the
-waits on you still open at `head` (a question or an approval waiting on any of your runs,
-conversations and automations alike), each `{run_id, session_id, wait_key, step_id, kind:
-question|approval, wait_kind, record_key, prompt_ref, since}`, oldest first. It is what folding the
-history's `attention.raised` / `attention.seen` events up to `head` gives, answered from the
-runner's own record of the open waits (kept in your stream's state as it records them) plus the
-few events after that record, in one read: show them, then follow
-`/me/events/stream?after=<head>` for what changes. Available from the gateway release after
-0.29.0; an older gateway answers without the `open_waits` key (0.29.0 ignores the parameter;
-before 0.29.0 `limit=0` is refused with `422`), and a client then reads the history from
-`after=0` as before.
-
 ```bash
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?after=0&limit=100"
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0"   # {..., events: [], head: <newest>}
-curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0&state=open_waits"   # {..., head, open_waits: [...]}
+```
+
+### What waits on you now: `GET /api/gateway/me/waits`
+
+`{head, waits: [{run_id, session_id, wait_key, step_id, kind: question|approval, wait_kind,
+record_key, prompt_ref, since}]}`: the waits on you still open at `head` (a question or an approval
+waiting on any of your runs, conversations and automations alike), oldest first; `since` is the
+time of the wait's `attention.raised` event. It is what folding the stream's `attention.raised` /
+`attention.seen` events up to `head` gives, answered from the runner's own record of the open
+waits plus the few events after it, in one read: show them, then follow
+`/me/events/stream?after=<head>` for what changes. A gateway without this route (0.29.0 and
+earlier) answers `404`; a client then reads the history from `after=0`.
+
+```bash
+curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/waits"
 ```
 
 ### Stay live: `GET /api/gateway/me/events/stream?after=<sequence>&heartbeat_s=15`

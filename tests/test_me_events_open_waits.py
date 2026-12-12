@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from abstractgateway.events_stream import UserEventStream, _fold_wait_event, open_waits_at_head, record_wait_raised, record_wait_seen
+from abstractgateway.events_stream import UserEventStream, _fold_wait_event, record_wait_raised, record_wait_raised_event, record_wait_seen, waits_at_head
 
 
 def _item(run: str, step: str = "s1", kind: str = "question") -> Dict[str, Any]:
@@ -51,12 +51,12 @@ def test_the_state_plus_the_events_after_it_equals_the_whole_history(tmp_path: P
     reads: List[int] = []
     real = stream.read
     monkeypatch.setattr(stream, "read", lambda **kw: (reads.append(kw.get("after")), real(**kw))[1])
-    snap = open_waits_at_head(stream)
+    snap = waits_at_head(stream)
     assert reads == [4]  # only the events after the stamp (4), never the history
     assert snap["head"] == stream.head()
-    assert sorted(w["run_id"] for w in snap["open_waits"]) == _full_fold(stream) == ["b", "c"]
-    assert {w["run_id"]: w["step_id"] for w in snap["open_waits"]} == {"b": "s2", "c": "s1"}
-    assert all(w["prompt_ref"] == f"/api/gateway/runs/{w['run_id']}" and w["since"] for w in snap["open_waits"])
+    assert sorted(w["run_id"] for w in snap["waits"]) == _full_fold(stream) == ["b", "c"]
+    assert {w["run_id"]: w["step_id"] for w in snap["waits"]} == {"b": "s2", "c": "s1"}
+    assert all(w["prompt_ref"] == f"/api/gateway/runs/{w['run_id']}" and w["since"] for w in snap["waits"])
 
 
 def test_an_unstamped_state_is_folded_from_the_start_once(tmp_path: Path) -> None:
@@ -64,11 +64,11 @@ def test_an_unstamped_state_is_folded_from_the_start_once(tmp_path: Path) -> Non
     a = _item("a")
     record_wait_raised(stream, a, session_id="sa")
     _save_state(stream, {}, stamp=False)  # a runner of the previous release: no stamp (and a stale set)
-    assert [w["run_id"] for w in open_waits_at_head(stream)["open_waits"]] == ["a"]
-    assert open_waits_at_head(UserEventStream(tmp_path / "empty", "default", "carol")) == {"head": 0, "open_waits": []}
+    assert [w["run_id"] for w in waits_at_head(stream)["waits"]] == ["a"]
+    assert waits_at_head(UserEventStream(tmp_path / "empty", "default", "carol")) == {"head": 0, "waits": []}
 
 
-def test_the_route_answers_the_state_and_refuses_what_it_cannot_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
     from automations_fixtures import HEADERS, gateway_env
@@ -80,16 +80,15 @@ def test_the_route_answers_the_state_and_refuses_what_it_cannot_page(tmp_path: P
 
     with TestClient(app) as client:
         stream = stream_for(get_gateway_service().config.data_dir, "default", "admin")
-        record_wait_raised(stream, _item("r1"), session_id="s1")
-        r = client.get("/api/gateway/me/events", headers=HEADERS, params={"state": "open_waits", "limit": 0})
+        event, _created = record_wait_raised_event(stream, _item("r1"), session_id="s1")
+        r = client.get("/api/gateway/me/waits", headers=HEADERS)
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["head"] == stream.head() and body["more"] is False and body["events"] == []
-        assert [w["run_id"] for w in body["open_waits"]] == ["r1"] and body["open_waits"][0]["session_id"] == "s1"
-        assert client.get("/api/gateway/me/events", headers=HEADERS, params={"state": "open_waits", "limit": 5}).status_code == 422
-        assert client.get("/api/gateway/me/events", headers=HEADERS, params={"state": "everything", "limit": 0}).status_code == 422
-        # Without the parameter: the plain head-only answer, no `open_waits` key (how a client tells).
-        assert "open_waits" not in client.get("/api/gateway/me/events", headers=HEADERS, params={"limit": 0}).json()
+        assert set(body) == {"head", "waits"} and body["head"] == stream.head()
+        (w,) = body["waits"]
+        assert w["run_id"] == "r1" and w["session_id"] == "s1" and w["since"] == event["time"]
+        # `me/events` has no `state` mode any more: the parameter is ignored, the head-only answer stays.
+        assert "open_waits" not in client.get("/api/gateway/me/events", headers=HEADERS, params={"limit": 0, "state": "open_waits"}).json()
 
 
 def test_the_runner_stamps_its_record_and_the_state_follows_a_real_wait(tmp_path: Path) -> None:
@@ -104,11 +103,35 @@ def test_the_runner_stamps_its_record_and_the_state_follows_a_real_wait(tmp_path
     runner._drain_user_stream()
     state = stream.state()
     assert 0 < state["open_waits_head"] <= stream.head() and rid in state["open_waits"] and state["open_waits"][rid]["since"]
-    snap = open_waits_at_head(stream)
-    assert [w["run_id"] for w in snap["open_waits"]] == _full_fold(stream) == [rid]
-    assert snap["open_waits"][0]["session_id"] == "s1" and snap["open_waits"][0]["kind"] == "question"
-    raised = snap["open_waits"][0]
+    snap = waits_at_head(stream)
+    assert [w["run_id"] for w in snap["waits"]] == _full_fold(stream) == [rid]
+    assert snap["waits"][0]["session_id"] == "s1" and snap["waits"][0]["kind"] == "question"
+    raised = snap["waits"][0]
     runtime.resume(workflow=wf, run_id=rid, wait_key=raised["wait_key"], payload={"response": "yes"}, max_steps=0)
     runner._tick_run(rid)
-    assert open_waits_at_head(stream)["open_waits"] == [] and _full_fold(stream) == []
+    assert waits_at_head(stream)["waits"] == [] and _full_fold(stream) == []
     assert 0 < stream.state()["open_waits_head"] <= stream.head()
+
+
+def test_a_wait_saved_between_the_two_reads_on_a_pruned_stream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reviewer finding 6: the state is read before the head. A wait the runner raises and saves
+    just before the state read is in the state; the older waits stay, even though their events
+    were pruned (reading the head first sent this case to a fold of the pruned history: empty)."""
+    stream = UserEventStream(tmp_path, "default", "dora")
+    a = _item("a")
+    record_wait_raised(stream, a, session_id="sa")
+    _save_state(stream, {"a": a})
+    for i in range(6):
+        stream.append("run.started", event_id=f"run.started:{i}", data={"run_id": f"x{i}"})
+    stream.inbox.prune(retention={"keep_events": 2})  # a's raised event is gone
+    real_state = stream.state
+    c = _item("c")
+
+    def state_after_a_concurrent_raise():
+        monkeypatch.setattr(stream, "state", real_state)
+        record_wait_raised(stream, c, session_id="sc")
+        _save_state(stream, {"a": a, "c": c})
+        return real_state()
+
+    monkeypatch.setattr(stream, "state", state_after_a_concurrent_raise)
+    assert sorted(w["run_id"] for w in waits_at_head(stream)["waits"]) == ["a", "c"]

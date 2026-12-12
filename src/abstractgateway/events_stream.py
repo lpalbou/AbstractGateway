@@ -291,18 +291,9 @@ class UserEventStream:
         return out
 
     def change_token(self) -> Tuple[int, int]:
-        """Moves on every append, by any process: the events folder's mtime (an append creates its
-        event file there; AbstractRuntime after 0.25.0 no longer rewrites `index.json` on every append)
-        and the index's size. Two stats."""
-        try:
-            ev = (self.dir / "events").stat().st_mtime_ns
-        except OSError:
-            ev = 0
-        try:
-            st = (self.dir / "index.json").stat()
-            return int(ev) ^ int(st.st_mtime_ns), int(st.st_size)
-        except OSError:
-            return (int(ev), 0)
+        """Moves on every append, by any process: the stream's head (the inbox reads it from its
+        index, completed from the event files past it; 0.05 ms)."""
+        return (int(self.head()), 0)
 
     def state(self) -> Dict[str, Any]:
         return self.inbox.stream_state(self.name)
@@ -800,9 +791,12 @@ def rebuild_attention(stream: UserEventStream, run_store: Any, ledger_store: Any
             # automation's whole ledger, about 2 s for 120 automations of 150 occurrences).
             controller = run_store.load(aid)
             try:
-                latest = int(state_of(controller).get("attention_seq") or 0) if controller is not None else None
+                ctl_state = state_of(controller) if controller is not None else None
             except LookupError:
-                latest = None
+                ctl_state = None
+            # A decision in flight (`intent`: its record may be appended, its state not saved, the
+            # very crash this repair is for): the count is not to be trusted, read the tail.
+            latest = int(ctl_state.get("attention_seq") or 0) if ctl_state is not None and not ctl_state.get("intent") else None
             if latest is not None and latest <= floor:
                 continue
             if baseline and latest is not None:
@@ -893,8 +887,14 @@ def record_wait_raised(stream: UserEventStream, item: Mapping[str, Any], *, sess
     """`attention.raised {kind: approval|question, run_id, session_id, wait_key, step_id,
     record_key, prompt_ref}`: the client fetches the prompt (and the calls awaiting approval) from
     `prompt_ref`, the run."""
+    return record_wait_raised_event(stream, item, session_id=session_id)[1]
+
+
+def record_wait_raised_event(stream: UserEventStream, item: Mapping[str, Any], *, session_id: Optional[str]) -> Tuple[Dict[str, Any], bool]:
+    """`record_wait_raised`, returning `(event, created)`: the event's `time` is the wait's `since`
+    (the same clock whether a reader folds the events or reads the runner's record)."""
     rid = str(item["run_id"])
-    _e, created = stream.append(
+    return stream.append(
         "attention.raised",
         event_id=_wait_event_id("attention.raised", item),
         subject=rid,
@@ -910,7 +910,6 @@ def record_wait_raised(stream: UserEventStream, item: Mapping[str, Any], *, sess
             "prompt_ref": f"/api/gateway/runs/{rid}",
         },
     )
-    return created
 
 
 def _get_path(obj: Any, path: Any) -> Any:
@@ -985,18 +984,20 @@ def _fold_wait_event(open_waits: Dict[str, Dict[str, Any]], ev: Mapping[str, Any
             open_waits.pop(rid, None)
 
 
-def open_waits_at_head(stream: "UserEventStream") -> Dict[str, Any]:
-    """The waits on a person still open at the stream's head: `{head, open_waits: [...]}`.
+def waits_at_head(stream: "UserEventStream") -> Dict[str, Any]:
+    """The waits on a person still open at the stream's head: `{head, waits: [...]}`
+    (`GET /me/waits`).
 
     From the stream state the runner keeps (`open_waits`, written under its waits lock after the
-    wait event it records, with `open_waits_head`, the sequence that state includes), plus the
-    wait events after that sequence, read up to `head` (taken FIRST: a wait raised after it
-    arrives on the stream from `head`). Exactly what folding the whole history to `head` gives,
-    in one state read and usually no event read. A state written before `open_waits_head`
-    existed is folded from the start of the retained stream once more (the runner stamps it at
-    its next start or wait change)."""
-    head = int(stream.head())
+    wait event it records, stamped with `open_waits_head`, the sequence it includes) plus the wait
+    events after that stamp up to `head`. Exactly what folding the history to `head` gives, in one
+    state read and usually no event read. `since` is the `attention.raised` event's time either
+    way. A state without a stamp (a runner of 0.29.0) is folded from the start of the retained
+    stream once more (the runner stamps it at its next start or wait change)."""
+    # The state FIRST, then the head: every wait event the state includes is at or below the
+    # head read after it, and any later one is folded below (or arrives on the stream).
     state = stream.state()
+    head = int(stream.head())
     stored = state.get("open_waits")
     as_of = state.get("open_waits_head")
     if isinstance(stored, Mapping) and isinstance(as_of, int) and 0 <= as_of <= head:
@@ -1019,7 +1020,7 @@ def open_waits_at_head(stream: "UserEventStream") -> Dict[str, Any]:
     items = sorted(open_waits.values(), key=lambda w: (str(w.get("since") or ""), str(w.get("run_id") or "")))
     for w in items:
         w["prompt_ref"] = f"/api/gateway/runs/{w['run_id']}"
-    return {"head": head, "open_waits": items}
+    return {"head": head, "waits": items}
 
 
 def latest_wait_record(ledger_store: Any, run: Any) -> Optional[Dict[str, Any]]:
