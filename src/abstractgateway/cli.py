@@ -1175,12 +1175,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     serve.add_argument(
         "--run-index",
-        default="verify",
+        default="trusted",
         choices=["trusted", "verify"],
         dest="run_index",
-        help="How run listings are answered (AbstractRuntime 0.12 trusted run index). `verify` (default in this "
-        "release): the directory scan answers and the in-memory index is compared with it, mismatches counted under "
-        "run_index in /api/health. `trusted`: the index answers, no scan. There is no environment variable.",
+        help="How run listings are answered (AbstractRuntime's run index). `trusted` (the default): the in-memory "
+        "index answers, no scan; a run file written without a run store shows its old listing fields until the "
+        "background reconciliation (about 60 s when the folder moved, 600 s at most). `verify`: every listing "
+        "re-checks the disk (a scan of every run file) and compares, mismatches counted under run_index in "
+        "/api/health. There is no environment variable.",
     )
     from .work_pools import DEFAULT_SIZES as _POOL_DEFAULTS
 
@@ -1210,6 +1212,15 @@ def main(argv: list[str] | None = None) -> None:
         metavar="N",
         help="Threads for long waits outside the gateway: mail and feeds, provider endpoints, model generation "
         f"(default: {_POOL_DEFAULTS['watchers']}).",
+    )
+    serve.add_argument(
+        "--pool-listings",
+        type=int,
+        default=_POOL_DEFAULTS["listings"],
+        dest="pool_listings",
+        metavar="N",
+        help="Threads for the run and automation listings a page load asks (default: "
+        f"{_POOL_DEFAULTS['listings']}). They wait for each other, never in front of the other reads.",
     )
 
     runner = sub.add_parser(
@@ -1513,7 +1524,7 @@ def main(argv: list[str] | None = None) -> None:
         set_gc_tuning(str(getattr(args, "gc_tuning", "on") or "on") == "on", source="serve")
         from .stores import set_run_index_mode
 
-        set_run_index_mode(str(getattr(args, "run_index", "verify") or "verify"), source="serve")
+        set_run_index_mode(str(getattr(args, "run_index", "trusted") or "trusted"), source="serve")
         from .work_pools import configure_pools
 
         try:
@@ -1521,6 +1532,7 @@ def main(argv: list[str] | None = None) -> None:
                 light=getattr(args, "pool_light", None),
                 heavy=getattr(args, "pool_heavy", None),
                 watchers=getattr(args, "pool_watchers", None),
+                listings=getattr(args, "pool_listings", None),
             )
         except ValueError as e:
             parser.error(str(e))

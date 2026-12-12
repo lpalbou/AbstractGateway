@@ -775,7 +775,7 @@ async def health_check():
     except Exception:
         pass
     # Run index (gateway load 2026-10-26): mode and the shadow counters (verify mode compares the scan
-    # with the in-memory index; `shadow_mismatches` must stay 0 before `--run-index trusted` is the default).
+    # with the in-memory index; `trusted`, the default, answers from it).
     try:
         from .stores import run_index_mode
 

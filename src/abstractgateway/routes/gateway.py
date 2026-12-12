@@ -10251,6 +10251,73 @@ def _note_runs_scan_depth(key: tuple, *, rows_per_item: Optional[float] = None, 
             _RUNS_SCAN_DEPTH.pop(next(iter(_RUNS_SCAN_DEPTH)), None)
 
 
+_EXCLUDE_KIND_SUPPORT: Dict[type, bool] = {}
+
+
+def _store_takes(rs: Any, parameter: str) -> bool:
+    """The store's `list_run_index` takes `parameter` (`exclude_session_kind`, `row_filter`:
+    AbstractRuntime after 0.24.2; an older store is asked without them and answers the same,
+    slower)."""
+    key = (type(rs), parameter)
+    hit = _EXCLUDE_KIND_SUPPORT.get(key)  # type: ignore[arg-type]
+    if hit is None:
+        import inspect
+
+        try:
+            hit = parameter in inspect.signature(rs.list_run_index).parameters
+        except (TypeError, ValueError, AttributeError):
+            hit = False
+        _EXCLUDE_KIND_SUPPORT[key] = hit  # type: ignore[index]
+    return hit
+
+
+def _store_excludes_session_kinds(rs: Any) -> bool:
+    return _store_takes(rs, "exclude_session_kind")
+
+
+def purpose_row_filter(*, archive_filter: bool, kinds: Any, want_all: bool, want_kinds: Any, kinds_map: Dict[str, str]) -> Optional[Tuple[Any, Any]]:
+    """`(row_filter, row_filter_key)` for a turn listing filtered by purpose, or None.
+
+    The predicate is the listing's own purpose rule (`_purpose_listed` without a
+    `session_kind` filter: the row's session mark, else its workflow and attribution,
+    `session_kinds.kind_of`), applied by the store to its index fields before it builds a row,
+    so a Docs or Notes listing walks its own rows instead of every turn of the store. Its key
+    names everything the rule reads (the kinds asked and every session mark), so a store may
+    keep the filtered cut until its index or a mark changes. None when the listing is not
+    filtered by purpose, lists every purpose, or filters by attribution."""
+    from ..session_kinds import kind_of as _kind_of_row
+
+    if not archive_filter or want_all or kinds is not None:
+        return None
+    wanted = frozenset(want_kinds)
+    marks = dict(kinds_map)
+
+    def row_filter(fields: Any) -> bool:
+        return _kind_of_row(marks, fields.get("session_id"), fields.get("workflow_id"), fields.get("session_kind")) in wanted
+
+    return row_filter, ("purpose", wanted, frozenset(marks.items()))
+
+
+def conversation_listing_excludes(*, archive_filter: bool, kinds: Any, want_kinds: Any, kinds_map: Dict[str, str]) -> Optional[Tuple[str, ...]]:
+    """The session kinds a turn listing can leave to the STORE to skip, or None.
+
+    A row whose `session_kind` is an automation one (an automation's controller session or an
+    occurrence) has the purpose of its session's mark, else its workflow's (Note, docs-qa),
+    else `automation` (session_kinds.kind_of): never `conversation`, unless its session is
+    marked `conversation` (no writer does that: `mark_session_kind` never writes the default,
+    checked here anyway). So a listing of conversations only (the default `kind`), filtered
+    by purpose (`archive_filter`) and not by attribution (`session_kind`, which lets
+    automation rows through `_purpose_listed`), would drop every such row after the store
+    built it: the store skips them instead. Every other listing: None (nothing skipped)."""
+    from ..session_kinds import AUTOMATION_SESSION_KINDS, DEFAULT_KIND
+
+    if not archive_filter or kinds is not None or set(want_kinds) != {DEFAULT_KIND}:
+        return None
+    if any(mark == DEFAULT_KIND for mark in kinds_map.values()):
+        return None
+    return tuple(AUTOMATION_SESSION_KINDS)
+
+
 def _is_internal_workflow_id(workflow_id: Any) -> bool:
     """The catalog owns the id scheme, so it owns this question."""
     from ..workflow_catalog import is_internal_workflow_id
@@ -10617,7 +10684,8 @@ async def list_runs(
             # branch on which filter produced the page.
             return _page({"items": child_items, "count": len(child_items), "parent_run_id": prid, "offset": int(offset), "has_more": child_more})
 
-        return await off_loop("heavy", _children_page)
+        await await_run_index(rs)
+        return await off_loop("listings", _children_page)
 
     status_enum: Optional[RunStatus] = None
     if isinstance(status, str) and status.strip():
@@ -10683,12 +10751,25 @@ async def list_runs(
 
     inner = getattr(rs, "_inner", rs)
     plane = getattr(inner, "_base", None) or getattr(rs, "_base", None) or id(rs)
+    # A conversation listing never walks automation occurrences (2026-12-12: on a store of 120
+    # automations x 150 occurrences and ten conversations, the 30 conversation turns sat among
+    # 17,800 occurrence roots the store listed and the gateway then dropped, 4-5 s per load).
+    excluded_kinds = (
+        conversation_listing_excludes(archive_filter=archive_filter, kinds=kinds, want_kinds=want_kinds, kinds_map=kinds_map)
+        if _store_excludes_session_kinds(rs) else None
+    )
+    exclude_kw: Dict[str, Any] = {"exclude_session_kind": ",".join(excluded_kinds)} if excluded_kinds else {}
+    if not exclude_kw and _store_takes(rs, "row_filter"):
+        # Docs, Notes, automation sessions...: the store applies the purpose rule itself.
+        purpose = purpose_row_filter(archive_filter=archive_filter, kinds=kinds, want_all=want_all, want_kinds=want_kinds, kinds_map=kinds_map)
+        if purpose is not None:
+            exclude_kw = {"row_filter": purpose[0], "row_filter_key": purpose[1]}
     # What this listing asks the store and filters on, minus the page bounds: the key of
     # the scan depth it needed last time (`_runs_scan_depth`).
     depth_key = (
         str(plane), getattr(status_enum, "value", None), wid, sid, bool(root_only),
         tuple(sorted(kinds)) if kinds is not None else None, qtext, bool(include_drafts),
-        bool(archive_filter), bool(archived_only), want_kind, bool(filter_internal),
+        bool(archive_filter), bool(archived_only), want_kind, bool(filter_internal), bool(exclude_kw),
     )
 
     # OFF-LOOP (H7c class, 2026-07-13 connect incident): this listing walks
@@ -10743,6 +10824,7 @@ async def list_runs(
                         root_only=bool(root_only),
                         limit=scan_limit,
                         session_kind=",".join(sorted(kinds)) if kinds is not None else None,
+                        **exclude_kw,
                     )
                     row_count = len(rows or [])
                     if bool(root_only):
@@ -10944,7 +11026,7 @@ async def list_runs(
     # by the caller's plane and the exact query string, so two accounts or two
     # filters never share a page.
     key = f"{plane}|{http_write_generation()}|{request.url.query}"
-    return await _coalesced_runs_listing(key, _collect_items)
+    return await _coalesced_runs_listing(key, _collect_items, rs)
 
 
 _http_write_generation = 0
@@ -10961,33 +11043,86 @@ def http_write_generation() -> int:
     return _http_write_generation
 
 
+async def await_run_index(rs: Any, *, limit_s: float = 300.0) -> None:
+    """Wait ON THE EVENT LOOP while the run store builds its indexes (the boot's warm-up), so a
+    listing never holds a pool thread waiting for that build or scanning beside it
+    (2026-12-12: two such listings held both `listings` threads for the length of the build).
+    A store without `index_build_in_progress` (an older runtime, SQLite) never waits."""
+    inner = getattr(rs, "inner", None) or getattr(rs, "_inner", None) or rs
+    building = getattr(inner, "index_build_in_progress", None)
+    if not callable(building):
+        return
+    deadline = time.monotonic() + float(limit_s)
+    while time.monotonic() < deadline:
+        try:
+            if not building():
+                return
+        except Exception:  # noqa: BLE001 - a store that cannot say: do not wait
+            return
+        await asyncio.sleep(0.05)
+
+
 _runs_list_inflight: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}
+_runs_list_waiters: Dict[int, int] = {}  # id(task) -> requests awaiting it
+_runs_list_started: Dict[int, threading.Event] = {}  # id(task) -> set once a thread runs it
 
 
-async def _coalesced_runs_listing(key: str, compute: Any) -> Dict[str, Any]:
+async def _coalesced_runs_listing(key: str, compute: Any, run_store: Any = None) -> Dict[str, Any]:
     """Share one computation among identical concurrent asks. The work runs
     as ONE task; every waiter awaits a shield of it, so a waiter that goes
     away (its client disconnected) cancels nobody else, and a failure reaches
-    every waiter. The event loop is single-threaded: the dict needs no lock."""
+    every waiter. When the LAST waiter goes away while the listing still waits
+    for a thread, it is cancelled and forgotten: it never runs for nobody (a
+    reload abandons the previous page's listings; 2026-12-12 they kept the
+    pool busy). Once a thread runs it, it cannot be stopped: it stays in the
+    map, so the reload's identical ask joins it instead of computing it a
+    second time. The event loop is single-threaded: the dicts need no lock."""
     task = _runs_list_inflight.get(key)
     if task is None:
-        # The heavy pool (work_pools.py): a listing reads the run index and ledger lengths;
-        # the loop's default executor was shared with every other blocking call.
-        task = asyncio.create_task(off_loop("heavy", compute))
+        started = threading.Event()
+
+        def run() -> Dict[str, Any]:
+            started.set()
+            return compute()
+
+        async def listing() -> Dict[str, Any]:
+            if run_store is not None:
+                await await_run_index(run_store)  # never in a pool thread
+            # The listings pool (work_pools.py): a listing reads the run index and ledger
+            # lengths; it never queues in front of the other reads of a page load.
+            return await off_loop("listings", run)
+
+        task = asyncio.create_task(listing())
         _runs_list_inflight[key] = task
+        _runs_list_started[id(task)] = started
         task.add_done_callback(lambda t, k=key: _runs_list_inflight.pop(k, None) if _runs_list_inflight.get(k) is t else None)
+        task.add_done_callback(lambda t: (_runs_list_waiters.pop(id(t), None), _runs_list_started.pop(id(t), None)))
+    _runs_list_waiters[id(task)] = _runs_list_waiters.get(id(task), 0) + 1
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # This waiter was cancelled; the shared task keeps running for the others
-        # (and, when nobody is left, finishes unobserved — its result is simply dropped).
         if not task.done():
+            left = _runs_list_waiters.get(id(task), 1) - 1
+            _runs_list_waiters[id(task)] = left
+            started = _runs_list_started.get(id(task))
+            if left <= 0 and started is not None and not started.is_set():
+                # Nobody waits for it and no thread has picked it up: drop it.
+                if _runs_list_inflight.get(key) is task:
+                    _runs_list_inflight.pop(key, None)
+                task.cancel()
             task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         raise
 
 
 @router.get("/runs/{run_id}/input_data")
 async def get_run_input_data(run_id: str) -> Dict[str, Any]:
+    """Return a best-effort view of the original start inputs for a run (see
+    `_run_input_data`). Off the event loop, in the light pool: it loads the run (a file
+    parse) and may read its bundle; a conversation list asks it once per untitled card."""
+    return await off_loop("light", _run_input_data, run_id)
+
+
+def _run_input_data(run_id: str) -> Dict[str, Any]:
     """Return a best-effort view of the original start inputs for a run.
 
     Security note:

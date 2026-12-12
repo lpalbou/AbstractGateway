@@ -570,11 +570,14 @@ workflow list), the restarts after it the full one.
 ### The gateway answers slowly or uses CPU while idle
 
 1. Read `GET /api/health`: `pools` shows each worker pool's `size`, `threads` and `queued`. Work
-   that stays queued in `heavy` (scans and listings of runs and artifacts) means more concurrent
-   scans than threads: raise `serve --pool-heavy N`, or find the client polling a listing.
+   that stays queued in `heavy` (scans of runs and artifacts) means more concurrent scans than
+   threads: raise `serve --pool-heavy N`; queued in `listings` (run and automation listings), find
+   the client polling a listing.
 2. A restart after a hang leaves an incident file and a log excerpt
    ([the watchdog entry](#the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75)).
-3. `run_index` shows how run listings are answered (`serve --run-index verify|trusted`) and
+3. `run_index` shows how run listings are answered (`serve --run-index trusted|verify`, `trusted` by
+   default; `reconcile_repairs` counts run files the background reconciliation found changed without
+   a run store) and
    `gc_tuning` whether the garbage-collector tuning is on (`serve --gc-tuning on`, the default).
 4. From a checkout, `scripts/perf/ci.sh --enforce` runs the same load test as the nightly CI against a
    synthetic data folder and fails with the probe that went over its limit (without `--enforce` it

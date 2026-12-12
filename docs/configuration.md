@@ -1801,7 +1801,7 @@ Evidence: `src/abstractgateway/split_mode.py`, `src/abstractgateway/cli.py` (`ru
 `abstractgateway --help` shows all subcommands (serve/runner/migrate/triage/…).
 
 Most-used:
-- `abstractgateway serve [--host H] [--port P] [--data-dir DIR] [--flows-dir FOLDER] [--no-runner] [--model-host process|in-process] [--model-host-memory-gb GB] [--model-host-nice N] [--model-idle-unload MINUTES] [--keep-awake on|off] [--reload] [--no-tray] [--tailscale-https on|off] [--watchdog-seconds N] [--unsandboxed-commands] [--push-relay URL|off] [--pool-light N] [--pool-heavy N] [--pool-watchers N] [--run-index trusted|verify] [--gc-tuning on|off]`.
+- `abstractgateway serve [--host H] [--port P] [--data-dir DIR] [--flows-dir FOLDER] [--no-runner] [--model-host process|in-process] [--model-host-memory-gb GB] [--model-host-nice N] [--model-idle-unload MINUTES] [--keep-awake on|off] [--reload] [--no-tray] [--tailscale-https on|off] [--watchdog-seconds N] [--unsandboxed-commands] [--push-relay URL|off] [--pool-light N] [--pool-heavy N] [--pool-watchers N] [--pool-listings N] [--run-index trusted|verify] [--gc-tuning on|off]`.
   Host and port default to the [network exposure](#network-exposure-localhost--local-network--internet)
   setting; with none stored, `--host` defaults to `127.0.0.1` when no auth is configured, else
   `0.0.0.0`, and `--port` to `8080`. Explicit flags override the setting.
@@ -1841,14 +1841,27 @@ Most-used:
     the threads for quick work (sign-in, `/me`, live-update streams, one-record reads), for scans
     and listings of runs and artifacts and workflow reloads, and for long waits outside the gateway
     (mail, feeds, provider endpoints, model generation). Quick work never waits behind a scan; more
-    scans than `--pool-heavy` wait their turn. `GET /api/health` reports each pool's `size`,
-    `threads` and `queued` under `pools`. Evidence: `src/abstractgateway/work_pools.py`.
-  - `--run-index trusted|verify` (default `verify`): how run listings are answered. `verify` lets
-    the folder scan answer and compares AbstractRuntime's in-memory run index with it; `trusted`
-    answers from the index with no scan. `GET /api/health` reports `run_index`: the mode, the planes
-    counted and the summed counters of every plane's run store (`shadow_mismatches` counts the
-    listings where the index and the scan differed; 0 means the index would have answered every
-    listing the same). Evidence: `src/abstractgateway/stores.py`.
+    scans than `--pool-heavy` wait their turn. `--pool-listings N` (default 4): the threads of the
+    run and automation listings (`GET /runs`, `GET /automations`), kept apart so a page load's other
+    reads never wait behind them; a listing that arrives while the run index is being built (right
+    after a start) waits for it without holding one of these threads. `GET /api/health` reports each pool's `size`, `threads` and
+    `queued` under `pools`. Evidence: `src/abstractgateway/work_pools.py`.
+  - `--run-index trusted|verify` (default `trusted`): how run listings are answered. `trusted`
+    answers from AbstractRuntime's in-memory run index, with no scan of the run folder (12 ms for a
+    conversation list on 35,655 run files, against 750 ms with `verify`). The index follows every
+    run saved, created or deleted through a run store, in this process or another one. What can
+    be stale: the listing fields (status, times, workflow, session) of a run file written WITHOUT
+    a run store (a hand edit, a file restored or copied in): they show their old values until the
+    background reconciliation, a full pass over the run folder that runs about 60 s after the
+    folder or the creation log moved, and every 600 s at most otherwise, and repairs what differs.
+    A run is never lost: opening a run reads its file from the disk. A restart rebuilds the index
+    from the disk (each file checked against the saved copy), which is the way to force a
+    reconciliation; there is no command or route for it. `verify` re-checks every listing against
+    the disk: the folder scan answers and the index is compared with it, which costs a scan of every
+    run file per listing. `GET /api/health` reports `run_index`: the mode, the planes counted and
+    the summed counters of every plane's run store (`trusted_listings`, `scanned_listings`,
+    `reconciles`, `reconcile_repairs`; in `verify`, `shadow_mismatches` counts the listings where
+    the index and the scan differed). Evidence: `src/abstractgateway/stores.py`.
   - `--gc-tuning on|off` (default `on`): raise the garbage collector's thresholds when the boot
     starts and, once it is done, freeze the objects it built, so a full collection no longer pauses
     the gateway for seconds, while the runtimes are built or later; `off` keeps Python's defaults. `GET /api/health` reports what was applied under
