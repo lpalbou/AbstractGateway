@@ -3343,6 +3343,15 @@ See: <a href="../security/">security.md</a>.</p>
 or a restart of its runner), requests for that account wait for it without blocking anyone else.
 A request that reaches a service still being built answers <code>503</code> with <code>{"detail": {"reason_code":
 "service_starting", …}}</code> and <code>Retry-After: 1</code>: retry after a second.</p>
+<p>Right after a start, the routes that need the person's runtime (workflows, <code>workflow-catalog</code>, tools,
+capabilities, capability defaults, preferences, runs) wait for it and then answer in full: never an
+empty or partial list. <code>GET /api/gateway/me</code> answers at once and says whether that runtime is ready:
+<code>runtime: {"ready": true, "state": "ready"}</code>, or <code>ready: false</code> with <code>state</code> <code>gateway_starting</code> (the
+gateway's own start is still running), <code>building</code>, <code>not_built</code> (the next request that needs it builds it)
+or <code>failed</code> (with <code>error</code>: the gateway's start, or this runtime's last build, failed; the next request that needs
+it tries again). <code>ready</code> means no request waits for the runtime any more; each answer still takes its own time
+(right after a start the workflow lists within a few ms, the first <code>discovery/capabilities</code> 0.2-0.3 s). A client
+that shows "getting ready" reads it there; an empty workflow list with <code>ready: true</code> means there is no workflow.</p>
 <p>All examples below assume:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">BASE_URL</span><span class="o">=</span><span class="s2">"http://127.0.0.1:8080"</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">AUTH</span><span class="o">=</span><span class="s2">"Authorization: Bearer </span><span class="k">$(</span>cat<span class="w"> </span><span class="s2">"</span><span class="nv">$ABSTRACTGATEWAY_DATA_DIR</span><span class="s2">/auth/bootstrap-admin-token"</span><span class="k">)</span><span class="s2">"</span>

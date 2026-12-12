@@ -1413,6 +1413,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-conversation-list-is-slow-after-the-data-folder-was-copied-restored-or-moved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The conversation list is slow after the data folder was copied, restored or moved
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-workflow-that-worked-fails-at-its-first-run-with-fails-to-compile-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A workflow that worked fails at its first run with "fails to compile now"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-gateway-answers-slowly-or-uses-cpu-while-idle" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2155,6 +2177,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#the-conversation-list-is-slow-after-the-data-folder-was-copied-restored-or-moved" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The conversation list is slow after the data folder was copied, restored or moved
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-workflow-that-worked-fails-at-its-first-run-with-fails-to-compile-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A workflow that worked fails at its first run with "fails to compile now"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-gateway-answers-slowly-or-uses-cpu-while-idle" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2374,7 +2418,7 @@ or easy to guess, on a non-loopback bind or with public wildcard origins.</p>
 <p>The installed AbstractRuntime lacks live token deltas or the built-in tool
 deny rules the gateway relies on; the message names what is missing. Upgrade
 it in the gateway's Python, then start again:</p>
-<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"abstractruntime==0.24.0"</span><span class="w">   </span><span class="c1"># the version this gateway pins</span>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"abstractruntime==0.24.2"</span><span class="w">   </span><span class="c1"># the version this gateway pins</span>
 </code></pre></div>
 <h3 id="the-one-time-sign-in-link-does-not-work">The one-time sign-in link does not work<a class="headerlink" href="#the-one-time-sign-in-link-does-not-work" title="Permanent link">&para;</a></h3>
 <p><strong>Checks and fixes.</strong></p>
@@ -2439,7 +2483,7 @@ from the console's <strong>Accounts</strong> tab (<strong>Rotate</strong> on the
 <h3 id="the-gateway-does-not-start-an-abstractruntime-module-is-missing">The gateway does not start: an AbstractRuntime module is missing<a class="headerlink" href="#the-gateway-does-not-start-an-abstractruntime-module-is-missing" title="Permanent link">&para;</a></h3>
 <p><code>serve</code> or <code>runner</code> stops with <code>No module named 'abstractruntime.automation_queries'</code>
 (or <code>abstractruntime.automations</code>): the installed AbstractRuntime predates
-automations. Install AbstractRuntime 0.24.0 or later in the gateway's Python, then start again. See
+automations. Install AbstractRuntime 0.24.2 or later in the gateway's Python, then start again. See
 <a href="../automations/#before-you-start">automations.md</a>.</p>
 <h3 id="the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75">The log shows <code>[FATAL] gateway watchdog</code> and the gateway restarted (exit code 75)<a class="headerlink" href="#the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75" title="Permanent link">&para;</a></h3>
 <p>The event loop was blocked for longer than <code>serve --watchdog-seconds</code>
@@ -2857,6 +2901,27 @@ Choose <strong>Use the gateway's own folder</strong> in Continuum or the console
 start, or a restart of its runner). The answer carries <code>Retry-After: 1</code>: retry after a second.
 Other accounts and <code>GET /api/health</code> are not affected. If it persists, read the gateway log for
 the build's error: the next request answers that error once, then the build is tried again.</p>
+<h3 id="the-conversation-list-is-slow-after-the-data-folder-was-copied-restored-or-moved">The conversation list is slow after the data folder was copied, restored or moved<a class="headerlink" href="#the-conversation-list-is-slow-after-the-data-folder-was-copied-restored-or-moved" title="Permanent link">&para;</a></h3>
+<p>The run store remembers each run file's fields in <code>&lt;data dir&gt;/.runs_scan_cache.json</code>, keyed by the file's
+modification time, inode and size. A copied, restored or moved folder has new inodes: the first start after
+the copy reads every run file once (seconds for tens of thousands of runs) and saves what it read; later
+starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.24.2). If every start stays slow,
+check <code>pip show abstractruntime</code> in the gateway's Python: an older AbstractRuntime reads the whole folder
+again at every start.</p>
+<h3 id="a-workflow-that-worked-fails-at-its-first-run-with-fails-to-compile-now">A workflow that worked fails at its first run with "fails to compile now"<a class="headerlink" href="#a-workflow-that-worked-fails-at-its-first-run-with-fails-to-compile-now" title="Permanent link">&para;</a></h3>
+<p>To answer faster after a restart, the gateway keeps whether each workflow file compiled
+(<code>&lt;data dir&gt;/cache/workflow_compile_verdicts.json</code>), keyed by the file's path and its content (SHA-256) and by
+the compiler: the Python version, the versions of AbstractRuntime, AbstractCore, AbstractAgent, the capability
+plugins (AbstractVoice, AbstractMusic, AbstractVision, Abstract3D), pydantic and RestrictedPython, the files of
+those installed from a source checkout, and the gateway's <code>hosts/bundle_host.py</code>. A file whose record matches
+is listed at once and compiled the first time it is used. Should it fail then (something the record does not
+cover changed), that run fails with "compiled when this gateway first read its bundle and fails to compile now",
+the log says the verdict was dropped, and the record is removed at once: after a restart the file is compiled
+again and, if it still fails, left out of the workflow lists with its reason (Console → Workflows). Restart the
+gateway; deleting the file above has the same effect (the next start compiles everything).</p>
+<p>Any update of those packages or edit of <code>bundle_host.py</code> makes every record obsolete: the first restart after
+most updates compiles everything and gets the smaller gain (measured: 7.6 s instead of 6.4 s to the first
+workflow list), the restarts after it the full one.</p>
 <h3 id="the-gateway-answers-slowly-or-uses-cpu-while-idle">The gateway answers slowly or uses CPU while idle<a class="headerlink" href="#the-gateway-answers-slowly-or-uses-cpu-while-idle" title="Permanent link">&para;</a></h3>
 <ol>
 <li>Read <code>GET /api/health</code>: <code>pools</code> shows each worker pool's <code>size</code>, <code>threads</code> and <code>queued</code>. Work
