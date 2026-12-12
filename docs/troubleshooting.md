@@ -45,7 +45,7 @@ deny rules the gateway relies on; the message names what is missing. Upgrade
 it in the gateway's Python, then start again:
 
 ```bash
-pip install "abstractruntime==0.24.1"   # the version this gateway pins
+pip install "abstractruntime==0.24.2"   # the version this gateway pins
 ```
 
 ### The one-time sign-in link does not work
@@ -85,7 +85,7 @@ from the console's **Accounts** tab (**Rotate** on the account's row).
 
 `serve` or `runner` stops with `No module named 'abstractruntime.automation_queries'`
 (or `abstractruntime.automations`): the installed AbstractRuntime predates
-automations. Install AbstractRuntime 0.24.1 or later in the gateway's Python, then start again. See
+automations. Install AbstractRuntime 0.24.2 or later in the gateway's Python, then start again. See
 [automations.md](./automations.md#before-you-start).
 
 ### The log shows `[FATAL] gateway watchdog` and the gateway restarted (exit code 75)
@@ -546,7 +546,7 @@ the build's error: the next request answers that error once, then the build is t
 The run store remembers each run file's fields in `<data dir>/.runs_scan_cache.json`, keyed by the file's
 modification time, inode and size. A copied, restored or moved folder has new inodes: the first start after
 the copy reads every run file once (seconds for tens of thousands of runs) and saves what it read; later
-starts do not read them again (AbstractRuntime 0.24.1, which this gateway pins). If every start stays slow,
+starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.24.2). If every start stays slow,
 check `pip show abstractruntime` in the gateway's Python: an older AbstractRuntime reads the whole folder
 again at every start.
 

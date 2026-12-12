@@ -152,7 +152,10 @@ _role_lock = threading.Lock()
 #         `error_details`, an unload refusal is `ok: false` with `reason` (behaviours: version-gated below).
 # 0.24.1: a copied, restored or moved run folder is parsed again once, not at every start (the run store saves
 #         the fields it read again: behaviour, version-gated below).
-ABSTRACTRUNTIME_FLOOR = "0.24.1"
+# 0.24.2: a caller that waits for another thread's index build builds the index itself when that build ends
+#         without one, instead of waiting 300 s (this gateway warms the run store beside its first listings,
+#         so two callers at once is every start: behaviour, version-gated below).
+ABSTRACTRUNTIME_FLOOR = "0.24.2"
 
 
 def _installed_runtime_version() -> str:
@@ -1114,8 +1117,9 @@ def require_runtime_features(runtime: Any) -> None:
             "two runs of one workflow working at the same moment can finish with each other's node outputs or "
             "variables), refused music requests answered as the caller's error (AbstractRuntime 0.23.0), and music "
             "models listed with their download state and size, typed listing failures and unload refusals "
-            "(AbstractRuntime 0.24.0), and a run folder that was copied, restored or moved read again once "
-            f"instead of at every start (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
+            "(AbstractRuntime 0.24.0), a run folder that was copied, restored or moved read again once instead of at "
+            "every start (AbstractRuntime 0.24.1), and a listing that never waits 300 s behind a run-store warm "
+            f"that ended without an index (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
         )
     if installed != "unknown" and _version_tuple(installed) < _version_tuple("0.22.0"):
         missing.append(

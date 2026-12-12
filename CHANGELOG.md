@@ -27,7 +27,8 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 - **After a restart, the apps get the workflows, tools and settings they need to start a turn in 5.4 s instead of
   9.3 s** (`hosts/compile_verdicts.py`, `hosts/bundle_host.py`, `stores.py`, `memory_store.py`, `service.py`,
-  `model_host.py`, `cli.py`; with AbstractRuntime 0.24.1 and AbstractCore 2.43.2, which this release pins).
+  `model_host.py`, `cli.py`; measured with AbstractRuntime 0.24.1 and AbstractCore 2.43.2; this release pins
+  AbstractRuntime 0.24.2, which adds one fix, and AbstractCore 2.43.2).
   Measured on a scratch gateway with nine accounts, 280 workflow files and 26,000 stored runs, from the process
   start to the last of the answers AbstractCode reads before its first turn (`bundles`, `workspace/policy`,
   `discovery/tools`, `discovery/capabilities`, `workflow-catalog`, `config/capability-defaults`,
@@ -74,8 +75,11 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
     with a waiting or running run first, then the accounts used most recently in a browser, then the others.
     The model policy applied at a start (idle unload, kept loaded), which builds the default runtime, waits for
     those people too (at most 120 s). With two people signing in at the same moment, either may now go first.
-- **This release pins AbstractRuntime 0.24.1**: a copied, restored or moved run folder is parsed again once
+- **This release pins AbstractRuntime 0.24.2**. 0.24.1: a copied, restored or moved run folder is parsed again once
   instead of at every start (with 0.24.0 every start after such a copy took 3.1 s instead of 1.1 s for 15,600 runs).
+  0.24.2: a listing that needs the run index while the warm is building it no longer waits 300 s when that build
+  ends without an index (the warm now runs beside the first listings, so an older AbstractRuntime could leave a
+  person's first listing waiting; this gateway's tests met it about once in three runs).
 - **This release pins AbstractCore 2.43.2** (which contains 2.43.1): importing the tools no longer imports pandas
   (0.47 s off the first runtime build after a start).
 
