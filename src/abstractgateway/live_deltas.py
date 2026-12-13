@@ -161,7 +161,10 @@ _role_lock = threading.Lock()
 # 0.26.0: the automation card from the controller's state (`latest_occurrence_card`, `occurrence_excerpt`,
 #         `has_run`), the event inbox's `event_ids` and appends without an index rewrite (imported by the
 #         automations routes and events_stream.py).
-ABSTRACTRUNTIME_FLOOR = "0.26.0"
+# 0.27.0: a run acts for a seat only when the host put it there (a stored automation `_runtime.agora_agent` is one,
+#         so the gateway keeps it out of every definition it writes), the host tool stamp registry
+#         (`core.tool_stamps`, checked by the office seam) and `automation_id` on the occurrence resolver's copy.
+ABSTRACTRUNTIME_FLOOR = "0.27.0"
 
 
 def _installed_runtime_version() -> str:
@@ -1126,8 +1129,9 @@ def require_runtime_features(runtime: Any) -> None:
             "(AbstractRuntime 0.24.0), a run folder that was copied, restored or moved read again once instead of at "
             "every start (AbstractRuntime 0.24.1), a listing that never waits 300 s behind a run-store warm that "
             "ended without an index (AbstractRuntime 0.24.2), run listings that skip what they do not return, "
-            "with one folder pass at start (AbstractRuntime 0.25.0), and automation cards read from the "
-            f"controller's own state (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
+            "with one folder pass at start (AbstractRuntime 0.25.0), automation cards read from the "
+            "controller's own state (AbstractRuntime 0.26.0), and a seat on a run only from the host, with the "
+            f"host tool stamp registry (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
         )
     if installed != "unknown" and _version_tuple(installed) < _version_tuple("0.22.0"):
         missing.append(

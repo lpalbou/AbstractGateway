@@ -406,7 +406,7 @@ def wrap_entity_tool_handler(delegate: Any):
         if public_action is not None:
             forwarded["public_action"] = public_action
         # The delegate still re-resolves the home's grant and mailbox switch.
-        outcome = delegate(run, Effect(type=effect.type, payload=forwarded, result_key=effect.result_key), default_next_node)
+        outcome = delegate(run, effect.with_payload(forwarded), default_next_node)
         result = outcome.result
         if isinstance(result, dict) and isinstance(result.get("results"), list):
             rows = iter(result["results"])

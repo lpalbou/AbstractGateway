@@ -1218,7 +1218,7 @@ def install_entity_routing(
     the lossless append-only substrate prevents the compaction-driven
     degradation the early systems inflicted.
     """
-    from abstractruntime.core.models import Effect, EffectType
+    from abstractruntime.core.models import EffectType
     from abstractruntime.core.runtime import EffectOutcome, utc_now_iso
     from abstractruntime.identity import build_diary_effect_handlers
     from abstractruntime.integrations.abstractmemory.seam_handlers import build_memory_seam_effect_handlers
@@ -1346,7 +1346,7 @@ def install_entity_routing(
             handler = raw.get(etype)
             if handler is None:  # pragma: no cover - all routed types are built above
                 return EffectOutcome.failed(f"{etype.value} has no home handler")
-            return handler(run, Effect(type=effect.type, payload=payload, result_key=effect.result_key), default_next_node)
+            return handler(run, effect.with_payload(payload), default_next_node)
 
         return _route
 
@@ -1498,7 +1498,7 @@ def wrap_entity_runtime_routing(entity_runtime: Any, *, data_dir: Path) -> None:
     child runs live in the home's own store, never the global one).
     Wrapping twice raises — a double-wrapped door is wiring drift.
     """
-    from abstractruntime.core.models import Effect, EffectType
+    from abstractruntime.core.models import EffectType
     from abstractruntime.core.runtime import EffectOutcome
 
     runtime = getattr(entity_runtime, "runtime", None)
@@ -1549,7 +1549,7 @@ def wrap_entity_runtime_routing(entity_runtime: Any, *, data_dir: Path) -> None:
                     err2 = gate(payload, stamp=stamp, phase=phase, segment=segment)
                 if err2:
                     return EffectOutcome.failed(f"{etype.value} refused at the entity door: {err2}")
-            return raw(run, Effect(type=effect.type, payload=payload, result_key=effect.result_key), default_next_node)
+            return raw(run, effect.with_payload(payload), default_next_node)
 
         _gated._entity_routing_wrapped = True  # type: ignore[attr-defined]
         return _gated
