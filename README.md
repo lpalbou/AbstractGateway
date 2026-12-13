@@ -168,9 +168,10 @@ The same pages are published at <https://www.lpalbou.info/AbstractGateway/>.
 
 ## What's new
 
-The current release is **0.28.0**: the apps get what they need to start sooner after a restart,
-and `GET /api/gateway/me` says whether your runtime is ready. See the
-[changelog](CHANGELOG.md#0280---2026-12-12) for every release.
+The current release is **0.30.0**. The lists of an account with many automations load in a fraction of a
+second: the automations list reads each card from the automation's own state, the conversation list
+no longer walks automation runs, and `GET /api/gateway/me/waits` answers what is waiting for you in
+one read. See the [changelog](CHANGELOG.md#0300---2026-12-13) for every release.
 
 ## For AI agents
 

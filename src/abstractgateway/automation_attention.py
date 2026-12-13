@@ -116,6 +116,13 @@ class AttentionPreferenceStore:
             return 0
         return parse_attention_cursor(row.get("attention_cursor"))
 
+    def seen_seqs(self) -> Dict[str, int]:
+        """`seen_seq` of every automation this principal has a cursor for, from ONE read of
+        the file (a listing asks it once, not once per row)."""
+        with _lock_for(self.path):
+            rows = self._read()["automations"]
+        return {str(aid): parse_attention_cursor(row.get("attention_cursor")) for aid, row in rows.items() if isinstance(row, dict)}
+
     def mark_seen(self, automation_id: str, seq: int) -> Tuple[int, bool]:
         """Keep max(stored, seq); returns (stored seq, changed)."""
         with _lock_for(self.path):

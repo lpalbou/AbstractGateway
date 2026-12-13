@@ -1,7 +1,7 @@
 # AbstractGateway — API overview
 
 The HTTP API is implemented with FastAPI under the `/api` prefix:
-- Health: `GET /api/health` (unauthenticated; `status`, `runner` (each row with `mode`: `split` or `combined`, and `process`: `api`, `runner` or `combined`; in a split API process also `runner_process`), `watchdog: {enabled, limit_s, last_tick_age_s}` — see [troubleshooting.md](./troubleshooting.md#the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75), `pools` (`light`, `heavy`, `watchers`: `{size, threads, queued}` each), `run_index` (`mode`: `verify` or `trusted`, `planes`, and the summed counters of every plane's run store) and `gc_tuning` (what `serve --gc-tuning` applied); the flags are in [configuration.md](./configuration.md#cli-flags) and split mode in [configuration.md](./configuration.md#split-mode-api-and-runner-in-two-processes-opt-in)). The previous process's last watchdog incident is admin-only: `GET /api/gateway/host/runner` → `last_hang: {at, blocked_s, reason, top_frame, dump_path, file, line}` or `null`
+- Health: `GET /api/health` (unauthenticated; `status`, `runner` (each row with `mode`: `split` or `combined`, and `process`: `api`, `runner` or `combined`; in a split API process also `runner_process`), `watchdog: {enabled, limit_s, last_tick_age_s}` — see [troubleshooting.md](./troubleshooting.md#the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75), `pools` (`light`, `heavy`, `watchers`, `listings`: `{size, threads, queued}` each), `run_index` (`mode`: `verify` or `trusted`, `planes`, and the summed counters of every plane's run store) and `gc_tuning` (what `serve --gc-tuning` applied); the flags are in [configuration.md](./configuration.md#cli-flags) and split mode in [configuration.md](./configuration.md#split-mode-api-and-runner-in-two-processes-opt-in)). The previous process's last watchdog incident is admin-only: `GET /api/gateway/host/runner` → `last_hang: {at, blocked_s, reason, top_frame, dump_path, file, line}` or `null`
 - Gateway surface: `/api/gateway/*` (durable runs + operator tooling)
 
 The API is documented at runtime:
@@ -43,7 +43,7 @@ serve:
 | `/api/gateway/automations*`, `/api/gateway/trigger-sources` | automations: recurring workflows, their occurrences and attention | [automations.md](./automations.md) |
 | `/api/gateway/runs/{run_id}/decisions` | one calibrated decision about a text (yes/no, choice and score answers with confidence), as a durable child run | [below](#decisions) |
 | `/api/gateway/runs/{run_id}/view`, `/view/stream` | the replay view of a run tree: status, the interaction to answer, messages, activities, artifacts, usage (one reconstruction, every client) | [below](#replay-view-runsrun_idview) |
-| `/api/gateway/me/events`, `/me/events/stream`, `/me/events/notifications` | your own event stream: what happened for you outside the steps of a run (catch-up, SSE) | [below](#your-event-stream-apigatewaymeevents) |
+| `/api/gateway/me/events`, `/me/events/stream`, `/me/waits`, `/me/events/notifications` | your own event stream: what happened for you outside the steps of a run (catch-up, SSE) | [below](#your-event-stream-apigatewaymeevents) |
 | `/api/gateway/me/push/devices` | the watches and iPhones that get your alerts while their app is closed (Apple push) | [below](#push-devices-apigatewaymepushdevices), [push.md](./push.md) |
 | `/api/gateway/push/settings` | the gateway's Push forwarder address (admins) | [below](#push-forwarder-apigatewaypushsettings), [push.md](./push.md#your-own-forwarder) |
 
@@ -1787,13 +1787,35 @@ Older events go after 90 days or beyond the newest 10,000 (their `sequence` is n
 
 ### Catch up: `GET /api/gateway/me/events?after=<sequence>&limit=<n>`
 
-Events with `sequence > after`, oldest first (`limit` 1–1000, default 100), optionally only on
+Events with `sequence > after`, oldest first (`limit` 0–1000, default 100), optionally only on
 some channels (`&channel=orders,attention`). Answer: `{stream, events: [...], next_after, head,
 more, channels?}`: send `next_after` as the next `after` (with a channel filter it is past the
 events of other channels too); `head` is the newest sequence; `more` says a further page may exist.
+`limit=0` is the head only: no event, `head` the newest sequence, `more: false` and `next_after`
+equal to `after` (nothing to page on). Use it to learn where the stream stands before reading a
+list, so that you can tell afterwards whether anything happened in between.
 
 ```bash
 curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?after=0&limit=100"
+curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/events?limit=0"   # {..., events: [], head: <newest>}
+```
+
+### What waits on you now: `GET /api/gateway/me/waits`
+
+`{head, waits: [{run_id, session_id, wait_key, step_id, kind: question|approval, wait_kind,
+record_key, prompt_ref, since}]}`: the waits on you still open at `head` (a question or an approval
+waiting on any of your runs, conversations and automations alike), oldest first. `since` is the
+time of the wait's `attention.raised` event; it is `null` for a wait raised under 0.29.0 or
+earlier whose event left the stream (retention) before the gateway was updated. It is what
+folding the stream's `attention.raised` / `attention.seen` events up to `head` gives, answered
+from the runner's own record of the open waits plus the events after that record: the runner
+writes the record at its start and again once more than 256 events are past it, so a read folds at most about 256
+events: show them, then follow `/me/events/stream?after=<head>` for what changes. A gateway
+without this route (0.29.0 and earlier) answers `404`; a client then reads the history from
+`after=0`.
+
+```bash
+curl -sS -H "$AUTH" "$BASE_URL/api/gateway/me/waits"
 ```
 
 ### Stay live: `GET /api/gateway/me/events/stream?after=<sequence>&heartbeat_s=15`

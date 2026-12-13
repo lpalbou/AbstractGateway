@@ -131,7 +131,7 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(
     title="AbstractGateway",
     description="Durable Run Gateway for AbstractRuntime (commands + ledger replay/stream).",
-    version="0.28.0",  # the package version (tests/test_app_version.py; release.yml validates it)
+    version="0.30.0",  # the package version (tests/test_app_version.py; release.yml validates it)
     lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
@@ -775,7 +775,7 @@ async def health_check():
     except Exception:
         pass
     # Run index (gateway load 2026-10-26): mode and the shadow counters (verify mode compares the scan
-    # with the in-memory index; `shadow_mismatches` must stay 0 before `--run-index trusted` is the default).
+    # with the in-memory index; `trusted`, the default, answers from it).
     try:
         from .stores import run_index_mode
 

@@ -58,6 +58,7 @@ import hashlib
 import html
 import ipaddress
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -66,6 +67,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .core_mail import EmailError, EmailRateLimited, OutgoingMessage, guarded_send
+
+logger = logging.getLogger(__name__)
 
 from .accounts import (
     REASON_MAILBOX_NEEDS_RECONNECT,
@@ -812,6 +815,9 @@ def render_digest(rows: List[Dict[str, Any]]) -> Tuple[str, str, str]:
 # ---------------------------------------------------------------------------------------
 
 
+_SUBJECT_INDEXED: set = set()  # outbox files whose subject index exists (this process)
+
+
 class NotificationOutbox:
     STATES = ("queued", "sending", "sent", "failed", "unknown")
 
@@ -874,6 +880,39 @@ class NotificationOutbox:
             pass
         return conn
 
+    # -- schema ----------------------------------------------------------------------------
+
+    def ensure_subject_index(self, conn: Optional[sqlite3.Connection] = None) -> bool:
+        """Create the `(subject_ref, kind)` index `last_for` reads by (2026-12-12: without it each
+        automation summary row walked the whole table, bodies included: 14 ms a row at 5,000
+        notices, 0.7 s a page). Done by the WRITERS only (a notice queued, the mail worker's
+        start), once per outbox file and process: never on a read. A locked or read-only
+        database is left as it is (False) and tried again by the next writer."""
+        key = str(self.path)
+        if key in _SUBJECT_INDEXED:
+            return True
+        own = conn is None
+        try:
+            if own:
+                conn = self._connect()
+            try:
+                # Never wait long for another writer here: the index is an optimisation.
+                conn.execute("PRAGMA busy_timeout=1000")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_notices_subject_kind ON notices(subject_ref, kind)")
+                conn.commit()
+            finally:
+                try:
+                    conn.execute("PRAGMA busy_timeout=30000")  # `_connect`'s own wait, for the caller's writes
+                except sqlite3.Error:
+                    pass
+                if own:
+                    conn.close()
+        except sqlite3.Error as exc:
+            logger.info("outbox %s: the subject index is not created yet (%s); the next writer tries again", key, exc)
+            return False
+        _SUBJECT_INDEXED.add(key)
+        return True
+
     # -- writes ----------------------------------------------------------------------------
 
     def enqueue(self, key: str, kind: str, subject: str, text: str, html_body: str = "", *, recipients: Optional[List[str]] = None, subject_ref: str = "") -> bool:
@@ -881,6 +920,7 @@ class NotificationOutbox:
 
         conn = self._connect()
         try:
+            self.ensure_subject_index(conn)
             with conn:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO notices(idempotency_key, kind, subject, text, html, created_at, recipients_json, subject_ref, state)"
@@ -934,6 +974,7 @@ class NotificationOutbox:
             return 0  # lazy: no outbox file until a notice exists
         conn = self._connect()
         try:
+            self.ensure_subject_index(conn)  # the mail worker's start: an existing outbox gets its index
             with conn:
                 cur = conn.execute(
                     "UPDATE notices SET state='unknown', error_code='email_send_interrupted',"
@@ -1012,16 +1053,35 @@ class NotificationOutbox:
     def last_for(self, subject_ref: str, kind: str) -> Optional[Dict[str, Any]]:
         """The newest notice of `kind` about `subject_ref` (e.g. "automation:<id>"), or None."""
 
-        if not self.path.exists():
-            return None
-        conn = self._connect()
+        return self.last_for_many([subject_ref], kind).get(str(subject_ref))
+
+    def last_for_many(self, subject_refs: Iterable[str], kind: str) -> Dict[str, Dict[str, Any]]:
+        """`last_for` of several subjects through ONE connection: {subject_ref: newest notice}
+        for the subjects that have one."""
+
+        refs = [str(r) for r in subject_refs]
+        if not refs or not self.path.exists():
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        # A READ: no schema change, works on a read-only file, waits at most 5 s for a writer's
+        # commit; an outbox it cannot read (locked longer, older schema) answers "none".
+        conn: Optional[sqlite3.Connection] = None
         try:
-            row = conn.execute(
-                "SELECT * FROM notices WHERE subject_ref=? AND kind=? ORDER BY rowid DESC LIMIT 1", (str(subject_ref), str(kind))
-            ).fetchone()
+            conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            for ref in dict.fromkeys(refs):
+                row = conn.execute(
+                    "SELECT * FROM notices WHERE subject_ref=? AND kind=? ORDER BY rowid DESC LIMIT 1", (ref, str(kind))
+                ).fetchone()
+                if row is not None:
+                    out[ref] = dict(row)
+        except sqlite3.Error as exc:
+            logger.info("outbox %s not readable for the last notices (%s)", self.path, exc)
+            return {}
         finally:
-            conn.close()
-        return dict(row) if row else None
+            if conn is not None:
+                conn.close()
+        return out
 
     def queued_before(self, key: str) -> int:
         """Queued notices other than `key` (the ones a new notice waits behind)."""
@@ -1289,7 +1349,19 @@ def last_automation_notification(plane: EmailPlane, automation_id: str) -> Optio
     THE line clients show ("Email result failed \u2014 <cause>", "Email result sent"); None when
     the automation never asked for an email."""
 
-    row = NotificationOutbox(plane).last_for(f"automation:{automation_id}", "automation_result")
+    return last_automation_notifications(plane, [automation_id]).get(str(automation_id))
+
+
+def last_automation_notifications(plane: EmailPlane, automation_ids: Iterable[str]) -> Dict[str, Optional[Dict[str, Any]]]:
+    """`last_automation_notification` of several automations through one outbox connection:
+    {automation_id: notice or None}, one entry per id asked."""
+
+    ids = [str(a) for a in automation_ids]
+    rows = NotificationOutbox(plane).last_for_many([f"automation:{a}" for a in ids], "automation_result")
+    return {a: _last_notification_of(rows.get(f"automation:{a}")) for a in ids}
+
+
+def _last_notification_of(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if row is None:
         return None
     state = str(row.get("state") or "")

@@ -3,6 +3,7 @@
     GET /api/gateway/me/events?after=<seq>&limit=<n>&channel=<a,b>   catch-up page (JSON)
     GET /api/gateway/me/events/stream?after=<seq>&channel=<a,b>      live tail (SSE)
     GET /api/gateway/me/events/channels                              the channels seen, with counts
+    GET /api/gateway/me/waits                                        the waits on you open now, with the head
     POST /api/gateway/me/events/notifications                        a client reports a notice it showed
     POST /api/gateway/me/events/seen                                 a published alert was seen
     GET /api/gateway/runs/{run_id}/after                             what happened after a run (ADR-0041)
@@ -76,16 +77,26 @@ def resolve_start(after: int, last_event_id: Optional[str]) -> int:
 async def list_my_events(
     request: Request,
     after: int = Query(0, ge=0, description="The last sequence already consumed (0 = from the start)."),
-    limit: int = Query(100, ge=1, le=PAGE_MAX),
+    limit: int = Query(100, ge=0, le=PAGE_MAX, description="Events per page. 0 = the head only: no event, `head` = the newest sequence, `more` false and `next_after` = `after` (nothing to page on); a client follows the stream from `head`."),
     channel: Optional[str] = Query(None, description="Only these channels (comma-separated); `attention` = attention.* events."),
 ) -> Dict[str, Any]:
     """A page of the caller's events with `sequence > after`, oldest first, optionally only on some
     channels (`channel=a,b`; `attention` is the channel of attention.* events).
 
     `next_after` is the cursor to send next (past events of other channels); `head` the newest
-    sequence; `more` whether events past this page may exist."""
+    sequence; `more` whether events past this page may exist. `limit=0` reads no event: a client
+    that has the current state from the lists it reads anyway takes `head` and follows the stream
+    from there (`/me/events/stream?after=<head>`) instead of replaying the history (2026-12-12:
+    ten pages of 1,000 events, about 1 s warm and 2 to 8 s after a restart)."""
     stream = _my_stream(request)
     channels = _channels(channel)
+    if int(limit) == 0:
+        head = await off_loop("light", stream.head)
+        # The head only: nothing to page on (`more` false, `next_after` unchanged).
+        out0: Dict[str, Any] = {"stream": stream.name, "events": [], "next_after": int(after), "head": head, "more": False}
+        if channels:
+            out0["channels"] = sorted(channels)
+        return out0
     events, next_after = await off_loop("light", stream.read_filtered, after=after, limit=limit, channels=channels)
     head = await off_loop("light", stream.head)
     out: Dict[str, Any] = {
@@ -98,6 +109,18 @@ async def list_my_events(
     if channels:
         out["channels"] = sorted(channels)
     return out
+
+
+@router.get("/me/waits")
+async def list_my_waits(request: Request) -> Dict[str, Any]:
+    """The waits on you still open (a question or an approval waiting on any of your runs,
+    conversations and automations alike) and the stream's `head`, in one read:
+    `{head, waits: [{run_id, session_id, wait_key, step_id, kind, wait_kind, record_key, prompt_ref,
+    since}]}`, oldest first. The same as folding `/me/events` up to `head`; follow
+    `/me/events/stream?after=<head>` for what changes after."""
+    from ..events_stream import waits_at_head
+
+    return await off_loop("light", waits_at_head, _my_stream(request))
 
 
 @router.get("/me/events/channels")
@@ -145,7 +168,7 @@ async def sse_frames(
                 return
             if dirty.is_set():
                 dirty.clear()
-                token = await off_loop("light", stream.change_token)
+                token = await off_loop("light", stream.head)
                 events = await off_loop("light", stream.read, after=cursor, limit=BATCH)
                 if events:
                     cursor = int(events[-1]["sequence"])
@@ -163,8 +186,8 @@ async def sse_frames(
             try:
                 await asyncio.wait_for(dirty.wait(), timeout=min(float(poll_s), float(heartbeat_s)))
             except asyncio.TimeoutError:
-                # Another process may have appended: one stat decides whether to read.
-                if await off_loop("light", stream.change_token) != token:
+                # Another process may have appended: the head decides whether to read.
+                if await off_loop("light", stream.head) != token:
                     dirty.set()
     finally:
         off()

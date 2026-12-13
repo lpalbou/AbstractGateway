@@ -10,6 +10,106 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-13
+
+### Added
+
+- **`GET /api/gateway/me/waits`** (`routes/me_events.py`, `events_stream.py`, `runner.py`): the waits on you still
+  open (questions and approvals waiting on any of your runs) and the stream's `head`, in one read:
+  `{head, waits: [{run_id, session_id, wait_key, step_id, kind, wait_kind, record_key, prompt_ref, since}]}`. It is
+  the runner's own record of the open waits (kept in the stream state as it records each wait event, now stamped
+  with the sequence it includes) plus the events after that stamp: the same as folding the history to `head`
+  (checked against a full fold). The runner stamps the stream at its start (a new stream included) and saves the
+  stamp again once more than 256 events (`OPEN_WAITS_RESTAMP_AFTER`) are past it, never before it has loaded the
+  stored waits, so a read folds at most about 256 events (measured before this bound:
+  1,000 events past the stamp 55-65 ms, 10,000 607 ms). `since` is the wait event's time; a wait stored by 0.29.0
+  gets it from its raise event at the first start, and it stays `null` when that event was pruned. Instead of
+  replaying ten pages of 1,000 events (1 s warm, 5.5 to 7 s right after a restart). An older gateway answers `404`.
+
+### Changed
+
+- **The automation list reads each card from its controller's own records** (`routes/automations.py`; needs the
+  AbstractRuntime with `latest_occurrence_card`): the newest occurrence from `pending_occurrence` / `last_outcome`,
+  its answer's excerpt from the controller's `occurrence_excerpt` (for that run id only) while that run exists (a
+  deleted run's words are not served), with no ledger read and no occurrence run loaded. The ledger and the run are
+  read only for an automation whose state cannot say it (last changed by an older runtime: until its next
+  occurrence). Answers equal the ledger-read answers card for card on real automations.
+- **`last_occurrence.notify` in `GET /automations` is `{title}` or `null`**: it was the whole notification
+  (`{title, body}`, with `notify: true` the whole answer again). No client reads the body from a list row
+  (AbstractCode web and TUI, AbstractObserver, AbstractAssistant's app, watch and phone read `excerpt`, `status`,
+  `index`, `run_id` and the times); the body stays on the occurrence page and in the attention items.
+- **A start no longer reads every automation's whole ledger to repair attention events** (`events_stream.py`
+  `rebuild_attention`): the controller's `attention_seq` says whether anything is above the stream's floor (a
+  decision in flight is read anyway), and only that tail is read (about 2 s of every start for 120 automations).
+- **The event stream reads its receipts through the inbox, and its readers wait on its head**
+  (`events_stream.py`, `routes/me_events.py`, `push/dispatcher.py`): the inbox writes `index.json` only when 64
+  receipts are past it now, so a stat of `index.json` no longer says that something was appended.
+- **Split mode: restart both processes together when updating.** A still-running 0.29.0 process detects another
+  process's appends by a stat of the inbox's `index.json`, which the new runtime writes only when 64 receipts are
+  past it: a 0.29.0 API process beside an updated runner shows new events (SSE, push) only when `index.json` is next rewritten, up to 63 events late, however long that takes.
+
+### Removed
+
+- `UserEventStream.change_token()`: callers compare `head()`.
+- The run-store introspection of `GET /runs` (`_store_takes`): every run store the gateway is given is one of
+  AbstractRuntime's, and all take `exclude_session_kind` and `row_filter`. The `list_attention(latest_seq=)`
+  introspection, the gateway's copy of `context_used_tokens`, and the reads of `index.json` behind the inbox.
+
+## [0.29.0] - 2026-12-12
+
+### Changed
+
+- **`serve --run-index trusted` is the default** (`stores.py`, `cli.py`; framework backlog 1195: 0 mismatches in
+  2,344 comparisons on the operator's data, 0 in every comparison on the reproduction below). Run listings answer
+  from AbstractRuntime's in-memory run index, with no scan of the run folder: the conversation list took 11 ms
+  instead of 0.75 s with `verify`, the archived-count listing 12 ms instead of 0.77 s, on 35,655 run files. The
+  index follows every run saved, created or deleted through a run store, in this process or another one (the
+  split runner included). What can be stale: the listing fields (status, times, workflow, session) of a run file
+  written WITHOUT a run store (a hand edit, a file restored or copied in), until the background reconciliation, a
+  full pass over the run folder that runs about 60 s after the folder or the creation log moved and every 600 s at
+  most otherwise (0.6 to 1 s on 35,655 files; other threads waited at most 60 ms behind it). A run is never lost:
+  opening a run reads its file. A restart rebuilds the index from the disk; there is no command or route that
+  forces a reconciliation. `--run-index verify` stays: every listing re-checks the disk and is compared with the
+  index (`shadow_mismatches` in `/api/health` `run_index`).
+
+### Fixed
+
+- **A page load no longer waits seconds when the account has many automations** (`routes/gateway.py`,
+  `routes/automations.py`, `routes/me_events.py`, `mail/notifications.py`, `automation_attention.py`,
+  `work_pools.py`, `cli.py`; the listing and start-up gains need the AbstractRuntime that adds
+  `list_run_index(exclude_session_kind=, row_filter=)`, `index_build_in_progress()` and
+  `list_attention(latest_seq=)`; with an older one the answers are the same, slower). Measured on a scratch
+  gateway with 120 automations of 100 to 200 occurrences each (35,655 run files), ten conversations and a
+  5,000-notice outbox, AbstractCode's load replayed as the admin:
+  - Warm reload: conversations 59 ms instead of 1.5 to 11 s, all automations 98 to 272 ms instead of 0.6 s; the old
+    client's reload (three automation pages and the archived listings) 0.6 s instead of 14.8 to 27.8 s.
+  - First load after a restart: everything in 5.6 to 8 s instead of 20 to 25 s (conversations 1.5 to 2.5 s instead
+    of 13.8 to 17 s; all automations 3.9 to 4.7 s instead of 10 s).
+  - With four other clients listing runs during a load, the seven start reads answered in 0.4 s instead of 10 to
+    30 s.
+  - The conversation list listed every automation occurrence as a turn root and dropped them all after building
+    them, to keep 30 conversation turns: the store now skips automation sessions before it builds a row, only when
+    no automation row could be listed (the default `kind`, no `session_kind` filter, no session marked
+    `conversation`). The Docs and Notes listings (`kind=docs`, `kind=notes`, and any other purpose) have the store
+    apply the listing's own purpose rule to its index: 18 to 30 ms instead of 35 to 77 s (`verify`, before) and
+    about 1 s (`trusted`, before). Answers compared request by request before and after: identical, except
+    that a purpose listing on a run folder whose file times do not follow the runs' own update times (a
+    copied or restored folder) could end on other rows before; it now ends on the same rows as the
+    matching `session_kind` listing.
+  - Run and automation listings compute in their own pool (`listings`, 4 threads, `serve --pool-listings N`),
+    never in front of `workspace/policy` and `discovery/tools`; a listing that arrives while the run index is being
+    built waits for it on the event loop, not in a pool thread. A run listing whose every requester left is
+    cancelled while it still waits for a thread; once a thread runs it, it stays joinable by the next identical ask.
+  - `GET /automations` reads the email outbox once per listing, read-only (it answers on a read-only or locked
+    outbox), by an index on `(subject_ref, kind)` that the writers create (a notice queued, the mail worker's
+    start), never a read: 0.1 s instead of 0.5 s a page with 5,000 notices. The person's seen cursors are read
+    once per listing, and the unseen attention items of an automation never seen are read from the start of its
+    ledger, stopping once the page is full.
+  - `runs/{id}/input_data` loads its run off the event loop (light pool).
+  - `GET /me/events?limit=0` answers the head only (`events: []`, `head`, `more: false`, `next_after` = `after`),
+    so a client can learn where the stream stands before it reads a list, and tell afterwards whether anything
+    happened in between. `me/events?after=0&limit=1` takes 37 ms instead of 125 ms.
+
 ## [0.28.0] - 2026-12-12
 
 ### Added

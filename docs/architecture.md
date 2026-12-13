@@ -272,7 +272,7 @@ browser on this computer from one elsewhere on the network
   garbage collector's thresholds when the boot starts and freezes the objects the boot built once
   it is done.
 - **Reading only what changed**: run listings come from AbstractRuntime's run index
-  (`serve --run-index verify|trusted`); the runner's scan gate and the mail notification check
+  (`serve --run-index trusted|verify`, `trusted` by default: the in-memory index answers); the runner's scan gate and the mail notification check
   compare the run store's and the ledger's change tokens instead of re-reading the folders; the
   Triggers page asks AbstractRuntime's active-consumers index who listens to a connection; host
   status (GPU, memory, model residency) is computed once per short TTL

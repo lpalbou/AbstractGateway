@@ -45,7 +45,7 @@ deny rules the gateway relies on; the message names what is missing. Upgrade
 it in the gateway's Python, then start again:
 
 ```bash
-pip install "abstractruntime==0.24.2"   # the version this gateway pins
+pip install "abstractruntime==0.26.0"   # the version this gateway pins
 ```
 
 ### The one-time sign-in link does not work
@@ -85,7 +85,7 @@ from the console's **Accounts** tab (**Rotate** on the account's row).
 
 `serve` or `runner` stops with `No module named 'abstractruntime.automation_queries'`
 (or `abstractruntime.automations`): the installed AbstractRuntime predates
-automations. Install AbstractRuntime 0.24.2 or later in the gateway's Python, then start again. See
+automations. Install AbstractRuntime 0.26.0 or later in the gateway's Python, then start again. See
 [automations.md](./automations.md#before-you-start).
 
 ### The log shows `[FATAL] gateway watchdog` and the gateway restarted (exit code 75)
@@ -546,7 +546,7 @@ the build's error: the next request answers that error once, then the build is t
 The run store remembers each run file's fields in `<data dir>/.runs_scan_cache.json`, keyed by the file's
 modification time, inode and size. A copied, restored or moved folder has new inodes: the first start after
 the copy reads every run file once (seconds for tens of thousands of runs) and saves what it read; later
-starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.24.2). If every start stays slow,
+starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.26.0). If every start stays slow,
 check `pip show abstractruntime` in the gateway's Python: an older AbstractRuntime reads the whole folder
 again at every start.
 
@@ -570,11 +570,14 @@ workflow list), the restarts after it the full one.
 ### The gateway answers slowly or uses CPU while idle
 
 1. Read `GET /api/health`: `pools` shows each worker pool's `size`, `threads` and `queued`. Work
-   that stays queued in `heavy` (scans and listings of runs and artifacts) means more concurrent
-   scans than threads: raise `serve --pool-heavy N`, or find the client polling a listing.
+   that stays queued in `heavy` (scans of runs and artifacts) means more concurrent scans than
+   threads: raise `serve --pool-heavy N`; queued in `listings` (run and automation listings), find
+   the client polling a listing.
 2. A restart after a hang leaves an incident file and a log excerpt
    ([the watchdog entry](#the-log-shows-fatal-gateway-watchdog-and-the-gateway-restarted-exit-code-75)).
-3. `run_index` shows how run listings are answered (`serve --run-index verify|trusted`) and
+3. `run_index` shows how run listings are answered (`serve --run-index trusted|verify`, `trusted` by
+   default; `reconcile_repairs` counts run files the background reconciliation found changed without
+   a run store) and
    `gc_tuning` whether the garbage-collector tuning is on (`serve --gc-tuning on`, the default).
 4. From a checkout, `scripts/perf/ci.sh --enforce` runs the same load test as the nightly CI against a
    synthetic data folder and fails with the probe that went over its limit (without `--enforce` it

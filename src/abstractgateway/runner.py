@@ -275,6 +275,13 @@ def _file_store_base(run_store: Any) -> Optional[Path]:
     return None
 
 
+#: The most events the runner lets accumulate past its saved open waits' stamp (`open_waits_head`)
+#: before it saves them again (`_drain_user_stream`): `GET /me/waits` folds the events past the
+#: stamp, so its cost is this many events at most, plus those appended since the runner's last
+#: pass (2026-12-12: 1,000 events past the stamp cost 55-65 ms, 10,000 cost 607 ms).
+OPEN_WAITS_RESTAMP_AFTER = 256
+
+
 def _store_change_token(run_store: Any) -> Optional[Any]:
     """The run store's own change signal, `JsonFileRunStore.change_token` (walking wrappers like
     `_file_store_base`): a callable answering `(creation-log size, active-index counter)` with
@@ -467,11 +474,17 @@ class GatewayRunner:
         # `_waits_lock` serializes every stream-state write of this runner.
         self._open_waits: Dict[str, Dict[str, Any]] = {}
         self._waits_lock = threading.RLock()
+        # The `open_waits_head` this runner last saved, and whether it has loaded the stored waits
+        # (its boot repair): until then a save would replace them with this runner's empty set.
+        self._open_waits_head: Optional[int] = None
+        self._open_waits_loaded = False
 
     def attach_user_stream(self, stream: Any) -> None:
         """The stream run pointers / attention events of this plane go to."""
         self._user_stream = stream
         self._user_stream_rebuilt = False
+        self._open_waits_loaded = False
+        self._open_waits_head = None
 
     #: The user whose plane this runner serves (set by the service; None = not known).
     _plane_owner_user: Optional[str] = None
@@ -523,7 +536,25 @@ class GatewayRunner:
         with self._waits_lock:
             state = stream.state()
             state["open_waits"] = {k: dict(v) for k, v in self._open_waits.items()}
+            # The stream sequence this state includes (every wait event of this runner is appended
+            # BEFORE this save, under `_waits_lock`): `GET /me/waits` answers this state plus the
+            # events after it (`events_stream.waits_at_head`), never the whole history.
+            head = int(stream.head())
+            state["open_waits_head"] = head
             stream.set_state(state)
+            self._open_waits_head = head
+
+    def _restamp_open_waits_if_behind(self, stream: Any) -> None:
+        """Save the open waits again when they carry no stamp yet (a new stream, a state written by
+        0.29.0) or more than `OPEN_WAITS_RESTAMP_AFTER` events are past their stamp, whatever they
+        are: `GET /me/waits` folds every event after the stamp, and a day without a question
+        appends thousands (about 4 per occurrence). One head read per pass; never before this
+        runner has loaded the stored waits (its boot repair)."""
+        if not self._open_waits_loaded:
+            return
+        stamped = self._open_waits_head
+        if stamped is None or int(stream.head()) - stamped > OPEN_WAITS_RESTAMP_AFTER:
+            self._save_open_waits()
 
     def _resolve_wait_if_closed(self, run: Any) -> None:
         """attention.seen for the run's open wait once the run no longer waits on it."""
@@ -558,7 +589,7 @@ class GatewayRunner:
 
     def _raise_wait(self, item: Dict[str, Any]) -> None:
         """attention.raised for a run that just parked on a person (loop thread)."""
-        from .events_stream import TERMINAL_STATUSES, record_wait_raised, record_wait_seen, still_waiting_on, wait_outcome
+        from .events_stream import TERMINAL_STATUSES, record_wait_raised_event, record_wait_seen, still_waiting_on, wait_outcome
 
         stream = self._user_stream
         if stream is None:
@@ -572,8 +603,8 @@ class GatewayRunner:
             prev = self._open_waits.get(rid)
             if prev is not None and (prev["wait_key"], prev["step_id"]) != (item["wait_key"], item["step_id"]):
                 record_wait_seen(stream, prev, outcome="answered")  # the run asked again: the last one was answered
-            record_wait_raised(stream, item, session_id=session_id)
-            self._open_waits[rid] = {**item, "session_id": session_id}
+            event, _created = record_wait_raised_event(stream, item, session_id=session_id)
+            self._open_waits[rid] = {**item, "session_id": session_id, "since": event.get("time")}
             self._save_open_waits()
         # Already resolved before this pass (the record is appended BEFORE the run's
         # WAITING save, so a RUNNING run here is ambiguous and is left to its next tick).
@@ -595,7 +626,7 @@ class GatewayRunner:
         parked on a person without an open wait get attention.raised (step from their ledger)."""
         from abstractruntime.automations.attention import wait_kind
 
-        from .events_stream import latest_wait_record, record_wait_raised
+        from .events_stream import latest_wait_record, record_wait_raised_event, wait_raised_times
 
         stream = self._user_stream
         out = {"raised": 0, "seen": 0}
@@ -604,6 +635,14 @@ class GatewayRunner:
         with self._waits_lock:
             stored = stream.state().get("open_waits")
             self._open_waits = {str(k): dict(v) for k, v in dict(stored or {}).items()}
+            self._open_waits_loaded = True
+            # A wait stored by AbstractGateway 0.29.0 or earlier has no `since`: its raise event's
+            # time, when that event is still in the stream (saved with the stamp below).
+            unknown = [w for w in self._open_waits.values() if not w.get("since")]
+            if unknown:
+                times = wait_raised_times(stream, unknown)
+                for w in unknown:
+                    w["since"] = times.get(str(w.get("run_id")))
         for rid in list(self._open_waits):
             run = self.run_store.load(rid)
             before = len(self._open_waits)
@@ -628,10 +667,12 @@ class GatewayRunner:
             if item is None:
                 continue
             with self._waits_lock:
-                if record_wait_raised(stream, item, session_id=getattr(run, "session_id", None)):
+                event, created = record_wait_raised_event(stream, item, session_id=getattr(run, "session_id", None))
+                if created:
                     out["raised"] += 1
-                self._open_waits[rid] = {**item, "session_id": getattr(run, "session_id", None)}
+                self._open_waits[rid] = {**item, "session_id": getattr(run, "session_id", None), "since": event.get("time")}
                 self._save_open_waits()
+        self._save_open_waits()  # stamps `open_waits_head` once per start, whatever changed
         return out
 
     def _automation_owner(self, automation_id: str) -> Optional[str]:
@@ -681,6 +722,7 @@ class GatewayRunner:
                     logger.info("GatewayRunner: user stream repaired (runs %s, attention %s, waits %s)", rebuilt, attention, waits)
             except Exception:
                 logger.exception("GatewayRunner: user stream boot repair failed")
+        self._restamp_open_waits_if_behind(stream)
         with self._stream_lock:
             queued, self._stream_queue = self._stream_queue, []
         if not queued:

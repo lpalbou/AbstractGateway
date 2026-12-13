@@ -323,7 +323,7 @@ class PushDispatcher:
                     self._park()
                     continue
                 self._subscribe()
-                self._stream_seen = self.stream.change_token()
+                self._stream_seen = self.stream.head()
                 result = self.tick()
                 self._wait_active(result.get("next_due"))
             except Exception:  # noqa: BLE001 - the dispatcher never dies on one bad pass
@@ -346,7 +346,7 @@ class PushDispatcher:
     def _wait_active(self, next_due: Optional[float]) -> None:
         # The token from before the pass (see `_stream_seen`): one taken now would already include an
         # append that landed while the pass ran, and the wait would sleep past it.
-        stream_token = self._stream_seen if self._stream_seen is not None else self.stream.change_token()
+        stream_token = self._stream_seen if self._stream_seen is not None else self.stream.head()
         self._stream_seen = None
         devices_token, settings_token = self._seen_tokens()
         while not self._stop.is_set():
@@ -358,7 +358,7 @@ class PushDispatcher:
             if next_due is not None and self.clock() >= next_due:
                 return
             # Another process may have appended (split mode), changed a registration or the setting.
-            if (self.stream.change_token() != stream_token or self.store.change_token() != devices_token
+            if (self.stream.head() != stream_token or self.store.change_token() != devices_token
                     or self.settings_token() != settings_token):
                 return
 
