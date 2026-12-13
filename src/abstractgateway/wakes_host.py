@@ -35,6 +35,16 @@ CARRIED_INPUTS = ("provider", "model")
 _MAX_PARENT_HOPS = 64
 
 
+def strip_stored_seat(plan: Mapping[str, Any]) -> Dict[str, Any]:
+    """A copy of a wake's plan without `input_data._runtime.agora_agent`."""
+    out = copy.deepcopy(dict(plan))
+    inputs = out.get("input_data")
+    runtime_ns = inputs.get("_runtime") if isinstance(inputs, dict) else None
+    if isinstance(runtime_ns, dict):
+        runtime_ns.pop("agora_agent", None)
+    return out
+
+
 class ScheduleRunRefused(RuntimeError):
     """The host cannot create this wake (the tool reports the message)."""
 
@@ -115,6 +125,10 @@ class GatewayScheduleRun:
         if not isinstance(workspace_root, str) or not workspace_root:
             raise ScheduleRunRefused("no workspace could be established for the scheduled run")
         target["input_data"] = protected
+        # A wake's definition never stores a seat (backlog 1411): a stored `_runtime.agora_agent` reaches every
+        # occurrence as one the host put there, and only the seam's occurrence resolver may stamp it. Today
+        # neither the target (CARRIED_INPUTS) nor the runtime's plan carries it; this keeps it so.
+        plan = strip_stored_seat(plan)
         created = create_scheduled_run(
             self.runtime,
             plan,

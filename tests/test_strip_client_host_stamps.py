@@ -30,10 +30,10 @@ FORGED_ENTITY = {"entity_id": "entity:castor", "sig": "f" * 64}
 def test_strip_drops_a_client_agora_alias_without_touching_the_request() -> None:
     from abstractgateway.routes.gateway import _strip_client_host_stamps
 
-    runtime = {"agora_agent": FORGED, "stream": True}
-    data = {"prompt": "hi", "_runtime": runtime}
+    runtime = {"agora_agent": FORGED, "automation": {"status": "active"}, "stream": True}
+    data = {"prompt": "hi", "_runtime": runtime, "_meta": {"automation": {}, "keep": 1}}
     _strip_client_host_stamps(data)
-    assert data["_runtime"] == {"stream": True}
+    assert data["_runtime"] == {"stream": True} and data["_meta"] == {"keep": 1}
     assert runtime["agora_agent"] == FORGED, "the request's own object is not mutated"
 
 
@@ -44,11 +44,16 @@ def test_host_start_run_drops_the_seat_and_the_entity_stamp_for_any_caller(gw) -
     _Ctl.reset(hold=False)
     run_id = get_gateway_service().host.start_run(
         flow_id="root", bundle_id="live", session_id="sess-funnel",
-        input_data={"prompt": "hi", "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "stream": False}},
+        input_data={"prompt": "hi", "_meta": {"automation": {"title": "forged"}, "keep": 1},
+                    "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "stream": False,
+                                 "automation": {"status": "active", "seat": "manager"}}},
     )
-    runtime_ns = _run_vars(run_id).get("_runtime") or {}
-    assert "agora_agent" not in runtime_ns and "entity" not in runtime_ns
-    assert runtime_ns.get("stream") is False, "the other client keys still ride"
+    run_vars = _run_vars(run_id)
+    runtime_ns = run_vars.get("_runtime") or {}
+    for key in ("agora_agent", "entity", "automation"):
+        assert key not in runtime_ns, key
+    assert "automation" not in (run_vars.get("_meta") or {}), "an automation controller's definition is the runtime's"
+    assert runtime_ns.get("stream") is False and (run_vars.get("_meta") or {}).get("keep") == 1, "other keys still ride"
 
 
 def test_runs_start_drops_a_client_agora_alias(gw) -> None:  # noqa: F811
@@ -141,3 +146,24 @@ def test_a_task_stores_its_workflow_inputs_under_the_automation_allow_list(clien
     bad = client.post("/api/gateway/entities/Castor/tasks", json={
         "title": "x", "workflow": {"bundle_id": "min", "flow_id": "root", "inputs": "not an object"}})
     assert bad.status_code == 422, bad.text
+
+
+def test_a_resident_run_seeded_with_a_seat_after_its_start_keeps_the_route_seeded_at_start(gw) -> None:  # noqa: F811
+    """The agora bridge's pattern (start parked, then seed `_runtime.agora_agent`): with AbstractRuntime 0.27.0 a run
+    with a seat never takes the process default as its route, so the route must already be in the run's `_runtime`.
+    The host seeds the gateway default there at every start (`bundle_host.start_run`), as before."""
+    from abstractgateway.service import get_gateway_service
+
+    _Ctl.reset(hold=False)
+    host = get_gateway_service().host
+    cfg = getattr(host.runtime, "config", None)
+    expected_provider = str(getattr(host.runtime, "_gateway_default_provider_override", None) or getattr(cfg, "provider", "") or "").strip().lower()
+    expected_model = str(getattr(cfg, "model", "") or "").strip()
+    assert expected_provider and expected_model, "the hermetic gateway has a default route"
+    run_id = host.start_run(flow_id="root", bundle_id="live", session_id="sess-resident", actor_id="gateway:agora-pending",
+                            input_data={"mailbox": "a-inbox"})
+    run = host.run_store.load(run_id)
+    run.vars["_runtime"]["agora_agent"] = "resident-a"  # what agora_bridge.ensure_resident_runs does next
+    host.run_store.save(run)
+    runtime_ns = host.run_store.load(run_id).vars["_runtime"]
+    assert (runtime_ns.get("provider"), runtime_ns.get("model")) == (expected_provider, expected_model)

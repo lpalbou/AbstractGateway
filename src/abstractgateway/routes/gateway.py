@@ -4358,14 +4358,16 @@ def _strip_client_host_stamps(input_data: Dict[str, Any]) -> Dict[str, Any]:
     runtime_ns = input_data.get("_runtime")
     # `mentions`: written from the request's validated `mentions` (the entities answer for
     # themselves), never taken from a client's _runtime.
-    client_only = {"skills_block", "skills_resolution", "entity", "mentions", "agora_agent"}
+    # `automation`: an automation controller's state, written by AbstractRuntime when it creates one.
+    client_only = {"skills_block", "skills_resolution", "entity", "mentions", "agora_agent", "automation"}
     if isinstance(runtime_ns, dict) and (client_only & set(runtime_ns)):
         runtime_ns = {k: v for k, v in runtime_ns.items() if k not in client_only}
         input_data["_runtime"] = runtime_ns
     meta = input_data.get("_meta")
-    if isinstance(meta, dict) and ({"repeat_of", "mention"} & set(meta)):
-        # Mention-route-only keys (see _stamp_run_origin); /runs/schedule targets never pass there.
-        input_data["_meta"] = {k: v for k, v in meta.items() if k not in ("repeat_of", "mention")}
+    if isinstance(meta, dict) and ({"repeat_of", "mention", "automation"} & set(meta)):
+        # Mention-route-only keys (see _stamp_run_origin); /runs/schedule targets never pass there. `automation`:
+        # an automation controller's definition, written by AbstractRuntime only.
+        input_data["_meta"] = {k: v for k, v in meta.items() if k not in ("repeat_of", "mention", "automation")}
     if "skills" in input_data:
         from ..skills_library import requested_skill_names
 
@@ -32683,6 +32685,17 @@ async def submit_command(req: SubmitCommandRequest) -> SubmitCommandResponse:
         # Refuse at the door what the runner could only reject later: the
         # target must be an automation root in THIS principal's store.
         _require_automation_controller(svc, str(req.run_id))
+        # The same door checks as POST /automations/{id}/commands (routes/automations.py `_command`):
+        # a revise's target is resolved and its input guarded (the client `_runtime` allow-list, the
+        # workspaces), so no stored definition carries a key only the host writes, such as
+        # `_runtime.agora_agent` (backlog 1411: a stored seat reaches every occurrence as the host's).
+        from .automations import _command as _automation_command
+
+        principal = current_gateway_principal() or local_admin_principal()
+        receipt = await off_loop(
+            "light", _automation_command, svc, principal, str(req.run_id), str(req.command_id), typ, dict(req.payload or {})
+        )
+        return SubmitCommandResponse(accepted=bool(receipt["accepted"]), duplicate=bool(receipt["duplicate"]), seq=int(receipt["seq"]))
     elif typ != "emit_event":
         # A run command at an automation ROOT would break it (review 46 G1): a
         # runtime pause freezes the controller while it reads active, a cancel

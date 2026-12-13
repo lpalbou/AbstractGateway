@@ -3695,6 +3695,13 @@ class WorkflowBundleGatewayHost:
         # the run is still parked.
         rt_ns.pop("agora_agent", None)
         rt_ns.pop("entity", None)
+        # An automation controller's state and definition (`_runtime.automation`, `_meta.automation`) are written
+        # by AbstractRuntime when it creates the controller (`Runtime.start`, never this door); a run that carried
+        # them could dispatch "occurrences" from forged state, seated as the host's (review of AbstractRuntime 0.27.0).
+        rt_ns.pop("automation", None)
+        meta0 = vars0.get("_meta")
+        if isinstance(meta0, dict) and "automation" in meta0:
+            vars0["_meta"] = {k: v for k, v in meta0.items() if k != "automation"}
         from ..skills_library import requested_skill_names
 
         raw_skills = requested_skill_names(vars0.pop("skills", None))
