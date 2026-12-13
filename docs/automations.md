@@ -496,6 +496,10 @@ earlier gateway (created-order `auto1:` cursors) is refused with 422
  "session_kind": "automation"}
 ```
 
+- `last_occurrence` is the newest occurrence as a card shows it: `excerpt` is the first 280
+  characters of its answer (empty once its run is deleted), `notify` is `{title}` when it
+  notified you and `null` when it was quiet. The notification's body is served whole by the
+  occurrence page (`GET /automations/{id}/occurrences`, `notify`) and the attention items.
 - `workspace_root` is the automation's folder, the same value as
   `definition.workspace_root` (an older scheduled run shows its own folder
   when it has one).

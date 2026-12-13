@@ -269,26 +269,18 @@ class UserEventStream:
         return [to_cloudevent(r) for r in self.inbox.read(after_seq=max(0, int(after)), stream=self.name, limit=max(1, int(limit)))]
 
     def head(self) -> int:
+        """The newest sequence; it moves on every append, by any process (the inbox reads it from
+        its index, completed from the event files past it; 0.05 ms): a reader that waits on
+        another process's appends compares it."""
         return int(self.inbox.head_seq())
 
     def index_event_ids(self) -> Dict[str, int]:
-        """`{event id: sequence}` from the inbox index: one file read, no event file opened.
-        Event ids are deterministic (`notification.sent:<channel>:attention:<record_key>`, ...),
-        so a reader that knows what it looks for finds it here without scanning the stream."""
-        try:
-            idx = json.loads((self.dir / "index.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        ids = idx.get("event_ids") if isinstance(idx, dict) else None
-        if not isinstance(ids, dict):
-            return {}
-        out: Dict[str, int] = {}
-        for key, seq in ids.items():
-            try:
-                out[str(key)] = int(seq)
-            except (TypeError, ValueError):
-                continue
-        return out
+        """`{event id: sequence}` of every event received (pruned ones included), from the inbox's
+        index (its unsaved receipts included: `index.json` is written every few dozen appends, so
+        it is never read directly). Event ids are deterministic
+        (`notification.sent:<channel>:attention:<record_key>`, ...), so a reader that knows what it
+        looks for finds it here without scanning the stream."""
+        return self.inbox.event_ids()
 
     def events_by_ids(self, event_ids: Iterable[str], *, index: Optional[Mapping[str, int]] = None) -> List[Dict[str, Any]]:
         """The wire events with these ids (absent or pruned ones skipped), oldest first: one read of
@@ -300,14 +292,6 @@ class UserEventStream:
             if rows and int(rows[0]["sequence"]) == seq:
                 out.append(rows[0])
         return out
-
-    def change_token(self) -> Tuple[int, int]:
-        """(mtime_ns, size) of the inbox index: one stat; moves on every append (any process)."""
-        try:
-            st = (self.dir / "index.json").stat()
-            return int(st.st_mtime_ns), int(st.st_size)
-        except OSError:
-            return (0, 0)
 
     def state(self) -> Dict[str, Any]:
         return self.inbox.stream_state(self.name)
@@ -326,7 +310,7 @@ _STREAMS_LOCK = threading.Lock()
 
 def stream_for(data_dir: Path, tenant: Any, user: Any) -> UserEventStream:
     """The process-wide object of a stream (shared by writers and SSE readers, so an append wakes
-    the readers in this process at once; other processes are seen through `change_token`)."""
+    the readers in this process at once; other processes are seen through `head`)."""
     t, u = stream_principal(tenant, user)
     key = (str(Path(data_dir).expanduser().resolve()), t, u)
     with _STREAMS_LOCK:
@@ -784,7 +768,7 @@ def rebuild_attention(stream: UserEventStream, run_store: Any, ledger_store: Any
     per-automation floor are (re)appended. A stream that never recorded a floor takes the current
     items as its baseline (no history flood)."""
     from abstractruntime.automation_queries import list_automations
-    from abstractruntime.automations.ledger import automation_records
+    from abstractruntime.automations.ledger import automation_records_newest_first, state_of
 
     out = {"automations": 0, "appended": 0}
     state = stream.state()
@@ -799,10 +783,33 @@ def rebuild_attention(stream: UserEventStream, run_store: Any, ledger_store: Any
                 continue
             out["automations"] += 1
             floor = floors.get(aid, 0)
-            for rec in automation_records(ledger_store, aid, "automation.completed"):
+            # The controller's own count of attention items (allocated by the decision that writes
+            # each item's record): nothing above the floor means nothing to read. Otherwise only
+            # the ledger's tail above the floor is read (2026-12-12: every start read every
+            # automation's whole ledger, about 2 s for 120 automations of 150 occurrences).
+            controller = run_store.load(aid)
+            try:
+                ctl_state = state_of(controller) if controller is not None else None
+            except LookupError:
+                ctl_state = None
+            # A decision in flight (`intent`: its record may be appended, its state not saved, the
+            # very crash this repair is for): the count is not to be trusted, read the tail.
+            latest = int(ctl_state.get("attention_seq") or 0) if ctl_state is not None and not ctl_state.get("intent") else None
+            if latest is not None and latest <= floor:
+                continue
+            if baseline and latest is not None:
+                floors[aid] = latest
+                continue
+            above: List[Dict[str, Any]] = []
+            for rec in automation_records_newest_first(ledger_store, aid, "automation.completed"):
                 att = (rec.get("payload") or {}).get("attention")
-                if not isinstance(att, dict) or int(att.get("seq") or 0) <= floor:
+                if not isinstance(att, dict) or not int(att.get("seq") or 0):
                     continue
+                if int(att["seq"]) <= floor:
+                    break
+                above.append(rec)
+            for rec in reversed(above):
+                att = rec["payload"]["attention"]
                 if baseline:
                     floors[aid] = max(floors.get(aid, 0), int(att["seq"]))
                     continue
@@ -874,12 +881,30 @@ def _wait_event_id(prefix: str, item: Mapping[str, Any]) -> str:
     return f"{prefix}:{item['run_id']}:{item['wait_key']}:{item['step_id']}"
 
 
+def wait_raised_times(stream: UserEventStream, items: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """`{run_id: time}` of these waits' `attention.raised` events still in the stream (one read of
+    the index, one event file per hit); a pruned one is absent."""
+    ids: Dict[str, str] = {}
+    for w in items:
+        try:
+            ids[_wait_event_id("attention.raised", w)] = str(w["run_id"])
+        except KeyError:
+            continue
+    return {ids[e["id"]]: e.get("time") for e in stream.events_by_ids(list(ids)) if e.get("id") in ids}
+
+
 def record_wait_raised(stream: UserEventStream, item: Mapping[str, Any], *, session_id: Optional[str]) -> bool:
     """`attention.raised {kind: approval|question, run_id, session_id, wait_key, step_id,
     record_key, prompt_ref}`: the client fetches the prompt (and the calls awaiting approval) from
     `prompt_ref`, the run."""
+    return record_wait_raised_event(stream, item, session_id=session_id)[1]
+
+
+def record_wait_raised_event(stream: UserEventStream, item: Mapping[str, Any], *, session_id: Optional[str]) -> Tuple[Dict[str, Any], bool]:
+    """`record_wait_raised`, returning `(event, created)`: the event's `time` is the wait's `since`
+    (the same clock whether a reader folds the events or reads the runner's record)."""
     rid = str(item["run_id"])
-    _e, created = stream.append(
+    return stream.append(
         "attention.raised",
         event_id=_wait_event_id("attention.raised", item),
         subject=rid,
@@ -895,7 +920,6 @@ def record_wait_raised(stream: UserEventStream, item: Mapping[str, Any], *, sess
             "prompt_ref": f"/api/gateway/runs/{rid}",
         },
     )
-    return created
 
 
 def _get_path(obj: Any, path: Any) -> Any:
@@ -951,6 +975,66 @@ def still_waiting_on(run: Any, item: Mapping[str, Any]) -> bool:
         return wait_kind(run) is not None
     except Exception:
         return False
+
+
+_OPEN_WAIT_FIELDS = ("run_id", "session_id", "wait_key", "step_id", "kind", "wait_kind", "record_key")
+
+
+def _fold_wait_event(open_waits: Dict[str, Dict[str, Any]], ev: Mapping[str, Any]) -> None:
+    """Apply one wire event to `{run_id: open wait}` (only the wait events: `data.wait_key`)."""
+    data = ev.get("data") if isinstance(ev.get("data"), Mapping) else {}
+    rid = str(data.get("run_id") or "")
+    if not rid or not data.get("wait_key"):
+        return
+    if ev.get("type") == "attention.raised":
+        open_waits[rid] = {**{k: data.get(k) for k in _OPEN_WAIT_FIELDS}, "since": ev.get("time")}
+    elif ev.get("type") == "attention.seen":
+        cur = open_waits.get(rid)
+        if cur is not None and (cur.get("wait_key"), cur.get("step_id")) == (data.get("wait_key"), data.get("step_id")):
+            open_waits.pop(rid, None)
+
+
+def waits_at_head(stream: "UserEventStream") -> Dict[str, Any]:
+    """The waits on a person still open at the stream's head: `{head, waits: [...]}`
+    (`GET /me/waits`).
+
+    From the stream state the runner keeps (`open_waits`, written under its waits lock after the
+    wait event it records, stamped with `open_waits_head`, the sequence it includes) plus the
+    events after that stamp up to `head`. Exactly what folding the history to `head` gives, in one
+    state read and a read of the events past the stamp: at most `runner.OPEN_WAITS_RESTAMP_AFTER`
+    (256) plus those appended since the runner's last pass, which saves the stamp again past that
+    bound. `since` is the `attention.raised` event's time either way; it is null for a wait
+    raised under AbstractGateway 0.29.0 or earlier whose raise event was pruned from the stream
+    before the runner's start (a start fills it from the event while the event is retained). A
+    state without a stamp (a runner of 0.29.0) is folded from the start of the retained stream
+    (the runner stamps it at its next start)."""
+    # The state FIRST, then the head: every wait event the state includes is at or below the
+    # head read after it, and any later one is folded below (or arrives on the stream).
+    state = stream.state()
+    head = int(stream.head())
+    stored = state.get("open_waits")
+    as_of = state.get("open_waits_head")
+    if isinstance(stored, Mapping) and isinstance(as_of, int) and 0 <= as_of <= head:
+        open_waits = {str(k): {**{f: (v or {}).get(f) for f in _OPEN_WAIT_FIELDS}, "since": (v or {}).get("since")} for k, v in stored.items()}
+        cursor = as_of
+    else:
+        open_waits, cursor = {}, 0
+    while cursor < head:
+        chunk = stream.read(after=cursor, limit=1000)
+        if not chunk:
+            break
+        for ev in chunk:
+            if int(ev["sequence"]) > head:
+                cursor = head
+                break
+            _fold_wait_event(open_waits, ev)
+            cursor = int(ev["sequence"])
+        if len(chunk) < 1000:
+            break
+    items = sorted(open_waits.values(), key=lambda w: (str(w.get("since") or ""), str(w.get("run_id") or "")))
+    for w in items:
+        w["prompt_ref"] = f"/api/gateway/runs/{w['run_id']}"
+    return {"head": head, "waits": items}
 
 
 def latest_wait_record(ledger_store: Any, run: Any) -> Optional[Dict[str, Any]]:

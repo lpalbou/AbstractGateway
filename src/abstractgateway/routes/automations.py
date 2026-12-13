@@ -28,6 +28,8 @@ from pydantic import BaseModel, ConfigDict
 # without them fails at import, never silently.
 from abstractruntime.automation_queries import ChangedSinceUnsupported, automation_summary
 from abstractruntime.automations.attention import (
+    EXCERPT_MAX,
+    context_used_tokens,
     list_attention,
     normalize_occurrence_output,
     pending_waits,
@@ -51,6 +53,7 @@ from abstractruntime.automations.service import (
     create_automation,
     get_automation,
     latest_occurrence,
+    latest_occurrence_card,
     list_occurrences,
     start_discussion,
 )
@@ -216,7 +219,7 @@ _STATUS_BY_REASON = {
     "history_unavailable": 409,
 }
 _ITEMS_MAX = 20
-_EXCERPT_MAX = 280
+_EXCERPT_MAX = EXCERPT_MAX  # the runtime's: what the controller keeps is what a card shows
 
 
 def _domain_error(exc: RuntimeAutomationError, *, command_id: Optional[str] = None) -> AutomationError:
@@ -285,22 +288,6 @@ def _occurrence_answer(child: Any, artifact_store: Any) -> Dict[str, Any]:
     return normalize_occurrence_output(child, artifact_store=artifact_store, lazy=True)
 
 
-def context_used_tokens(child: Any) -> Optional[int]:
-    """The token size of the automation session's history as last replayed: the
-    `replayed_tokens` of the history-window receipt the controller froze with the
-    occurrence's inputs (`vars._runtime.session_history`, ADR-0026 — "newest whole
-    turns up to the budget, recorded"; runtime automations/controller.py
-    `prepare_context`). READ, never computed: an occurrence without a receipt
-    (independent context, a run older than the receipt, a legacy wrapper) is None."""
-    vars_ = getattr(child, "vars", None)
-    runtime_ns = vars_.get("_runtime") if isinstance(vars_, dict) else None
-    note = runtime_ns.get("session_history") if isinstance(runtime_ns, dict) else None
-    n = note.get("replayed_tokens") if isinstance(note, dict) else None
-    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-        return None
-    return n
-
-
 def _attention_block(svc: Any, principal: Any, controller: Any, waits: List[Dict[str, Any]],
                      seen_by_automation: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
     latest = automation_attention_seq(controller)
@@ -333,20 +320,6 @@ _UNSEEN_ITEMS: "OrderedDict[Any, List[Dict[str, Any]]]" = OrderedDict()
 _UNSEEN_MAX = 2048
 
 
-_LATEST_HINT: List[bool] = []
-
-
-def _list_attention_takes_latest() -> bool:
-    if not _LATEST_HINT:
-        import inspect
-
-        try:
-            _LATEST_HINT.append("latest_seq" in inspect.signature(list_attention).parameters)
-        except (TypeError, ValueError):
-            _LATEST_HINT.append(False)
-    return _LATEST_HINT[0]
-
-
 def _unseen_items(svc: Any, automation_id: str, seen: int, latest: int) -> List[Dict[str, Any]]:
     """The oldest `_ITEMS_MAX` attention items above `seen`, kept per (plane, automation, seen,
     latest): attention records are append-only and numbered, so a new item moves `latest`
@@ -357,9 +330,9 @@ def _unseen_items(svc: Any, automation_id: str, seen: int, latest: int) -> List[
         if hit is not None:
             _UNSEEN_ITEMS.move_to_end(key)
             return copy.deepcopy(hit)
-    # `latest_seq` lets the runtime read the ledger from the nearer end (AbstractRuntime after 0.24.2).
-    hint = {"latest_seq": int(latest)} if _list_attention_takes_latest() else {}
-    page = list_attention(svc.host.ledger_store, automation_id, after_seq=seen, limit=_ITEMS_MAX, **hint)
+    # Read from the ledger's nearer end (`latest_seq`), once per (seen, latest): the items are
+    # append-only facts, so that pair names them.
+    page = list_attention(svc.host.ledger_store, automation_id, after_seq=seen, limit=_ITEMS_MAX, latest_seq=int(latest))
     items = [_attention_item(i) for i in page["items"]]
     with _UNSEEN_LOCK:
         _UNSEEN_ITEMS[key] = items
@@ -569,10 +542,12 @@ def automation_summary_row(
         reason = pause_reason(svc.config.data_dir, str(controller.run_id))
         if reason:
             out["paused_reason"] = reason
-    occ = latest_occurrence(runtime, str(controller.run_id), user_turn=False)
+    # The newest occurrence from the controller's own records (`pending_occurrence` /
+    # `last_outcome`; the ledger's tail only when they cannot say it exactly), and its answer's
+    # excerpt from `occurrence_excerpt` while that run still exists, else from the run itself.
+    occ = latest_occurrence_card(runtime, controller)
     if occ is not None:
-        child = svc.host.run_store.load(str(occ["run_id"]))
-        answer = _occurrence_answer(child, svc.host.artifact_store)
+        answer, used_tokens = _occurrence_excerpt(svc, controller, occ)
         last = {
             "run_id": occ["run_id"],
             "index": occ["index"],
@@ -589,12 +564,30 @@ def automation_summary_row(
         out["last_occurrence"] = last
         # Observer board (2026-10-15): the context bar's `used` — the history the
         # last occurrence was handed, as its own run recorded it; null when unrecorded.
-        out["context_used_tokens"] = context_used_tokens(child)
+        out["context_used_tokens"] = used_tokens
     else:
         out["context_used_tokens"] = None
     aid = str(controller.run_id)
     out["last_notification"] = notifications.get(aid) if notifications is not None and aid in notifications else _last_notification(svc, aid)
     return out
+
+
+_TERMINAL_OCCURRENCE = ("completed", "failed", "cancelled")
+
+
+def _occurrence_excerpt(svc: Any, controller: Any, occ: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[int]]:
+    """`({answer}, context_used_tokens)` of the card's occurrence: what the completing controller
+    kept (`occurrence_excerpt`, for that very run id) while the run still exists (`has_run`: a
+    deleted run's words are not served), else read from the run."""
+    state = ((getattr(controller, "vars", None) or {}).get("_runtime") or {}).get("automation") or {}
+    kept = state.get("occurrence_excerpt")
+    rid = str(occ.get("run_id") or "")
+    if (isinstance(kept, dict) and kept.get("run_id") == rid and isinstance(kept.get("excerpt"), str)
+            and str(occ.get("status")) in _TERMINAL_OCCURRENCE and svc.host.run_store.has_run(rid)):
+        tokens = kept.get("context_used_tokens")
+        return {"answer": kept["excerpt"]}, (tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None)
+    child = svc.host.run_store.load(rid) if rid else None
+    return _occurrence_answer(child, svc.host.artifact_store), context_used_tokens(child)
 
 
 def _last_notifications(svc: Any, automation_ids: List[str]) -> Optional[Dict[str, Optional[Dict[str, Any]]]]:

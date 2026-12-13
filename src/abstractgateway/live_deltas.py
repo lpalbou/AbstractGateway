@@ -158,7 +158,10 @@ _role_lock = threading.Lock()
 # 0.25.0: `list_run_index(exclude_session_kind=, row_filter=)`, `index_build_in_progress()`, one folder pass at
 #         start, `list_attention(latest_seq=)` (the listings use them when present: version-gated below so the
 #         pinned pair is the measured one).
-ABSTRACTRUNTIME_FLOOR = "0.25.0"
+# 0.26.0: the automation card from the controller's state (`latest_occurrence_card`, `occurrence_excerpt`,
+#         `has_run`), the event inbox's `event_ids` and appends without an index rewrite (imported by the
+#         automations routes and events_stream.py).
+ABSTRACTRUNTIME_FLOOR = "0.26.0"
 
 
 def _installed_runtime_version() -> str:
@@ -1122,8 +1125,9 @@ def require_runtime_features(runtime: Any) -> None:
             "models listed with their download state and size, typed listing failures and unload refusals "
             "(AbstractRuntime 0.24.0), a run folder that was copied, restored or moved read again once instead of at "
             "every start (AbstractRuntime 0.24.1), a listing that never waits 300 s behind a run-store warm that "
-            "ended without an index (AbstractRuntime 0.24.2), and run listings that skip what they do not "
-            f"return, with one folder pass at start (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
+            "ended without an index (AbstractRuntime 0.24.2), run listings that skip what they do not return, "
+            "with one folder pass at start (AbstractRuntime 0.25.0), and automation cards read from the "
+            f"controller's own state (AbstractRuntime {ABSTRACTRUNTIME_FLOOR})"
         )
     if installed != "unknown" and _version_tuple(installed) < _version_tuple("0.22.0"):
         missing.append(

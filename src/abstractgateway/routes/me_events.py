@@ -3,6 +3,7 @@
     GET /api/gateway/me/events?after=<seq>&limit=<n>&channel=<a,b>   catch-up page (JSON)
     GET /api/gateway/me/events/stream?after=<seq>&channel=<a,b>      live tail (SSE)
     GET /api/gateway/me/events/channels                              the channels seen, with counts
+    GET /api/gateway/me/waits                                        the waits on you open now, with the head
     POST /api/gateway/me/events/notifications                        a client reports a notice it showed
     POST /api/gateway/me/events/seen                                 a published alert was seen
     GET /api/gateway/runs/{run_id}/after                             what happened after a run (ADR-0041)
@@ -110,6 +111,18 @@ async def list_my_events(
     return out
 
 
+@router.get("/me/waits")
+async def list_my_waits(request: Request) -> Dict[str, Any]:
+    """The waits on you still open (a question or an approval waiting on any of your runs,
+    conversations and automations alike) and the stream's `head`, in one read:
+    `{head, waits: [{run_id, session_id, wait_key, step_id, kind, wait_kind, record_key, prompt_ref,
+    since}]}`, oldest first. The same as folding `/me/events` up to `head`; follow
+    `/me/events/stream?after=<head>` for what changes after."""
+    from ..events_stream import waits_at_head
+
+    return await off_loop("light", waits_at_head, _my_stream(request))
+
+
 @router.get("/me/events/channels")
 async def list_my_channels(request: Request) -> Dict[str, Any]:
     """The channels in the caller's retained stream: `[{channel, count, last_time, last_sequence}]`,
@@ -155,7 +168,7 @@ async def sse_frames(
                 return
             if dirty.is_set():
                 dirty.clear()
-                token = await off_loop("light", stream.change_token)
+                token = await off_loop("light", stream.head)
                 events = await off_loop("light", stream.read, after=cursor, limit=BATCH)
                 if events:
                     cursor = int(events[-1]["sequence"])
@@ -173,8 +186,8 @@ async def sse_frames(
             try:
                 await asyncio.wait_for(dirty.wait(), timeout=min(float(poll_s), float(heartbeat_s)))
             except asyncio.TimeoutError:
-                # Another process may have appended: one stat decides whether to read.
-                if await off_loop("light", stream.change_token) != token:
+                # Another process may have appended: the head decides whether to read.
+                if await off_loop("light", stream.head) != token:
                     dirty.set()
     finally:
         off()
