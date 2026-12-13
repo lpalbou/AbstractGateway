@@ -682,10 +682,15 @@ def _resolve_target(svc: Any, principal: Any, target: Any, *, field: str = "targ
     -> the concrete `{workflow_id, bundle_ref, flow_id, input_data}` this host serves."""
     if not isinstance(target, dict):
         raise AutomationError(422, "invalid_definition", f"{field} must be an object", field=field)
-    allowed = {"bundle_ref", "flow_id", "interface", "input_data"}
+    # `workflow_id` is what the gateway stores and a read returns; a client may send the target it read back
+    # unchanged (it is checked against the one resolved from `bundle_ref` and `flow_id` below, never trusted).
+    allowed = {"bundle_ref", "flow_id", "interface", "input_data", "workflow_id"}
     unknown = sorted(k for k in target if k not in allowed)
     if unknown:
-        raise AutomationError(422, "invalid_definition", f"unknown {field} field(s) {unknown}", field=f"{field}.{unknown[0]}")
+        raise AutomationError(
+            422, "invalid_definition",
+            f"unknown {field} field(s) {unknown}; a target carries {sorted(allowed)}", field=f"{field}.{unknown[0]}",
+        )
     input_data = target.get("input_data", {})
     if not isinstance(input_data, dict):
         raise AutomationError(422, "invalid_definition", f"{field}.input_data must be an object", field=f"{field}.input_data")
@@ -728,6 +733,13 @@ def _resolve_target(svc: Any, principal: Any, target: Any, *, field: str = "targ
     if flow_id not in entry_ids:
         raise AutomationError(422, "invalid_definition", f"'{bundle_id}@{selected_version}' has no entrypoint '{flow_id}'", field=f"{field}.flow_id")
     workflow_id = f"{bundle_id}@{selected_version}:{flow_id}"
+    sent_workflow_id = target.get("workflow_id")
+    if sent_workflow_id is not None and str(sent_workflow_id) != workflow_id:
+        raise AutomationError(
+            422, "invalid_definition",
+            f"{field}.workflow_id {sent_workflow_id!r} is not the workflow {field}.bundle_ref and {field}.flow_id name ({workflow_id!r})",
+            field=f"{field}.workflow_id",
+        )
     if workflow_id not in host.specs:
         raise AutomationError(422, "invalid_definition", f"workflow {workflow_id} is not loaded on this gateway", field=field)
     return {

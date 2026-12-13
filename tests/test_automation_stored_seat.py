@@ -235,3 +235,28 @@ def test_the_gateways_own_result_keys_are_never_host_owned() -> None:
     assert keys, "the scan found the gateway's result keys"
     owned = [(where, key) for where, key in keys if host_owned_var(key)]
     assert owned == [], owned
+
+
+def test_a_revision_may_send_back_the_target_a_read_returned(live: TestClient) -> None:
+    """What `GET /automations/{id}` returns as `target`, `PATCH` accepts back (its `workflow_id` is the gateway's own,
+    re-derived from `bundle_ref` and `flow_id`, so the echo changes nothing it should not); an unknown field is a 422
+    naming the fields a revision's target may carry, never a 500, through the route and through the request plane."""
+    from abstractgateway.seam_api import RequestPlane, SeamError
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+
+    aid = _create(live, "echo-target")
+    stored = _definition(live, aid)["target"]
+    echoed = {**stored, "input_data": {"prompt": "again"}}
+    r = live.patch(f"/api/gateway/automations/{aid}", headers=HEADERS, json={"command_id": "echo-1", "changes": {"target": echoed}})
+    assert r.status_code == 200, r.text
+    assert _revised_runtime(live, aid) == {} and _definition(live, aid)["target"]["input_data"]["prompt"] == "again"
+
+    bad = live.patch(f"/api/gateway/automations/{aid}", headers=HEADERS,
+                     json={"command_id": "echo-2", "changes": {"target": {**stored, "colour": "blue"}}})
+    assert bad.status_code == 422, bad.text
+    assert "colour" in bad.text and "bundle_ref" in bad.text, bad.text
+    plane = RequestPlane(get_gateway_service(), local_admin_principal())
+    with pytest.raises(SeamError) as e:
+        plane.revise_automation(aid, command_id="echo-3", changes={"target": {**stored, "colour": "blue"}})
+    assert e.value.status == 422 and "colour" in e.value.message

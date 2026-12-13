@@ -6,19 +6,23 @@
   Agent node's tool registry, loads its workflows first and records them by origin and content hash, composes its
   per-occurrence resolver after the workspace resolver for the office's own automations only, and runs its `start`
   before each plane's runner ticks, then checks that the runtime stamps every office tool. Every call into the
-  package is caught and named; a failure fails that plane (it does not start, its office routes answer 503
-  `office_unavailable` with the reason). Without the package nothing changes. `ABSTRACTGATEWAY_OFFICE=1` makes a
-  missing package a named 503 and a boot warning; the API process of a split gateway never calls the package and
+  package is caught and named; a failure switches the office off for that plane and the plane runs without it (its
+  office tools refuse, its seats' occurrences fail their admission, its office routes answer 503
+  `office_unavailable`, its boot warnings say why); only a required office (`ABSTRACTGATEWAY_OFFICE=1`) stops the
+  plane. Without the package nothing changes. `ABSTRACTGATEWAY_OFFICE=1` makes a
+  missing package a named 503 and a boot warning; the API process of a split gateway never imports the package and
   answers `office_split_mode_unsupported`.
-- **`seam_api.py`**: the public names a seam package uses. `GatewayPlane`, for its background workers: reads of its
-  connections and automations, the append to the streams of its own trigger sources (active connections, at most
-  `MAX_EVENT_DATA_BYTES` of data, the trust mark from the source) and the wake. `RequestPlane`, from
+- **`seam_api.py`**: the public names a seam package uses. `GatewayPlane`, for its background workers: reads of the
+  office's own connections, automations and runs only, the append to the streams of its own trigger sources (active
+  connections, at most `MAX_EVENT_DATA_BYTES` of data, the trust mark from the source, one audit line per event
+  without its body) and the wake. `RequestPlane`, from
   `request_plane(request)`: the same plus creating, revising, pausing, resuming, stopping (`automation.stop_current`)
   and archiving automations and creating, changing and deleting trigger connections, with the routes' own checks.
   Both read an automation's occurrences (`list_occurrences`), a run's usage (`run_message_stats`), the plane's
   `tick_workers` and the administrator's `office.*` settings (`admin_setting`); `workspace_outside_assigned_root`
   tells whether an occurrence's effective workspace is exactly its automation's assigned folder, read the way the
-  runtime's tools read it. Neither hands over the host's `start_run`.
+  runtime's tools read it (no folder reached through a link; a seat that may run commands is refused on a gateway
+  whose commands are not sandboxed). Neither hands over the host's `start_run`.
 - **AbstractOffice's administrator ceilings in the runtime settings** (`runtime_config.py`): nine `office.*` keys
   (open rooms per account, room creations per hour, a room's largest token and turn budgets, the longest message and
   pasted material, seat turns in flight per account, a delivery snapshot's files and bytes), each with its default
@@ -38,7 +42,10 @@
   type) is refused at load, with the reason in the skipped-bundle rows. The agora bridge's resident runs keep the
   route the host seeds at their start.
 - **`POST /bundles/upload` refuses a bundle that takes the id of one AbstractOffice ships** (409
-  `bundle_id_reserved`).
+  `bundle_id_reserved`), whatever its case or the manifest's spelling of the id.
+- **`PATCH /automations/{id}` accepts back the target a read returned**: `changes.target.workflow_id` is allowed when it
+  is the workflow its `bundle_ref` and `flow_id` name (422 otherwise); an unknown target field is a 422 naming the
+  fields a target carries.
 
 ### Security
 

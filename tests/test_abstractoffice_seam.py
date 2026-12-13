@@ -150,7 +150,8 @@ def test_start_runs_once_per_plane_and_stop_once_at_the_stop(stub, tmp_path: Pat
     assert registered_stamp("office_stub_post") is None, "stop withdrew the declaration"
 
 
-def test_a_plane_whose_tools_are_not_declared_does_not_start(stub, gw) -> None:  # noqa: F811
+def test_a_plane_whose_tools_are_not_declared_runs_without_the_office(stub, gw) -> None:  # noqa: F811
+    """Not required: the office is switched off for the plane, its tools refuse with the reason, the plane runs."""
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
 
@@ -161,45 +162,50 @@ def test_a_plane_whose_tools_are_not_declared_does_not_start(stub, gw) -> None: 
     seam.office_stop(svc)
     stops = len(stub.CALLS["stop"])
     stub.DECLARE["on"] = False
-    with pytest.raises(seam.OfficeSeamError) as e:
-        seam.office_start(svc, local_admin_principal())
-    assert e.value.reason_code == "office_tools_unstamped" and "office_stub_post" in str(e.value)
-    assert len(stub.CALLS["stop"]) == stops + 1, "stop is called before the plane's start fails"
+    seam.office_start(svc, local_admin_principal())  # does not raise: the office is optional
+    failure = seam.office_plane_failure(svc.config.data_dir) or ""
+    assert "office_tools_unstamped" in failure and "office_stub_post" in failure
+    assert len(stub.CALLS["stop"]) == stops + 1, "stop ran, so nothing the package started is left running"
+    bound = _bound_tools(_plane_executor())["office_stub_post"]
+    with pytest.raises(RuntimeError, match="The office is off on this account: office_tools_unstamped"):
+        bound(text="hi", _agora_agent="office:seat-a", _runtime_call_id="c1")
+    assert svc.runner.runner_status().get("status") == "active", "the account's own runs keep running"
 
 
-def test_a_failing_adapter_start_fails_the_plane_by_name(stub, gw) -> None:  # noqa: F811
+def test_a_failing_start_stops_the_plane_only_when_the_office_is_required(stub, gw, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
 
     from automations_fixtures import wait_until
 
     svc = get_gateway_service()
-    wait_until(lambda: stub.CALLS["start"] or None, timeout_s=30)  # the boot's own start (on the boot thread) first
+    wait_until(lambda: stub.CALLS["start"] or None, timeout_s=30)
     seam.office_stop(svc)
+    monkeypatch.setenv(seam.ENV_REQUIRED, "1")
     stub.START_RAISES["exc"] = RuntimeError("hub file locked")
     with pytest.raises(seam.OfficeSeamError, match="office_start_failed: .*hub file locked"):
         seam.office_start(svc, local_admin_principal())
 
 
-def test_a_taken_tool_name_or_a_schema_mismatch_fails_the_plane(stub, tmp_path: Path) -> None:
-    with pytest.raises(seam.OfficeSeamError) as e:
-        seam.office_tool_map({"office_stub_post"}, data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin")
-    assert e.value.reason_code == "office_tool_name_collision"
-    with pytest.raises(seam.OfficeSeamError) as e2:
-        seam.office_tool_specs({"office_stub_post"})
-    assert e2.value.reason_code == "office_tool_name_collision"
+def test_a_taken_tool_name_or_a_schema_mismatch_switches_the_office_off(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert seam.office_tool_map({"office_stub_post"}, data_dir=tmp_path / "a", artifact_store=object(), tenant="default", user="admin") == {}
+    assert "office_tool_name_collision" in (seam.office_plane_failure(tmp_path / "a") or "")
+    assert seam.office_tool_specs({"office_stub_post"}) == [], "left out of the Agent registry"
     stub.SCHEMA_NAMES["names"] = ["office_stub_other"]
-    with pytest.raises(seam.OfficeSeamError) as e3:
-        seam.office_tool_map(set(), data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin")
-    assert e3.value.reason_code == "office_tool_schema_mismatch"
+    assert seam.office_tool_map(set(), data_dir=tmp_path / "b", artifact_store=object(), tenant="default", user="admin") == {}
+    assert "office_tool_schema_mismatch" in (seam.office_plane_failure(tmp_path / "b") or "")
+    monkeypatch.setenv(seam.ENV_REQUIRED, "1")
+    with pytest.raises(seam.OfficeSeamError) as e:
+        seam.office_tool_map(set(), data_dir=tmp_path / "c", artifact_store=object(), tenant="default", user="admin")
+    assert e.value.reason_code == "office_tool_schema_mismatch", "required: the plane fails, by name"
 
 
 def test_the_runtimes_http_agora_tools_and_an_office_tool_never_share_a_name(stub, tmp_path: Path) -> None:
     """The reviewer's case: env-enabled HTTP `agora_*` tools must not win over a same-named office tool."""
     stub.TOOL_NAMES["names"] = ["agora_post_message"]
     stub.SCHEMA_NAMES["names"] = ["agora_post_message"]
-    with pytest.raises(seam.OfficeSeamError, match="office_tool_name_collision"):
-        seam.office_tool_map({"agora_post_message", "read_skill"}, data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin")
+    assert seam.office_tool_map({"agora_post_message", "read_skill"}, data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin") == {}
+    assert "office_tool_name_collision" in (seam.office_plane_failure(tmp_path) or "")
 
 
 # --- the occurrence resolver: workspaces first, then the adapter, the four-key rule ----------
@@ -373,7 +379,8 @@ def test_an_occurrence_of_the_offices_bundle_carries_the_resolvers_seat_and_othe
         office_aid = create(c, "seat-stamp", "office-stub@1.0.0")
         other_aid = create(c, "plain", other_ref)
         assert plane.is_office_target(plane.get_automation(office_aid)["definition"]) is True
-        assert plane.is_office_target(plane.get_automation(other_aid)["definition"]) is False
+        other_definition = c.get(f"/api/gateway/automations/{other_aid}", headers=HEADERS).json()["definition"]
+        assert plane.is_office_target(other_definition) is False
         office_vars = _run_now(c, office_aid, 1)
         occurrences = plane.list_occurrences(office_aid)["items"]
         assert len(occurrences) == 1 and occurrences[0]["status"] in ("completed", "failed")
@@ -478,8 +485,10 @@ def test_a_required_office_that_does_not_load_answers_a_named_503(tmp_path: Path
 # --- the plane facade (seam_api.GatewayPlane) --------------------------------------------------
 
 
-def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_checks(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
+
+    from office_seam_stub import write_office_bundle
 
     from abstractgateway import seam_api
     from abstractgateway.security.principal import local_admin_principal
@@ -487,8 +496,10 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
     from automations_fixtures import gateway_env, wait_until, write_echo_bundle
 
     assert sorted(seam_api.__all__) == ["GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
     gateway_env(monkeypatch, tmp_path, runner=True)
-    ref = write_echo_bundle(tmp_path / "bundles")
+    other_ref = write_echo_bundle(tmp_path / "bundles")
+    ref = "office-stub@1.0.0"
     from abstractgateway.app import app
 
     with TestClient(app):
@@ -507,9 +518,17 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         other = person.create_connection(source_id="feed.item", source_version=1, config={"url": "https://example.org/feed"}, label="not the seam's")
         assert background.get_connection(cid)["connection_id"] == cid
         assert [c["connection_id"] for c in background.list_connections(source_id="webhook.received")] == [cid]
+        assert background.get_connection(other["connection_id"]) is None, "not of the seam's sources"
+        assert [c["connection_id"] for c in background.list_connections()] == [cid]
         assert background.get_connection("tc_" + "0" * 32) is None
 
-        first = background.append_trigger_event(cid, event_id="e1", data={"seat_id": "a"}, dedupe_key="a:sig:1")
+        first = background.append_trigger_event(cid, event_id="e1", data={"seat_id": "a", "secret": "body-text"}, dedupe_key="a:sig:1")
+        from abstractgateway.users import gateway_data_dir_from_env
+
+        audit = [json.loads(line) for line in (gateway_data_dir_from_env() / "audit_log.jsonl").read_text().splitlines()
+                 if '"office_trigger_event"' in line]
+        assert audit and audit[-1]["connection_id"] == cid and audit[-1]["dedupe_key"] == "a:sig:1"
+        assert audit[-1]["source_id"] == "webhook.received" and "body-text" not in json.dumps(audit), "never the body"
         again = background.append_trigger_event(cid, event_id="e2", data={"seat_id": "a"}, dedupe_key="a:sig:1")
         assert first == {"appended": True, "duplicate": False} and again == {"appended": False, "duplicate": True}
         inbox = svc.host.runtime.event_inbox
@@ -543,6 +562,16 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         with pytest.raises(seam_api.SeamError) as e_occ:
             background.list_occurrences("not-an-automation")
         assert (e_occ.value.status, e_occ.value.reason_code) == (404, "automation_not_found")
+        plain = person.create_automation({
+            "request_id": "not-a-seat", "title": "plain", "target": {"bundle_ref": other_ref, "flow_id": "echo", "input_data": {"prompt": "x"}},
+            "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+        for read in (lambda: background.get_automation(plain["automation_id"]), lambda: background.list_occurrences(plain["automation_id"])):
+            with pytest.raises(seam_api.SeamError) as e_plain:
+                read()
+            assert (e_plain.value.status, e_plain.value.reason_code) == (404, "automation_not_found"), "not the office's"
+        with pytest.raises(seam_api.SeamError) as e_plain_run:
+            background.run_message_stats(plain["automation_id"])
+        assert e_plain_run.value.status == 404
         stats = background.run_message_stats(aid)
         assert set(stats) >= {"input_tokens", "output_tokens", "tool_calls", "wall_time_seconds"}
         assert person.pause_automation(aid, command_id="p1")
@@ -562,6 +591,7 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         assert e2.value.reason_code == "invalid_connection"
         assert person.archive_automation(aid, command_id="a1")["accepted"] is True
         wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "archived" or None, timeout_s=30)
+        assert person.archive_automation(aid, command_id="a2")["accepted"] is True, "an archived one is not refused at the door"
         assert person.delete_connection(cid) == {"deleted": True, "connection_id": cid}
         assert background.get_connection(cid) is None
         with pytest.raises(seam_api.SeamError) as e3:
@@ -611,19 +641,22 @@ def test_the_api_process_never_calls_the_adapters_plane_hooks(stub, tmp_path: Pa
     assert stub.CALLS["tool_map"] == [] and stub.CALLS["resolver"] == []
 
 
-def test_a_raising_adapter_call_is_named_and_fails_only_that_plane(stub, tmp_path: Path) -> None:
+def test_a_raising_adapter_call_is_named_and_switches_the_office_off_for_that_plane_only(stub, tmp_path: Path) -> None:
     stub.TOOL_MAP_RAISES["exc"] = OSError("hub file is corrupt")
-    with pytest.raises(seam.OfficeSeamError) as e:
-        seam.office_tool_map(set(), data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin")
-    assert e.value.reason_code == "office_tool_map_failed" and "hub file is corrupt" in str(e.value)
-    assert "office_tool_map_failed" in (seam.office_plane_failure(tmp_path) or "")
+    assert seam.office_tool_map(set(), data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin") == {}
+    failure = seam.office_plane_failure(tmp_path) or ""
+    assert "office_tool_map_failed" in failure and "hub file is corrupt" in failure
     assert seam.office_plane_failure(tmp_path / "another-plane") is None
+    resolver, applies = seam.office_occurrence_resolver(data_dir=tmp_path, tenant="default", user="admin")
+    with pytest.raises(seam.OfficeSeamError, match="office_unavailable: the office is off on this account"):
+        resolver({"automation_id": "a1"}, {"prompt": "x"})  # a seat's occurrence fails its admission, by name
 
 
 _FAILED_START = """
+import os
 from fastapi.testclient import TestClient
 import abstractoffice.gateway as stub_gateway
-stub_gateway.DECLARE["on"] = False   # start() declares nothing: the stamp check must fail the plane
+stub_gateway.DECLARE["on"] = False   # start() declares nothing: the stamp check fails
 from abstractgateway.app import app
 from abstractgateway.service import get_gateway_service
 from automations_fixtures import wait_until
@@ -631,18 +664,30 @@ signed = TestClient(app, headers={"Authorization": "Bearer office-seam-token-012
 with signed:
     from abstractgateway import abstractoffice_seam as s
     wait_until(lambda: s.office_plane_failure(get_gateway_service().config.data_dir), timeout_s=60)
+    if not os.environ.get("ABSTRACTGATEWAY_OFFICE"):
+        wait_until(lambda: get_gateway_service().runner.runner_status().get("status") in ("active", "inactive", "dead_worker") or None, timeout_s=60)
     r = signed.get("/api/gateway/office/whoami")
     status = get_gateway_service().runner.runner_status().get("status")
-    print(json.dumps({"office": r.status_code, "body": r.json(), "runner": status, "stops": len(stub_gateway.CALLS["stop"])}))
+    health = signed.get("/api/health").json()
+    print(json.dumps({"office": r.status_code, "body": r.json(), "runner": status, "stops": len(stub_gateway.CALLS["stop"]),
+                      "warning": json.dumps(health)}))
 """
 
 
-def test_a_plane_whose_office_fails_to_start_does_not_start_and_its_routes_say_why(tmp_path: Path) -> None:
+def test_a_plane_whose_office_fails_to_start_runs_without_it_and_its_routes_say_why(tmp_path: Path) -> None:
     out = _app_probe(_FAILED_START, env={"ABSTRACTGATEWAY_RUNNER": "1"}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
     assert out["office"] == 503 and out["body"]["detail"]["reason_code"] == "office_unavailable", out
     assert "office_tools_unstamped" in out["body"]["detail"]["message"], out
-    assert out["runner"] != "active", "the plane's runner never started ticking"
-    assert out["stops"] == 1, "stop ran before the plane's start failed"
+    assert out["runner"] == "active", "the account's own runs keep running"
+    assert out["stops"] == 1, "stop ran after the failed start"
+    assert "office off on this account" in out["warning"], out["warning"]
+
+
+def test_a_plane_whose_required_office_fails_to_start_does_not_start(tmp_path: Path) -> None:
+    out = _app_probe(_FAILED_START,
+        env={"ABSTRACTGATEWAY_RUNNER": "1", seam.ENV_REQUIRED: "1"}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
+    assert out["office"] == 503 and "office_tools_unstamped" in out["body"]["detail"]["message"], out
+    assert out["runner"] != "active", "required: the plane's runner never starts"
 
 
 def test_a_seat_created_workspace_only_works_in_its_assigned_folder_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,7 +768,12 @@ def test_a_discussion_of_a_seats_occurrence_carries_no_seat_and_a_stored_seat_is
             "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
         aid = r.json()["automation_id"]
         # A definition written before the fix, with a stored seat (the runtime removes it at admission and says so).
+        # Written only once the controller is parked at its wake wait: the runner does not tick a waiting run, so
+        # this save cannot race a tick of the controller (the cause of an order-dependent failure before).
+        from automations_fixtures import wait_until
+
         store = get_gateway_service().host.run_store
+        wait_until(lambda: str(getattr(store.load(aid).status, "value", store.load(aid).status)) == "waiting" or None, timeout_s=30)
         controller = store.load(aid)
         controller.vars["_meta"]["automation"]["target"]["input_data"].setdefault("_runtime", {})["agora_agent"] = "old-stored-seat"
         store.save(controller)
@@ -766,8 +816,10 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         assert plane.tick_workers == int(get_gateway_service().config.tick_workers)
         for name, (default, _lo, _hi) in expected.items():
             assert plane.admin_setting(name) == default, name
-        with pytest.raises(KeyError):
-            plane.admin_setting("not_a_setting")
+        for wrong in ("not_a_setting", "office.max_rooms_per_account"):
+            with pytest.raises(seam_api.SeamError, match="ask for the bare name, one of max_material_chars") as e_name:
+                plane.admin_setting(wrong)
+            assert e_name.value.reason_code == "unknown_setting"
 
         ok = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": 3})
         assert ok.status_code == 200, ok.text
@@ -783,3 +835,70 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         assert unknown.status_code in (400, 422) and "unknown setting" in unknown.text
         cleared = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": None})
         assert cleared.status_code == 200 and plane.admin_setting("max_rooms_per_account") == 20
+
+
+def test_an_upload_taking_an_office_bundle_id_in_any_spelling_or_case_is_refused(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import zipfile
+
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env
+    from office_seam_stub import write_office_bundle
+
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    from abstractgateway.app import app
+
+    def variant(manifest_key: str, bundle_id: str) -> bytes:
+        src = write_office_bundle(tmp_path / f"variant-{manifest_key}-{bundle_id}", version="9.9.9")
+        out = tmp_path / f"{manifest_key}-{bundle_id}.flow"
+        with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w") as zout:
+            for name in zin.namelist():
+                data = zin.read(name)
+                if name == "manifest.json":
+                    manifest = json.loads(data)
+                    manifest.pop("bundle_id", None)
+                    manifest[manifest_key] = bundle_id
+                    data = json.dumps(manifest).encode()
+                zout.writestr(name, data)
+        return out.read_bytes()
+
+    with TestClient(app) as c:
+        for key, bid in (("bundle_id", "office-stub"), ("bundleId", "office-stub"), ("bundle_id", "Office-Stub")):
+            up = c.post("/api/gateway/bundles/upload", headers=HEADERS, data={"overwrite": "false", "reload": "true"},
+                        files={"file": ("x.flow", variant(key, bid), "application/octet-stream")})
+            assert up.status_code == 409 and up.json()["detail"]["reason_code"] == "bundle_id_reserved", (key, bid, up.text)
+
+
+def test_the_workspace_check_refuses_a_linked_folder_and_unconfined_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from abstractgateway import command_sandbox, seam_api
+
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    link = tmp_path / "assigned"
+    link.symlink_to(real, target_is_directory=True)
+    linked = {"workspace_root": str(link), "workspace_access_mode": "workspace_only", "_runtime": {"allowed_tools": ["read_file"]}}
+    assert "reached through a link" in (seam_api.workspace_outside_assigned_root({"workspace_root": str(link)}, linked) or "")
+
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    base = {"workspace_root": str(folder), "workspace_access_mode": "workspace_only"}
+    definition = {"workspace_root": str(folder)}
+    real_state = command_sandbox.state
+    monkeypatch.setattr(command_sandbox, "state", lambda: {**real_state(), "kinds": {"allowed_only": "none", "any_except_denied": "none"},
+                                                            "unsandboxed_commands_allowed": True, "line": "Unsandboxed commands allowed (flag)"})
+    with_command = {**base, "_runtime": {"allowed_tools": ["read_file", "execute_command"]}}
+    assert "commands are not confined" in (seam_api.workspace_outside_assigned_root(definition, with_command) or "")
+    assert "commands are not confined" in (seam_api.workspace_outside_assigned_root(definition, base) or ""), "no ceiling = every tool"
+    assert seam_api.workspace_outside_assigned_root(definition, {**base, "_runtime": {"allowed_tools": ["read_file"]}}) is None
+
+
+def test_the_api_process_never_imports_the_package(tmp_path: Path) -> None:
+    out = _app_probe("""
+from abstractgateway.live_deltas import set_process_role
+set_process_role('api')
+from abstractgateway.app import app
+import sys
+print(json.dumps({"imported": sorted(m for m in sys.modules if m == "abstractoffice" or m.startswith("abstractoffice."))}))
+""", env={}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
+    assert out["imported"] == [], "the API process never imports the office package (nor opens its hub)"

@@ -867,8 +867,12 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   a package route cannot sit anywhere else), behind the security middleware and a guard that answers
   503 `office_unavailable` when the caller's plane has no working office. Each write route needs an
   authorization decision in the route-authorization contract test like any other.
-- **Every call into the package is caught and named** (`office_<hook>_failed`). A failure fails that
-  plane: it does not start (its runner never ticks), its office routes answer 503 with the reason.
+- **Every call into the package is caught and named** (`office_<hook>_failed`). A failure switches the
+  office off for that plane and the plane starts without it: the account's own runs are never stopped
+  by the package. Its office tools refuse with the reason, its seats' occurrences fail their admission
+  (never run without a seat), its office routes answer 503 `office_unavailable`, and its boot warnings
+  say why. Only with `ABSTRACTGATEWAY_OFFICE=1` (the office required) does a failure stop the plane.
+  The API process of a split gateway never imports the package.
 - **Tools** are bound to one plane at a time. A tool name already used on the plane (the default
   tools, `read_skill`, the note tools, the runtime's HTTP `agora_*` tools when
   `ABSTRACT_ENABLE_AGORA_TOOLS` is set) fails that plane (`office_tool_name_collision`): nothing is
@@ -882,8 +886,8 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   from the run, never from the model, and refuses a seat tool on a run without a seat.
 - **The seat comes from the server, for the office's own automations only.** The office's
   per-occurrence resolver runs after the workspace resolver and only for automations whose target is a
-  bundle the gateway loaded from the package (recorded by origin and content hash; the package's files
-  load first, and an upload may not take one of their ids: 409 `bundle_id_reserved`). Its answer is
+  bundle the gateway loaded from the package (recognised by origin: the package's files load first, and
+  an upload may not take one of their ids, in any case or manifest spelling: 409 `bundle_id_reserved`). Its answer is
   turned into plain JSON and compared with its input: it may change only `_runtime.agora_agent`,
   `_runtime.provider`, `_runtime.model` and `_runtime.thinking`, and a seat it writes is exactly
   `office:<id>`. Anything else fails that occurrence before a run starts
@@ -895,7 +899,14 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   declaration) and wakes the bound automations. Creating, revising, pausing, resuming, stopping and
   archiving automations and changing connections exist only on the plane of a signed-in request
   (`request_plane`), through the routes' own checks. Neither hands over the host's `start_run`.
-- **Split mode** is not supported yet: the API process never calls the package and answers
+- **What a room's confinement rests on.** A seat works in the folder the gateway assigns to its
+  automation, with "Deny everything, allow listed workspaces" and no listed folder. File tools are held
+  to it by the runtime's workspace scope; commands only by the host's command sandbox. On a gateway
+  started with `--unsandboxed-commands` where no sandbox expresses that posture, a command runs with the
+  gateway's own file access: `seam_api.workspace_outside_assigned_root` then answers with that reason
+  for any seat that may run commands, and the package refuses to run it. The same check refuses an
+  assigned folder reached through a link and any widening a later revision brings.
+- **Split mode** is not supported yet: the API process never imports the package and answers
   `office_split_mode_unsupported`.
 
 ## Workspaces: three levels

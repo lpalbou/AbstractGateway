@@ -105,11 +105,14 @@ class GatewayPlane:
         return conn
 
     def get_connection(self, connection_id: str) -> Optional[Dict[str, Any]]:
+        """A connection of this plane whose source is one of the seam's own (None otherwise)."""
         conn = self._own_connection(connection_id)
-        return None if conn is None else self._row(conn)
+        return None if conn is None or str(conn.source_id) not in self._source_ids else self._row(conn)
 
     def list_connections(self, *, source_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        return [self._row(c) for c in self._store().list(principal=self._principal_key(), source_id=source_id)]
+        """This plane's connections of the seam's own sources (of `source_id` when given)."""
+        return [self._row(c) for c in self._store().list(principal=self._principal_key(), source_id=source_id)
+                if str(c.source_id) in self._source_ids]
 
     def append_trigger_event(self, connection_id: str, *, event_id: str, data: Mapping[str, Any], dedupe_key: str,
                              subject: Optional[str] = None) -> Dict[str, bool]:
@@ -141,6 +144,9 @@ class GatewayPlane:
             trust="untrusted" if untrusted else "trusted", store=self._store(),
         )
         duplicate = result is None or bool(getattr(result, "duplicate", False))
+        _audit({"event": "office_trigger_event", "tenant": self.tenant, "user": self.user,
+                "connection_id": str(conn.connection_id), "source_id": str(conn.source_id),
+                "dedupe_key": str(dedupe_key), "appended": not duplicate})
         return {"appended": not duplicate, "duplicate": duplicate}
 
     def wake_connection(self, connection_id: str) -> List[str]:
@@ -162,6 +168,7 @@ class GatewayPlane:
         ...}], next_cursor}`, newest first, every occurrence (page with `next_cursor`)."""
         from .routes.automations import _occurrences
 
+        self.get_automation(automation_id)  # an office automation of this plane, 404 otherwise
         try:
             return _occurrences(self._service, self._principal, str(automation_id), cursor, max(1, min(int(limit), 200)))
         except Exception as exc:  # noqa: BLE001
@@ -174,17 +181,40 @@ class GatewayPlane:
 
     def admin_setting(self, name: str) -> Any:
         """The effective value of the administrator setting `office.<name>` (gateway-wide; `runtime_config`, written
-        only through the admin route): the stored value when valid, else its default. KeyError for an unknown name."""
-        from .runtime_config import resolve_office_setting
+        only through the admin route): the stored value when valid, else its default. SeamError `unknown_setting`,
+        naming the known ones, for any other name (`office.<name>` included: the name is bare)."""
+        from .runtime_config import OFFICE_SETTINGS, resolve_office_setting
         from .users import gateway_data_dir_from_env
 
+        if str(name) not in OFFICE_SETTINGS:
+            raise SeamError(404, "unknown_setting", f"{name!r} is not an office setting: ask for the bare name, one of "
+                            + ", ".join(sorted(OFFICE_SETTINGS)) + " (for example admin_setting('max_rooms_per_account'))")
         return resolve_office_setting(gateway_data_dir_from_env(), str(name))
+
+    def _require_office_run(self, run_id: str) -> None:
+        """A run of this plane that belongs to an office automation: its chain of parents reaches an automation
+        controller whose target is one of the office's own bundles (404 `run_not_found` otherwise)."""
+        store = self._service.host.run_store
+        run = store.load(run_id)
+        for _ in range(64):
+            if run is None:
+                break
+            meta = (run.vars or {}).get("_meta") if isinstance(getattr(run, "vars", None), dict) else None
+            definition = meta.get("automation") if isinstance(meta, dict) else None
+            if isinstance(definition, dict):
+                if self.is_office_target(definition):
+                    return
+                break
+            parent = str(getattr(run, "parent_run_id", "") or "")
+            run = store.load(parent) if parent else None
+        raise SeamError(404, "run_not_found", f"no run {run_id!r} of the office's automations on this plane")
 
     def run_message_stats(self, run_id: str) -> Dict[str, Any]:
         """`GET /runs/{run_id}/message-stats` for a run of THIS plane: `{wall_time_seconds, input_tokens,
         output_tokens, tool_calls}` summed over the run and its sub-runs (None where not yet known)."""
         from .message_stats import message_stats
 
+        self._require_office_run(str(run_id))
         try:
             return message_stats(self._service.host.run_store, getattr(self._service.host, "ledger_store", None), str(run_id))
         except KeyError:
@@ -201,13 +231,21 @@ class GatewayPlane:
 
     # --- automations ---------------------------------------------------------------------------
 
-    def get_automation(self, automation_id: str) -> Dict[str, Any]:
+    def _automation_any(self, automation_id: str) -> Dict[str, Any]:
         from .routes.automations import _get
 
         try:
             return _get(self._service, self._principal, str(automation_id))
         except Exception as exc:  # noqa: BLE001
             raise _mapped(exc) from None
+
+    def get_automation(self, automation_id: str) -> Dict[str, Any]:
+        """`GET /automations/{id}` for an automation of this plane whose target is one of the office's own bundles
+        (404 `automation_not_found` for any other automation, like an unknown one)."""
+        out = self._automation_any(automation_id)
+        if not self.is_office_target(out.get("definition") or {}):
+            raise SeamError(404, "automation_not_found", f"Automation {automation_id} does not exist.")
+        return out
 
 
 class RequestPlane(GatewayPlane):
@@ -278,7 +316,7 @@ class RequestPlane(GatewayPlane):
         except Exception as exc:  # noqa: BLE001 - mapped to the route's answer
             raise _mapped(exc) from None
         # The folder the gateway assigned to the automation (its occurrences' workspace root).
-        return {**out, "workspace_root": self.get_automation(str(out["automation_id"]))["definition"]["workspace_root"]}
+        return {**out, "workspace_root": self._automation_any(str(out["automation_id"]))["definition"]["workspace_root"]}
 
     def revise_automation(self, automation_id: str, *, command_id: str, changes: Mapping[str, Any],
                           expected_revision: Optional[int] = None) -> Dict[str, Any]:
@@ -313,7 +351,10 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
     is about what the tools will do, not about the request that produced it. Exactly the assigned folder means: the
     root is `definition["workspace_root"]`; the access mode is `workspace_only`, or `workspace_or_allowed` with no
     allowed folder but the root (`all_except_ignored` never); no read-only mount; no writable exception or built-in
-    allowance outside the root. Refused folders and the built-in denies only narrow, and the root may be read-only."""
+    allowance outside the root; the assigned folder not reached through a link. Refused folders and the built-in denies
+    only narrow, and the root may be read-only. And when the occurrence may use a command tool (its tool ceiling names
+    one, or it has none), the host's command sandbox must confine this posture: on a gateway started with
+    --unsandboxed-commands and no such sandbox, the answer is that reason."""
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
 
     assigned_raw = str(definition.get("workspace_root") or "").strip()
@@ -325,7 +366,13 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
         return f"the occurrence's workspace cannot be read: {e}"
     if scope is None:
         return "the occurrence has no workspace_root"
-    assigned = Path(assigned_raw).expanduser().resolve()
+    import os
+
+    literal = Path(os.path.abspath(Path(assigned_raw).expanduser()))
+    assigned = literal.resolve()
+    if assigned != literal:
+        # The real folder must be the folder named: a link anywhere on the way would confine nothing.
+        return f"the automation's assigned folder {str(literal)!r} is reached through a link (it is {str(assigned)!r})"
     root = Path(scope.root).resolve()
     if root != assigned:
         return f"the occurrence works in {str(root)!r}, not in the automation's assigned folder {str(assigned)!r}"
@@ -343,7 +390,45 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
         return f"the occurrence has writable folders outside its root {outside(scope.writable_paths)}"
     if outside(scope.builtin_allow):
         return f"the occurrence has built-in allowances outside its root {outside(scope.builtin_allow)}"
+    # Commands: the folder confines a command only where the host's sandbox expresses this posture. On a gateway
+    # started with --unsandboxed-commands and no such sandbox, a command runs with the gateway's own file access.
+    from abstractruntime.integrations.abstractcore.workspace_scoped_tools import SANDBOXED_TOOL_NAMES
+
+    runtime_ns = input_data.get("_runtime") if isinstance(input_data.get("_runtime"), Mapping) else {}
+    allowed_tools = runtime_ns.get("allowed_tools")
+    holds_commands = not isinstance(allowed_tools, list) or bool(set(map(str, allowed_tools)) & set(SANDBOXED_TOOL_NAMES))
+    if holds_commands:
+        from .command_sandbox import state as sandbox_state
+
+        st = sandbox_state()
+        from abstractruntime.integrations.abstractcore.command_sandbox_host import KIND_NONE
+
+        if (st.get("kinds") or {}).get("allowed_only", KIND_NONE) == KIND_NONE and st.get("unsandboxed_commands_allowed"):
+            return ("commands are not confined on this gateway (" + str(st.get("line") or "unsandboxed") + "): a seat "
+                    "that holds a command tool would reach every folder the gateway can")
     return None
+
+
+def _audit(entry: Dict[str, Any]) -> None:
+    """One line in the gateway's audit log (`<data dir>/audit_log.jsonl`), as the gateway's other background writers
+    record theirs; never the event's body. Auditing never breaks the caller."""
+    import datetime
+    import json
+
+    try:
+        from .security.gateway_security import _AUDIT_LOCK, _audit_data_dir_from_env, _audit_log_enabled
+
+        if not _audit_log_enabled(default=True):
+            return
+        line = json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "actor": "system:office", **entry},
+                          ensure_ascii=False, separators=(",", ":")) + "\n"
+        with _AUDIT_LOCK:
+            path = (_audit_data_dir_from_env() / "audit_log.jsonl").resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "ab") as fh:
+                fh.write(line.encode("utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001 - auditing never breaks the caller
+        return
 
 
 def _mapped(exc: BaseException) -> BaseException:

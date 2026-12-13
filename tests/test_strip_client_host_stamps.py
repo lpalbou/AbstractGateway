@@ -16,6 +16,8 @@ Each test reads back what was really stored.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from test_gateway_entities_summon import _gateway_auth, _spark, client  # noqa: F401 - the summon fixture
@@ -167,3 +169,31 @@ def test_a_resident_run_seeded_with_a_seat_after_its_start_keeps_the_route_seede
     host.run_store.save(run)
     runtime_ns = host.run_store.load(run_id).vars["_runtime"]
     assert (runtime_ns.get("provider"), runtime_ns.get("model")) == (expected_provider, expected_model)
+
+
+def test_a_parked_run_is_never_ticked_until_its_stamp_and_actor_flip_are_saved(gw) -> None:  # noqa: F811
+    """The agora bridge (`ensure_resident_runs`) and the entity summon start a run with a PENDING actor
+    (`gateway:agora-pending`, `gateway:summon-pending`), then write the stamp and flip the actor to `gateway` in one
+    save, the stamp first. The runner ticks only runs whose actor is `gateway` (its scan, its priority and direct
+    queues all check it), so no tick is in a step while the stamp is written (AbstractRuntime 0.27.0's seal would fail
+    such a run by name). Here: a parked run is not ticked across many runner polls; after the flip it is."""
+    from abstractgateway.service import get_gateway_service
+
+    _Ctl.reset(hold=False)
+    svc = get_gateway_service()
+    host = svc.host
+    run_id = host.start_run(flow_id="root", bundle_id="live", session_id="sess-parked", actor_id="gateway:agora-pending",
+                            input_data={"prompt": "hi"})
+    svc.runner.nudge(run_id)
+    time.sleep(1.0)  # twenty runner polls at ABSTRACTGATEWAY_POLL_S=0.05
+    parked = host.run_store.load(run_id)
+    assert str(getattr(parked.status, "value", parked.status)) == "running", "never ticked to a wait or an end"
+    assert list(svc.host.ledger_store.list(run_id)) == [], "no step ran while the actor was pending"
+    parked.vars["_runtime"]["agora_agent"] = "resident-a"
+    parked.actor_id = "gateway"
+    host.run_store.save(parked)
+    svc.runner.nudge(run_id)
+    deadline = time.time() + 15
+    while time.time() < deadline and not list(svc.host.ledger_store.list(run_id)):
+        time.sleep(0.05)
+    assert list(svc.host.ledger_store.list(run_id)), "the flipped run is ticked"

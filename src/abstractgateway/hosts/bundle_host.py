@@ -1801,7 +1801,7 @@ class WorkflowBundleGatewayHost:
         # duplicate and is not served (an upload with an office bundle id is refused). [] without abstractoffice.
         from ..abstractoffice_seam import office_bundle_paths
 
-        office_paths = office_bundle_paths(Path(catalog_root))
+        office_paths = office_bundle_paths(Path(catalog_root), data_dir=Path(data_root))
         for p in office_paths:
             _load_bundle_path(p, source_scope="private", source_kind="framework")
 
@@ -2106,14 +2106,14 @@ class WorkflowBundleGatewayHost:
         # loaded first from elsewhere, or one that failed to compile, is not the office's): the office occurrence
         # resolver runs only for automations targeting one of these (abstractoffice_seam.is_office_target).
         if office_paths:
-            from ..abstractoffice_seam import file_sha256, record_office_bundles
+            from ..abstractoffice_seam import record_office_bundles
 
             office_files = {str(p) for p in office_paths}
             office_refs: Dict[str, str] = {}
             for _bid, _versions in bundle_sources.items():
                 for _bver, _src in _versions.items():
                     if str(_src.get("path") or "") in office_files and _bver in (bundles_by_id.get(_bid) or {}):
-                        office_refs[f"{_bid}@{_bver}"] = file_sha256(Path(str(_src["path"])))
+                        office_refs[f"{_bid}@{_bver}"] = str(_src["path"])
             record_office_bundles(data_root, office_refs)
 
         return _CompiledWorkflows(

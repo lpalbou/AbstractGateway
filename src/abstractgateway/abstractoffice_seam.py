@@ -17,14 +17,16 @@ combined gateway (`serve`) or a split gateway's runner:
 - `start(plane)` runs BEFORE each plane's runner starts ticking (the adapter declares its tools to the runtime's
   stamp registry there); the gateway then checks every office tool is declared (`check_tools_stamped`).
 
-Every call into the adapter is caught and named (`OfficeSeamError`). A failure fails that plane: it does not start
-(no runner ticks it), its office routes answer 503 with the reason, and the boot reports it. A missing package never
-fails the boot; `ABSTRACTGATEWAY_OFFICE=1` makes a missing package a named 503 and a boot warning.
+Every call into the adapter is caught and named (`OfficeSeamError`). A failure switches the office OFF for that plane
+and the plane starts without it: no office tool bound (or, after a failed `start`, every office tool refuses with the
+reason), no seat stamped (the office's automations fail their admission with the reason), its office routes answer 503
+`office_unavailable`, and the plane's boot warnings say why. The account's own runs are never stopped by the office.
+Only when the operator required the office (`ABSTRACTGATEWAY_OFFICE=1`) does a failure stop the plane, by name. A
+missing package never fails the boot; with the setting it is a named 503 and a boot warning.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 from pathlib import Path
@@ -47,7 +49,7 @@ _lock = threading.Lock()
 _state: Dict[str, Any] = {}
 #: plane key -> the tool names bound for that plane (checked against the runtime's stamps at start).
 _plane_tools: Dict[str, List[str]] = {}
-#: plane key -> {bundle ref: sha256} of the adapter's bundles this plane's registry really serves.
+#: plane key -> {bundle ref: the file it was loaded from} of the adapter's bundles this plane's registry really serves.
 _office_bundles: Dict[str, Dict[str, str]] = {}
 #: plane key -> the plane facade handed to `start` (the same object goes to `stop`).
 _started: Dict[str, Any] = {}
@@ -157,7 +159,20 @@ def office_plane_failure(data_dir: Any) -> Optional[str]:
 def _mark_failed(data_dir: Any, error: OfficeSeamError) -> None:
     with _lock:
         _failed[_key(data_dir)] = str(error)
-    logger.error("the office failed on plane %s: %s", _key(data_dir), error)
+    logger.error("the office is off on plane %s: %s", _key(data_dir), error)
+
+
+def _office_off(data_dir: Any, error: OfficeSeamError) -> None:
+    """The office failed on this plane: switch it off there and go on, unless the operator required the office."""
+    _mark_failed(data_dir, error)
+    if office_required():
+        raise error
+
+
+def office_failure_warning(data_dir: Any) -> Optional[str]:
+    """The boot-warning line for a plane whose office is off (None when it is on)."""
+    failure = office_plane_failure(data_dir)
+    return f"#FALLBACK office off on this account: {failure}" if failure else None
 
 
 # --- routes --------------------------------------------------------------------------------------
@@ -195,7 +210,11 @@ def office_router() -> Optional[Any]:
     the gateway, behind `_office_guard`."""
     process = _role()
     if process == "api":
-        if not (office_available() or office_required()):
+        # Never import the package here (its import could open what only the runner process may): whether it is
+        # installed is read from the import system's metadata only.
+        import importlib.util
+
+        if not (importlib.util.find_spec("abstractoffice") is not None or office_required()):
             return None
         return _refusing_router(
             "office_split_mode_unsupported",
@@ -224,12 +243,30 @@ def office_router() -> Optional[Any]:
 # --- plane hooks ---------------------------------------------------------------------------------
 
 
+def _guarded(key: str, name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """An office tool that refuses, with the reason, once the office is off on its plane (a `start` that failed after
+    the tools were bound)."""
+
+    def tool(**kwargs: Any) -> Any:
+        with _lock:
+            failure = _failed.get(key)
+        if failure:
+            raise RuntimeError(f"The office is off on this account: {failure}")
+        return fn(**kwargs)
+
+    tool.__name__ = name
+    tool.__doc__ = getattr(fn, "__doc__", None)
+    return tool
+
+
 def office_tool_map(existing: Iterable[str], *, data_dir: Path, artifact_store: Any, tenant: str, user: str) -> Dict[str, Callable[..., Any]]:
-    """The plane's office tools ({} without the adapter, or in the API process). Raises OfficeSeamError when the
-    adapter fails, when a name is already taken by `existing`, or when tools and schemas name different tools."""
+    """The plane's office tools ({} without the adapter, in the API process, or when the office is off on this plane).
+    A failing adapter, a name already taken by `existing`, or tools and schemas naming different tools switch the office
+    off for this plane (OfficeSeamError only when the office is required)."""
     module = _plane_module()
     if module is None:
         return {}
+    key = _key(data_dir)
     try:
         tools = dict(_call("tool_map", module.tool_map, data_dir=Path(data_dir), artifact_store=artifact_store,
                            tenant=str(tenant), user=str(user)))
@@ -243,43 +280,48 @@ def office_tool_map(existing: Iterable[str], *, data_dir: Path, artifact_store: 
                 f"tool_map names {sorted(tools)} and tool_schemas names {sorted(schema_names)} differ",
             )
     except OfficeSeamError as e:
-        _mark_failed(data_dir, e)
-        raise
+        _office_off(data_dir, e)
+        return {}
     with _lock:
-        _plane_tools[_key(data_dir)] = sorted(tools)
-    return tools
+        _plane_tools[key] = sorted(tools)
+    return {name: _guarded(key, name, fn) for name, fn in tools.items()}
 
 
 def office_tool_specs(existing: Iterable[str]) -> List[Dict[str, Any]]:
-    """The office tools' schemas for the Agent node's registry ([] without the adapter, or in the API process).
-    Raises OfficeSeamError when the adapter fails or a name is already in the registry (`existing`)."""
+    """The office tools' schemas for the Agent node's registry ([] without the adapter, or in the API process). When the
+    adapter fails or a name is already in the registry (`existing`) they are left out (OfficeSeamError only when the
+    office is required); each plane's tool map then fails the same way and switches the office off there."""
     module = _plane_module()
     if module is None:
         return []
-    specs = [dict(s) for s in _call("tool_schemas", module.tool_schemas)]
-    taken = sorted({str(s.get("name") or "") for s in specs} & set(existing))
-    if taken:
-        raise OfficeSeamError("office_tool_name_collision", f"office tool schemas {taken} are already in the Agent tool registry")
+    try:
+        specs = [dict(s) for s in _call("tool_schemas", module.tool_schemas)]
+        taken = sorted({str(s.get("name") or "") for s in specs} & set(existing))
+        if taken:
+            raise OfficeSeamError("office_tool_name_collision", f"office tool schemas {taken} are already in the Agent tool registry")
+    except OfficeSeamError as e:
+        if office_required():
+            raise
+        logger.error("the office's tool schemas are left out of the Agent registry: %s", e)
+        return []
     return specs
 
 
-def office_bundle_paths(root_data_dir: Path) -> List[Path]:
+def office_bundle_paths(root_data_dir: Path, *, data_dir: Optional[Path] = None) -> List[Path]:
+    """The adapter's workflow files ([] without it, in the API process, or when it fails: the office is then off for
+    the plane `data_dir`; OfficeSeamError only when the office is required)."""
     module = _plane_module()
     if module is None:
         return []
-    return [Path(p) for p in _call("bundle_paths", module.bundle_paths, Path(root_data_dir))]
-
-
-def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    try:
+        return [Path(p) for p in _call("bundle_paths", module.bundle_paths, Path(root_data_dir))]
+    except OfficeSeamError as e:
+        _office_off(data_dir if data_dir is not None else root_data_dir, e)
+        return []
 
 
 def record_office_bundles(data_dir: Any, refs: Mapping[str, str]) -> None:
-    """The bundle refs (`id@version` -> sha256) of the adapter's own files that this plane's registry serves."""
+    """The bundle refs (`id@version` -> the file) of the adapter's own files that this plane's registry serves."""
     with _lock:
         _office_bundles[_key(data_dir)] = dict(refs)
 
@@ -291,8 +333,9 @@ def office_bundle_ids() -> frozenset:
 
 
 def is_office_target(data_dir: Any, definition_or_target: Mapping[str, Any]) -> bool:
-    """Is this automation's target one of the adapter's own bundles on this plane (identity and content hash, as
-    loaded)? The one test the gateway and the adapter both use (`seam_api.GatewayPlane.is_office_target`)."""
+    """Is this automation's target one of the adapter's own bundles on this plane, by origin: a ref this plane's registry
+    serves FROM a file the adapter's `bundle_paths` returned (they load first; an upload may not take one of their ids).
+    The one test the gateway and the adapter both use (`seam_api.GatewayPlane.is_office_target`)."""
     target = definition_or_target.get("target") if isinstance(definition_or_target.get("target"), Mapping) else definition_or_target
     workflow_id = str((target or {}).get("workflow_id") or "")
     ref = workflow_id.split(":", 1)[0] if ":" in workflow_id else str((target or {}).get("bundle_ref") or "")
@@ -301,23 +344,28 @@ def is_office_target(data_dir: Any, definition_or_target: Mapping[str, Any]) -> 
 
 
 def office_occurrence_resolver(*, data_dir: Path, tenant: str, user: str) -> Optional[Tuple[Callable[..., Any], Callable[[Dict[str, Any]], bool]]]:
-    """(resolver, applies) for the plane, or None. `applies(definition)` is `is_office_target`: the resolver runs only
-    for automations whose target is one of the adapter's own bundles."""
+    """(resolver, applies) for the plane, or None without the adapter. `applies(definition)` is `is_office_target`: the
+    resolver runs only for automations whose target is one of the adapter's own bundles. While the office is off on
+    this plane, an office automation's occurrence fails its admission with the reason (it never runs without a seat)."""
     module = _plane_module()
     if module is None:
         return None
+    key = _key(data_dir)
     try:
         resolver = _call("occurrence_resolver", module.occurrence_resolver, data_dir=Path(data_dir), tenant=str(tenant), user=str(user))
         if resolver is not None and not callable(resolver):
             raise OfficeSeamError("office_resolver_invalid", "occurrence_resolver returned something that is not callable")
     except OfficeSeamError as e:
-        _mark_failed(data_dir, e)
-        raise
-    if resolver is None:
-        return None
-    key = Path(data_dir)
+        _office_off(data_dir, e)
+        resolver = None
 
     def named(definition: Dict[str, Any], input_data: Dict[str, Any]) -> Dict[str, Any]:
+        with _lock:
+            failure = _failed.get(key)
+        if failure:
+            raise OfficeSeamError("office_unavailable", f"the office is off on this account, so this seat's turn cannot start: {failure}")
+        if resolver is None:
+            raise OfficeSeamError("office_unavailable", "the office gave no occurrence resolver, so this seat's turn cannot start")
         return _call("occurrence_resolver", resolver, definition, input_data)
 
     return named, (lambda definition: is_office_target(key, definition))
@@ -342,8 +390,8 @@ def check_tools_stamped(names: Iterable[str]) -> None:
 
 def office_start(service: Any, principal: Any) -> None:
     """Before a plane's runner starts ticking: the adapter's `start(plane)` (it declares its tools there), then the
-    stamp check. On failure `stop` is called, the plane is marked failed (its routes answer why) and
-    OfficeSeamError is raised: the caller does not start the plane."""
+    stamp check. On failure `stop` is called and the office is switched off for this plane (its tools refuse, its seats
+    fail their admission, its routes answer 503); OfficeSeamError is raised only when the office is required."""
     module = _plane_module()
     if module is None:
         return
@@ -352,7 +400,7 @@ def office_start(service: Any, principal: Any) -> None:
     data_dir = service.config.data_dir
     key = _key(data_dir)
     with _lock:
-        if key in _started:
+        if key in _started or key in _failed:
             return
     try:
         plane = plane_for_service(service, principal, source_ids=office_source_ids())
@@ -364,8 +412,7 @@ def office_start(service: Any, principal: Any) -> None:
         check_tools_stamped(names)
     except OfficeSeamError as e:
         office_stop(service)
-        _mark_failed(data_dir, e)
-        raise
+        _office_off(data_dir, e)
 
 
 def office_stop(service: Any) -> None:
@@ -398,12 +445,12 @@ __all__ = [
     "OFFICE_SEAT_PREFIX",
     "OfficeSeamError",
     "check_tools_stamped",
-    "file_sha256",
     "is_office_target",
     "office_available",
     "office_boot_warning",
     "office_bundle_ids",
     "office_bundle_paths",
+    "office_failure_warning",
     "office_occurrence_resolver",
     "office_plane_failure",
     "office_required",

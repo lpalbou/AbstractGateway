@@ -558,6 +558,14 @@ def gateway_runner_health_snapshot() -> Dict[str, Any]:
         emb_err = getattr(svc, "embedding_error", None)
         if emb_err:
             warnings.append(f"#FALLBACK embeddings unavailable: {emb_err}")
+        try:
+            from .abstractoffice_seam import office_failure_warning
+
+            office_line = office_failure_warning(getattr(cfg, "data_dir", ""))
+            if office_line:
+                warnings.append(office_line)
+        except Exception:  # noqa: BLE001 - visibility, never a probe failure
+            pass
         if warnings:
             st["boot_warnings"] = warnings
         # Boot env scan (env-kill phase 1): COUNTS ONLY on this surface —
@@ -2041,8 +2049,9 @@ def start_gateway_runner() -> None:
 def _start_office(svc: GatewayService, principal: Optional[GatewayPrincipal]) -> None:
     """AbstractOffice's start for this plane (abstractoffice_seam.py), BEFORE its runner starts ticking: the
     adapter's `start(plane)` (it declares its tools to the runtime there), then the stamp check. Nothing without
-    the package. Raises OfficeSeamError, by name, when either fails: the caller does not start the plane (its runner
-    never ticks, its office routes answer the reason)."""
+    the package. A failure switches the office off for this plane and the plane starts without it (its boot warnings
+    say why); OfficeSeamError, by name, only when the operator required the office (ABSTRACTGATEWAY_OFFICE=1): the
+    caller then does not start the plane."""
     from .abstractoffice_seam import office_available, office_start
     from .split_mode import role
 

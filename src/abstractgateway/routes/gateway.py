@@ -8664,43 +8664,27 @@ async def reload_bundles(
     return result
 
 
-def _refuse_reserved_bundle_id(content: bytes) -> None:
-    """An upload may not take the id of a bundle a seam package ships (`abstractoffice_seam.office_bundle_ids`): the
-    office's automations are recognised by the bundle the gateway loaded from the package, and no account's bundle
-    may stand beside it under the same id (409 `bundle_id_reserved`). An unreadable manifest is left to the install,
-    which refuses it with its own sentence."""
-    import io
-    import json as _json
-    import zipfile
+def _refuse_upload(content: bytes) -> None:
+    """What an upload may not be, decided BEFORE it is stored, on the bundle as AbstractRuntime's own reader opens it
+    (`workflow_bundle.open_workflow_bundle`, the reader the registry installs with, so the id is resolved exactly as
+    the registry will resolve it, whatever the manifest's spelling):
 
-    from ..abstractoffice_seam import office_bundle_ids
+    - a bundle whose id is one a seam package ships (`abstractoffice_seam.office_bundle_ids`), compared without case:
+      409 `bundle_id_reserved`. The office's automations are recognised by the bundle the gateway loaded from the
+      package, and no account's bundle may stand beside it under the same id;
+    - a bundle any of whose flows writes a run variable only the host writes (`_runtime`, `_meta`, `_limits`, the
+      workspace keys: AbstractRuntime's `core.vars.HOST_OWNED_VAR_NAMES`): 400 `host_owned_write` with the runtime's
+      sentence naming the flow, the node and the key (`visualflow_compiler.check_flow_writes`, the check its compiler
+      makes, so the person learns at upload and not at the first run).
 
-    reserved = office_bundle_ids()
-    if not reserved:
-        return
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as zf:
-            bundle_id = str(_json.loads(zf.read("manifest.json")).get("bundle_id") or "").strip()
-    except Exception:  # noqa: BLE001 - the install below refuses a broken bundle with its own sentence
-        return
-    if bundle_id in reserved:
-        raise HTTPException(status_code=409, detail={
-            "reason_code": "bundle_id_reserved",
-            "message": f"'{bundle_id}' is the id of a workflow bundle AbstractOffice ships; choose another bundle id.",
-        })
-
-
-def _refuse_host_owned_writes(content: bytes) -> None:
-    """A bundle whose flow writes a run variable only the host writes (`_runtime`, `_meta`, `_limits`, the workspace
-    keys: AbstractRuntime's `core.vars.HOST_OWNED_VAR_NAMES`) is refused here, before it is stored, with the runtime's
-    own sentence naming the flow, the node and the key (400 `host_owned_write`). The runtime's compiler refuses the
-    same flows; this tells the person at upload instead of at the first run. A file that cannot be opened as a bundle
-    is left to the install, which refuses it with its own sentence."""
+    A file that cannot be opened as a bundle is left to the install, which refuses it with its own sentence."""
     import tempfile
 
     from abstractruntime.core.vars import HostOwnedVarError
     from abstractruntime.visualflow_compiler import check_flow_writes
     from abstractruntime.workflow_bundle import open_workflow_bundle
+
+    from ..abstractoffice_seam import office_bundle_ids
 
     with tempfile.TemporaryDirectory(prefix="abstractgateway-upload-") as tmp:
         path = Path(tmp) / "upload.flow"
@@ -8709,6 +8693,13 @@ def _refuse_host_owned_writes(content: bytes) -> None:
             bundle = open_workflow_bundle(path)
         except Exception:  # noqa: BLE001 - the install below refuses a broken bundle with its own sentence
             return
+        bundle_id = str(getattr(bundle.manifest, "bundle_id", "") or "").strip()
+        reserved = {r.casefold(): r for r in office_bundle_ids()}
+        if bundle_id and bundle_id.casefold() in reserved:
+            raise HTTPException(status_code=409, detail={
+                "reason_code": "bundle_id_reserved",
+                "message": f"'{bundle_id}' is the id of a workflow bundle AbstractOffice ships ('{reserved[bundle_id.casefold()]}'); choose another bundle id.",
+            })
         try:
             check_flow_writes(bundle)
         except HostOwnedVarError as e:
@@ -8746,8 +8737,7 @@ async def upload_bundle(
     size = len(content or b"")
     if size > max_bytes:
         raise HTTPException(status_code=413, detail=f"Bundle too large ({size} bytes > {max_bytes} bytes)")
-    _refuse_reserved_bundle_id(bytes(content or b""))
-    _refuse_host_owned_writes(bytes(content or b""))
+    _refuse_upload(bytes(content or b""))
     # Ownership stamp (DESIGN-v3 §5.1): additive `metadata.owner`, so a later listing can
     # attribute the import; every other member is copied byte for byte.
     content = stamp_owner_into_bundle_bytes(
