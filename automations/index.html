@@ -2171,6 +2171,10 @@ earlier gateway (created-order <code>auto1:</code> cursors) is refused with 422
  "session_kind": "automation"}
 </code></pre></div>
 <ul>
+<li><code>last_occurrence</code> is the newest occurrence as a card shows it: <code>excerpt</code> is the first 280
+  characters of its answer (empty once its run is deleted), <code>notify</code> is <code>{title}</code> when it
+  notified you and <code>null</code> when it was quiet. The notification's body is served whole by the
+  occurrence page (<code>GET /automations/{id}/occurrences</code>, <code>notify</code>) and the attention items.</li>
 <li><code>workspace_root</code> is the automation's folder, the same value as
   <code>definition.workspace_root</code> (an older scheduled run shows its own folder
   when it has one).</li>

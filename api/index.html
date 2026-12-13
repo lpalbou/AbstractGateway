@@ -1239,6 +1239,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-waits-on-you-now-get-apigatewaymewaits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What waits on you now: GET /api/gateway/me/waits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stay-live-get-apigatewaymeeventsstreamaftersequenceheartbeat_s15" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2598,6 +2609,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#what-waits-on-you-now-get-apigatewaymewaits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What waits on you now: GET /api/gateway/me/waits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stay-live-get-apigatewaymeeventsstreamaftersequenceheartbeat_s15" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3288,7 +3310,7 @@ serve:</p>
 <td><a href="#replay-view-runsrun_idview">below</a></td>
 </tr>
 <tr>
-<td><code>/api/gateway/me/events</code>, <code>/me/events/stream</code>, <code>/me/events/notifications</code></td>
+<td><code>/api/gateway/me/events</code>, <code>/me/events/stream</code>, <code>/me/waits</code>, <code>/me/events/notifications</code></td>
 <td>your own event stream: what happened for you outside the steps of a run (catch-up, SSE)</td>
 <td><a href="#your-event-stream-apigatewaymeevents">below</a></td>
 </tr>
@@ -5028,12 +5050,23 @@ more, channels?}</code>: send <code>next_after</code> as the next <code>after</c
 events of other channels too); <code>head</code> is the newest sequence; <code>more</code> says a further page may exist.
 <code>limit=0</code> is the head only: no event, <code>head</code> the newest sequence, <code>more: false</code> and <code>next_after</code>
 equal to <code>after</code> (nothing to page on). Use it to learn where the stream stands before reading a
-list, so that you can tell afterwards whether anything happened in between. The retained history
-is still the only place that records every open wait (a question or an approval waiting on any
-run): <code>GET /api/gateway/automations</code> carries each automation's unseen results, but a client that
-shows what is waiting on conversations reads the history from <code>after=0</code>.</p>
+list, so that you can tell afterwards whether anything happened in between.</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$BASE_URL</span><span class="s2">/api/gateway/me/events?after=0&amp;limit=100"</span>
 curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$BASE_URL</span><span class="s2">/api/gateway/me/events?limit=0"</span><span class="w">   </span><span class="c1"># {..., events: [], head: &lt;newest&gt;}</span>
+</code></pre></div>
+<h3 id="what-waits-on-you-now-get-apigatewaymewaits">What waits on you now: <code>GET /api/gateway/me/waits</code><a class="headerlink" href="#what-waits-on-you-now-get-apigatewaymewaits" title="Permanent link">&para;</a></h3>
+<p><code>{head, waits: [{run_id, session_id, wait_key, step_id, kind: question|approval, wait_kind,
+record_key, prompt_ref, since}]}</code>: the waits on you still open at <code>head</code> (a question or an approval
+waiting on any of your runs, conversations and automations alike), oldest first. <code>since</code> is the
+time of the wait's <code>attention.raised</code> event; it is <code>null</code> for a wait raised under 0.29.0 or
+earlier whose event left the stream (retention) before the gateway was updated. It is what
+folding the stream's <code>attention.raised</code> / <code>attention.seen</code> events up to <code>head</code> gives, answered
+from the runner's own record of the open waits plus the events after that record: the runner
+writes the record at its start and again once more than 256 events are past it, so a read folds at most about 256
+events: show them, then follow <code>/me/events/stream?after=&lt;head&gt;</code> for what changes. A gateway
+without this route (0.29.0 and earlier) answers <code>404</code>; a client then reads the history from
+<code>after=0</code>.</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$BASE_URL</span><span class="s2">/api/gateway/me/waits"</span>
 </code></pre></div>
 <h3 id="stay-live-get-apigatewaymeeventsstreamaftersequenceheartbeat_s15">Stay live: <code>GET /api/gateway/me/events/stream?after=&lt;sequence&gt;&amp;heartbeat_s=15</code><a class="headerlink" href="#stay-live-get-apigatewaymeeventsstreamaftersequenceheartbeat_s15" title="Permanent link">&para;</a></h3>
 <p>Server-sent events, the same <code>after</code> semantics as <code>/runs/{run_id}/ledger/stream</code>: the catch-up
