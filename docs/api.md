@@ -2222,15 +2222,19 @@ loads the `abstractnote` workflows: see [apps.md](./apps.md) (the Note app).
 When the `abstractoffice` Python package is installed, a combined gateway (`abstractgateway serve`)
 mounts its routes under `/api/gateway/office/`, behind the same sign-in as every `/api/gateway`
 route; each route acts on the caller's own plane. The routes are documented by AbstractOffice.
-Two named refusals come from the gateway itself, both `503` with `{detail: {reason_code, message}}`:
+The named refusals come from the gateway itself, all `503` with `{detail: {reason_code, message}}`:
+
+- `office_unavailable` on a plane whose office failed (the message names the failing step, for example
+  `office_tools_unstamped: ...`); that plane does not start.
 
 - `office_split_mode_unsupported`: the API process of a split gateway (`serve --no-runner`). The
   office runs in a combined gateway only for now; the adapter's routes are never mounted there.
-- `office_unavailable`: `ABSTRACTGATEWAY_OFFICE=1` says the office is required and the package
+- `office_unavailable` too when `ABSTRACTGATEWAY_OFFICE=1` says the office is required and the package
   does not load; the message says why, and `/api/health` lists the same line in `boot_warnings`.
 
 Without the package (and without `ABSTRACTGATEWAY_OFFICE=1`) the prefix answers 404 like any
-unknown path. Automations whose occurrences the office's resolver refuses fail that occurrence
+unknown path. `POST /bundles/upload` answers 409 `bundle_id_reserved` for a bundle that takes the id of
+one the package ships. Automations whose occurrences the office's resolver refuses fail that occurrence
 with `occurrence_resolver_overreach` or the office's own reason; see
 [security.md](./security.md#optional-packages-abstractoffice).
 

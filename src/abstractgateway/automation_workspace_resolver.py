@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Sequence, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger("abstractgateway.automations")
 
@@ -179,36 +179,72 @@ def _changed_paths(before: Any, after: Any, prefix: str = "") -> list:
     return [] if before == after else [prefix or "(input)"]
 
 
-def check_extension_answer(before: Mapping[str, Any], after: Any, *, name: str) -> Dict[str, Any]:
+def _plain(value: Any, *, name: str) -> Any:
+    """A plain JSON copy (dicts, lists, strings, numbers, booleans, null): nothing an extension returns can carry
+    behaviour (a subclass's `__eq__`, a kept reference) past the check."""
+    import json
+
+    try:
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError) as e:
+        raise OccurrenceResolverError(
+            f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver returned a value that is not plain JSON ({e})"
+        ) from None
+
+
+def _is_prefixed_seat(seat: Any, prefix: str) -> bool:
+    rest = seat[len(prefix):] if isinstance(seat, str) and seat.startswith(prefix) else ""
+    return bool(rest) and ":" not in rest and rest == rest.strip()
+
+
+def check_extension_answer(before: Mapping[str, Any], after: Any, *, name: str, seat_prefix: Optional[str] = None) -> Dict[str, Any]:
     """The four-key rule: compared with its input, an extension's answer may differ only in
-    `_runtime.{agora_agent, provider, model, thinking}`. Raises OccurrenceResolverError otherwise."""
+    `_runtime.{agora_agent, provider, model, thinking}`; a seat it writes must start with `seat_prefix` when one is
+    given. Compares and returns a plain JSON copy. Raises OccurrenceResolverError otherwise."""
     if not isinstance(after, dict):
         raise OccurrenceResolverError(
             f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver returned {type(after).__name__}, not the input dict"
         )
-    changed = _changed_paths(_without_extension_keys(before), _without_extension_keys(after))
+    plain_before = _plain(before, name=name)
+    plain_after = _plain(after, name=name)
+    changed = _changed_paths(_without_extension_keys(plain_before), _without_extension_keys(plain_after))
     if changed:
         raise OccurrenceResolverError(
             f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver changed {changed}; it may change only "
             + ", ".join(f"_runtime.{k}" for k in EXTENSION_RUNTIME_KEYS)
         )
-    return after
+    seat = (plain_after.get("_runtime") or {}).get("agora_agent") if isinstance(plain_after.get("_runtime"), dict) else None
+    seat_before = (plain_before.get("_runtime") or {}).get("agora_agent") if isinstance(plain_before.get("_runtime"), dict) else None
+    if seat_prefix and seat is not None and seat != seat_before and not _is_prefixed_seat(seat, seat_prefix):
+        raise OccurrenceResolverError(
+            f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver wrote the seat {seat!r}; a seat it "
+            f"writes is {seat_prefix!r} followed by a non-empty id without ':'"
+        )
+    return plain_after
+
+
+#: One extension of the occurrence resolver: (name, resolver, applies, seat prefix). `applies(definition)` decides
+#: whether it runs for this automation at all; the seat prefix (or None) is required on a seat it writes.
+Extension = Tuple[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]], Callable[[Dict[str, Any]], bool], Optional[str]]
 
 
 def compose_occurrence_resolvers(
     workspaces: Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]],
-    extensions: Sequence[Tuple[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]]],
+    extensions: Sequence[Extension],
 ) -> Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]:
-    """The runtime holds ONE resolver: the workspaces first, then each named extension on the result, each held to
-    the four-key rule (`check_extension_answer`). No extension: the workspace resolver itself."""
+    """The runtime holds ONE resolver: the workspaces first, then each extension that applies to this automation, on
+    the result, each held to the four-key rule (`check_extension_answer`). No extension: the workspace resolver itself.
+    An extension that does not apply is never called, so its failures stay with its own automations."""
     if not extensions:
         return workspaces
 
     def resolve(definition: Dict[str, Any], input_data: Dict[str, Any]) -> Dict[str, Any]:
         data = workspaces(definition, input_data)
-        for name, extension in extensions:
+        for name, extension, applies, seat_prefix in extensions:
+            if not applies(copy.deepcopy(definition)):
+                continue
             before = copy.deepcopy(data)
-            data = check_extension_answer(before, extension(copy.deepcopy(definition), copy.deepcopy(data)), name=name)
+            data = check_extension_answer(before, extension(copy.deepcopy(definition), copy.deepcopy(data)), name=name, seat_prefix=seat_prefix)
         return data
 
     return resolve
@@ -221,7 +257,7 @@ def wire_occurrence_workspaces(
     root_data_dir: Any,
     tenant_id: str,
     user_id: str,
-    extensions: Sequence[Tuple[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]]] = (),
+    extensions: Sequence[Extension] = (),
 ) -> None:
     """Register the resolver on a freshly built runtime (every host build, like the email wiring): the workspace
     resolver, then the named `extensions` (a seam package's seat stamp) under the four-key rule.

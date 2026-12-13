@@ -17,22 +17,34 @@ RESOLVER = {"fn": None}
 SCHEMA_NAMES = {"names": None}
 TOOL_NAMES = {"names": None}
 START_RAISES = {"exc": None}
+TOOL_MAP_RAISES = {"exc": None}
+BUNDLES = {"paths": []}
+trigger_source_ids = ("webhook.received",)
 REGISTRATION = {"handle": None}
 DECLARE = {"on": True}
 
 router = APIRouter()
+write_router = APIRouter()
 
 
-@router.get("/office/whoami")
+@router.get("/whoami")
 def whoami(request: Request):
     plane = request_plane(request)
     return {"tenant": plane.tenant, "user": plane.user}
 
 
-@router.post("/office/echo")
-def echo(request: Request, body: dict):
+def _write(request: Request):
     request_plane(request)
-    return {"echo": body}
+    return {"ok": True}
+
+
+# The package's six write routes (office-write-routes.md), as the gateway's authorization contract sees them.
+write_router.add_api_route("/rooms", _write, methods=["POST"])
+write_router.add_api_route("/rooms/{room}/messages", _write, methods=["POST"])
+write_router.add_api_route("/rooms/{room}/power", _write, methods=["PUT"])
+write_router.add_api_route("/rooms/{room}/seats/{seat}/profile", _write, methods=["PUT"])
+write_router.add_api_route("/rooms/{room}/upgrade", _write, methods=["POST"])
+write_router.add_api_route("/rooms/{room}/close", _write, methods=["POST"])
 
 
 def _post(*, text: str = "", _agora_agent: str = "", _runtime_call_id: str = ""):
@@ -42,6 +54,8 @@ def _post(*, text: str = "", _agora_agent: str = "", _runtime_call_id: str = "")
 
 
 def tool_map(*, data_dir, artifact_store, tenant, user):
+    if TOOL_MAP_RAISES["exc"] is not None:
+        raise TOOL_MAP_RAISES["exc"]
     CALLS["tool_map"].append({"data_dir": str(data_dir), "tenant": tenant, "user": user})
     names = TOOL_NAMES["names"] or [TOOL]
     return {n: _post for n in names}
@@ -55,7 +69,7 @@ def tool_schemas():
 
 
 def bundle_paths(root_data_dir):
-    return []
+    return list(BUNDLES["paths"])
 
 
 def occurrence_resolver(*, data_dir, tenant, user):
@@ -82,6 +96,25 @@ def stop(plane):
         REGISTRATION["handle"] = None
     CALLS["stop"].append(plane)
 '''
+
+
+def write_office_bundle(root: Path, *, bundle_id: str = "office-stub", version: str = "1.0.0") -> Path:
+    """A bundle shipped by the stub adapter (its `bundle_paths`): the echo flow under the office's own bundle id."""
+    import json
+    import zipfile
+
+    from automations_fixtures import echo_flow
+
+    path = root / f"{bundle_id}@{version}.flow"
+    root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "bundle_format_version": "1", "bundle_id": bundle_id, "bundle_version": version,
+            "created_at": "2026-12-13T00:00:00+00:00",
+            "entrypoints": [{"flow_id": "echo", "name": "echo", "description": "", "interfaces": []}],
+            "flows": {"echo": "flows/echo.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+        zf.writestr("flows/echo.json", json.dumps(echo_flow()))
+    return path
 
 
 def write_stub(root: Path, *, gateway_source: str = STUB_GATEWAY) -> Path:

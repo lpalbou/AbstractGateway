@@ -840,35 +840,63 @@ The drop is not retroactive: a `/runs/schedule` wrapper created before
 AbstractGateway's 1411 fix keeps the payload it captured, client keys included;
 cancel and recreate such a schedule to be sure.
 
+## A flow cannot rewrite what its run may do
+
+A run's variables `_runtime` (its tool ceiling, which tools run without asking, the "reads other
+people's text" mark, its email account, its model, the agora seat it acts for), `_meta`, `_limits`
+(its budgets) and the workspace variables (`workspace_root`, `workspace_access_mode` and the folder
+lists) are written by the host. Up to AbstractRuntime 0.26.0 a flow could overwrite them from inside
+its own run (a node's output key), after every door had checked the run's inputs. With AbstractRuntime
+0.27.0, which this gateway pins:
+
+- **At upload**, `POST /bundles/upload` refuses, before storing it, a bundle any of whose flows writes
+  one of those names (400 `host_owned_write`, the runtime's sentence naming the flow, the node and the
+  key). Reading them stays allowed.
+- **At load**, a bundle already on disk that writes one is refused by the runtime's compiler: it is not
+  served, and `GET /bundles` lists it under `skipped` with that reason.
+- **At run time**, the runtime refuses a result, a resume or a set-variable name aimed at one of them.
+  The gateway's own effects, wrappers and resume routes never aim at one (their result keys live under
+  `_temp`; a resume goes where the run's own wait points).
+
 ## Optional packages: AbstractOffice
 
 The `abstractoffice` package (rooms of agents, each agent a "seat" run by an automation) attaches
-through `abstractoffice_seam.py`. What the gateway guarantees, whatever the package does:
+through `abstractoffice_seam.py`. What the gateway does about it:
 
-- **Routes** sit under `/api/gateway/office/`, behind the security middleware; each write route needs
-  an authorization decision in the route-authorization contract test like any other.
+- **Routes** are mounted by the gateway under `/api/gateway/office/` (the gateway sets the prefix, so
+  a package route cannot sit anywhere else), behind the security middleware and a guard that answers
+  503 `office_unavailable` when the caller's plane has no working office. Each write route needs an
+  authorization decision in the route-authorization contract test like any other.
+- **Every call into the package is caught and named** (`office_<hook>_failed`). A failure fails that
+  plane: it does not start (its runner never ticks), its office routes answer 503 with the reason.
 - **Tools** are bound to one plane at a time. A tool name already used on the plane (the default
   tools, `read_skill`, the note tools, the runtime's HTTP `agora_*` tools when
-  `ABSTRACT_ENABLE_AGORA_TOOLS` is set) fails that plane's start (`office_tool_name_collision`):
-  nothing is merged silently. Their schemas join the Agent node's tool registry.
+  `ABSTRACT_ENABLE_AGORA_TOOLS` is set) fails that plane (`office_tool_name_collision`): nothing is
+  merged silently. Their schemas join the Agent node's tool registry.
 - **No auto-approval.** Nothing joins the plane's static auto-approve set. A seat's tools are
   pre-approved only by its own automation's per-run grant (`policy.tool_approval` and the run's tool
   ceiling); anywhere else they ask like any unclassified tool.
-- **The seat comes from the server.** The office's per-occurrence resolver runs after the workspace
-  resolver and may change only `_runtime.agora_agent`, `_runtime.provider`, `_runtime.model` and
-  `_runtime.thinking`. Any other change (a tool ceiling, a tool policy, a workspace, the prompt) fails
-  that occurrence before a run starts (`occurrence_resolver_overreach`). A client's
-  `_runtime.agora_agent` is dropped on every door (see above).
-- **Stamped tools.** The package declares its tools to the runtime at its start; the gateway then
-  checks that the runtime stamps the seat and the call id on every one, and refuses to start the
-  plane otherwise (`office_tools_unstamped`). The runtime writes those arguments from the run, never
-  from the model, and refuses a seat tool on a run without a seat.
-- **No scheduler.** The package receives a plane facade (`seam_api.py`): it can create and command
-  its automations and trigger connections, append to a connection's stream (the trust mark comes from
-  the trigger source's declaration) and wake the bound automations. It never receives the host's
-  `start_run`: every turn is an automation occurrence, under that automation's policy.
-- **Split mode** is not supported yet: the API process answers `office_split_mode_unsupported` and
-  never opens the office's hub.
+- **Stamped tools.** The package declares its tools to the runtime when its plane starts, before the
+  runner ticks; the gateway then checks the runtime stamps the seat and the call id on every one, and
+  the plane does not start otherwise (`office_tools_unstamped`). The runtime writes those arguments
+  from the run, never from the model, and refuses a seat tool on a run without a seat.
+- **The seat comes from the server, for the office's own automations only.** The office's
+  per-occurrence resolver runs after the workspace resolver and only for automations whose target is a
+  bundle the gateway loaded from the package (recorded by origin and content hash; the package's files
+  load first, and an upload may not take one of their ids: 409 `bundle_id_reserved`). Its answer is
+  turned into plain JSON and compared with its input: it may change only `_runtime.agora_agent`,
+  `_runtime.provider`, `_runtime.model` and `_runtime.thinking`, and a seat it writes is exactly
+  `office:<id>`. Anything else fails that occurrence before a run starts
+  (`occurrence_resolver_overreach`). No agora alias can carry `office:` (the bridge refuses it), and a
+  client's `_runtime.agora_agent` is dropped on every door (see above).
+- **No scheduler, and no writes without a person.** The plane the package's background workers get
+  (`seam_api.GatewayPlane`) reads its connections and automations, appends to the streams of its own
+  trigger sources only (an active connection, at most 64 KiB of data, the trust mark from the source's
+  declaration) and wakes the bound automations. Creating, revising, pausing, resuming, stopping and
+  archiving automations and changing connections exist only on the plane of a signed-in request
+  (`request_plane`), through the routes' own checks. Neither hands over the host's `start_run`.
+- **Split mode** is not supported yet: the API process never calls the package and answers
+  `office_split_mode_unsupported`.
 
 ## Workspaces: three levels
 

@@ -125,6 +125,19 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     ("POST", "/api/gateway/note/review/{review_id}/confirm"),
     ("POST", "/api/gateway/note/tasks/{task_id}/close"),
     ("PUT", "/api/gateway/note/settings"),
+    # AbstractOffice's writes (abstractoffice_seam.py mounts `abstractoffice.gateway.write_router` under
+    # /api/gateway/office when the package is installed; contract untracked/contracts/office-write-routes.md, the
+    # reviewer's verdict: user level for all six). Each handler takes the caller's plane with
+    # `seam_api.request_plane(request)` and acts only on that account's own office: its rooms, its person seat, its
+    # seats' automations through the request plane (the automation and connection routes' own checks; those routes
+    # are user level above). A room of another account is 404. Gateway CI does not install abstractoffice yet, so
+    # these rows are checked where it is installed (CI_SEAMS_REQUIRED=abstractoffice, test_gateway_seams_mounted.py).
+    ("POST", "/api/gateway/office/rooms"),
+    ("POST", "/api/gateway/office/rooms/{room}/messages"),
+    ("PUT", "/api/gateway/office/rooms/{room}/power"),
+    ("PUT", "/api/gateway/office/rooms/{room}/seats/{seat}/profile"),
+    ("POST", "/api/gateway/office/rooms/{room}/upgrade"),
+    ("POST", "/api/gateway/office/rooms/{room}/close"),
     # --- session lifecycle -------------------------------------------------
     # login is the ONE public write (`_public_auth_path`); logout needs the
     # session it destroys.

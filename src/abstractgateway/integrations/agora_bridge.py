@@ -67,7 +67,17 @@ _BODY_CLAMP_BYTES = 32_768
 def _validate_alias_at_boot(alias: str) -> str:
     """Boot-time alias validation (adversary F5): a bad alias must refuse at
     config parse, not warn-loop forever at poll time. Uses runtime's own rule
-    when importable (one source); mirrors it otherwise."""
+    when importable (one source); mirrors it otherwise.
+
+    The office's seat values (`office:<seat id>`, abstractoffice_seam.OFFICE_SEAT_PREFIX) share the run key this
+    alias is written to (`_runtime.agora_agent`): an alias carrying that prefix is refused by name first, so a
+    resident can never act as an office seat (the slug rule below refuses it too)."""
+    from ..abstractoffice_seam import OFFICE_SEAT_PREFIX
+
+    if str(alias or "").startswith(OFFICE_SEAT_PREFIX):
+        raise ValueError(
+            f"invalid agora agent alias {alias!r}: the prefix {OFFICE_SEAT_PREFIX!r} is reserved for AbstractOffice seats"
+        )
     try:
         from abstractruntime.integrations.abstractcore.agora_tools import _validate_alias
 

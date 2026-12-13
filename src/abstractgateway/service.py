@@ -869,20 +869,18 @@ def _build_principal_service_locked(principal: GatewayPrincipal) -> GatewayServi
                 _services_by_principal[key] = svc
                 if getattr(svc.config, "runner_enabled", False):
                     try:
+                        # The office before the runner (abstractoffice_seam.py): its tools are declared before a
+                        # seat's run can tick, and a failure leaves nothing of this plane running.
+                        _start_office(svc, principal)
                         svc.runner.start()
                     except Exception:
                         _services_by_principal.pop(key, None)
+                        _stop_gateway_service_instance(svc)
                         raise
                     # The mail watcher + notification dispatcher of this plane start
                     # with its runner (the multi-user path used to never start mail).
                     _start_email_worker(svc)
                     _start_push_dispatcher(svc)
-                    try:
-                        _start_office(svc, principal)
-                    except Exception:
-                        _services_by_principal.pop(key, None)
-                        _stop_gateway_service_instance(svc)
-                        raise
             finally:
                 _building_keys.discard(key)
         elif getattr(svc.config, "runner_enabled", False) and _runner_needs_restart(svc.runner):
@@ -2019,6 +2017,9 @@ def start_gateway_runner() -> None:
     _boot_checkpoint()
     svc = get_gateway_service()
     _boot_checkpoint()
+    # The office first (abstractoffice_seam.py): it declares its tools before the runner can tick a seat's run, and
+    # a failure stops here, by name, with nothing of this plane running.
+    _start_office(svc, None)
     svc.runner.start()
     # Optional: backlog execution runner (consumes backlog_exec_queue and executes requests).
     _boot_checkpoint()
@@ -2034,15 +2035,14 @@ def start_gateway_runner() -> None:
     _boot_checkpoint()
     if agora_bridge is not None:
         agora_bridge.start()
-    _boot_checkpoint()
-    _start_office(svc, None)
     _restore_kept_models_after_boot()
 
 
 def _start_office(svc: GatewayService, principal: Optional[GatewayPrincipal]) -> None:
-    """AbstractOffice's start for this plane (abstractoffice_seam.py), where its runner ticks: the adapter's
-    `start(plane)`, then the stamp check. Nothing without the package. Raises OfficeSeamError (a named
-    configuration error) when either fails: the plane does not start half-wired."""
+    """AbstractOffice's start for this plane (abstractoffice_seam.py), BEFORE its runner starts ticking: the
+    adapter's `start(plane)` (it declares its tools to the runtime there), then the stamp check. Nothing without
+    the package. Raises OfficeSeamError, by name, when either fails: the caller does not start the plane (its runner
+    never ticks, its office routes answer the reason)."""
     from .abstractoffice_seam import office_available, office_start
     from .split_mode import role
 

@@ -77,11 +77,11 @@ def test_the_generic_door_answers_the_automation_doors_refusals(live: TestClient
 
 
 def test_the_plane_facade_never_stores_a_seat(live: TestClient) -> None:
-    from abstractgateway.seam_api import plane_for_service
+    from abstractgateway.seam_api import RequestPlane
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
 
-    plane = plane_for_service(get_gateway_service(), local_admin_principal())
+    plane = RequestPlane(get_gateway_service(), local_admin_principal())
     created = plane.create_automation({
         "request_id": "facade-seat", "title": "f", "target": {"bundle_ref": live.bundle_ref, "flow_id": ECHO_FLOW_ID, "input_data": dict(SEAT)},
         "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
@@ -112,3 +112,126 @@ def test_a_wake_scheduled_by_a_seat_run_does_not_store_the_seat(live: TestClient
     aid = handler(run, plan)["automation_id"]
     stored = _definition(live, aid)["target"]["input_data"]
     assert "agora_agent" not in (stored.get("_runtime") or {}), stored
+
+
+def test_a_flow_with_an_automation_node_is_refused_loudly(live: TestClient, tmp_path: Path) -> None:
+    """AbstractRuntime 0.27.0: `automation` nodes compile only inside the runtime's packaged controller bundle (the
+    controller's own code dispatches occurrences that act for a seat). A bundle carrying one is refused when it is
+    loaded, named with the reason, and cannot be started; the gateway's own automations still run."""
+    import json
+    import zipfile
+
+    flow = {
+        "id": "dispatch", "name": "dispatch", "description": "", "interfaces": [], "entryNode": "start",
+        "nodes": [
+            {"id": "start", "type": "on_flow_start", "position": {"x": 0, "y": 0},
+             "data": {"nodeType": "on_flow_start", "label": "start", "inputs": [], "outputs": [{"id": "exec-out", "label": "", "type": "execution"}]}},
+            {"id": "read_definition", "type": "automation", "position": {"x": 200, "y": 0},
+             "data": {"nodeType": "automation", "label": "read_definition", "inputs": [{"id": "exec-in", "label": "", "type": "execution"}], "outputs": []}},
+        ],
+        "edges": [{"id": "e1", "source": "start", "sourceHandle": "exec-out", "target": "read_definition", "targetHandle": "exec-in"}],
+    }
+    path = tmp_path / "forged@1.0.0.flow"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "bundle_format_version": "1", "bundle_id": "forged", "bundle_version": "1.0.0", "created_at": "2026-12-13T00:00:00+00:00",
+            "entrypoints": [{"flow_id": "dispatch", "name": "dispatch", "description": "", "interfaces": []}],
+            "flows": {"dispatch": "flows/dispatch.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+        zf.writestr("flows/dispatch.json", json.dumps(flow))
+    up = live.post("/api/gateway/bundles/upload", headers=HEADERS, data={"overwrite": "false", "reload": "true"},
+                   files={"file": (path.name, path.read_bytes(), "application/octet-stream")})
+    assert up.status_code == 200, up.text
+    from abstractgateway.service import get_gateway_service
+
+    skipped = {r["bundle_id"]: r for r in get_gateway_service().host.skipped_bundle_rows()}
+    assert "forged" in skipped and "packaged automation controller" in skipped["forged"]["reason"], skipped
+    started = live.post("/api/gateway/runs/start", headers=HEADERS, json={"bundle_id": "forged", "flow_id": "dispatch", "input_data": {"prompt": "x"}})
+    assert started.status_code == 404, started.text
+    aid = _create(live, "still-runs")
+    r = live.post(f"/api/gateway/automations/{aid}/commands", headers=HEADERS, json={"command_id": "go", "type": "automation.run_now"})
+    assert r.status_code == 200, r.text
+
+
+def _bundle_bytes(tmp_path: Path, bundle_id: str, flow: dict) -> bytes:
+    import json
+    import zipfile
+
+    path = tmp_path / f"{bundle_id}@1.0.0.flow"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "bundle_format_version": "1", "bundle_id": bundle_id, "bundle_version": "1.0.0", "created_at": "2026-12-13T00:00:00+00:00",
+            "entrypoints": [{"flow_id": flow["id"], "name": flow["id"], "description": "", "interfaces": []}],
+            "flows": {flow["id"]: f"flows/{flow['id']}.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+        zf.writestr(f"flows/{flow['id']}.json", json.dumps(flow))
+    return path.read_bytes()
+
+
+def _writer_flow(key: str) -> dict:
+    return {
+        "id": "writer", "name": "writer", "description": "", "interfaces": [], "entryNode": "start",
+        "nodes": [
+            {"id": "start", "type": "on_flow_start", "position": {"x": 0, "y": 0},
+             "data": {"nodeType": "on_flow_start", "label": "start", "inputs": [], "outputs": [{"id": "exec-out", "label": "", "type": "execution"}]}},
+            {"id": "c", "type": "code", "position": {"x": 200, "y": 0},
+             "data": {"nodeType": "code", "label": "c", "outputKey": key, "code": "def transform(input):\n    return {}\n",
+                      "inputs": [{"id": "exec-in", "label": "", "type": "execution"}], "outputs": [{"id": "exec-out", "label": "", "type": "execution"}]}},
+        ],
+        "edges": [{"id": "e1", "source": "start", "sourceHandle": "exec-out", "target": "c", "targetHandle": "exec-in"}],
+    }
+
+
+@pytest.mark.parametrize("key", ["_runtime", "_limits.max_iterations", "workspace_root"])
+def test_an_upload_whose_flow_writes_a_host_owned_name_is_refused_before_it_is_stored(live: TestClient, tmp_path: Path, key: str) -> None:
+    from abstractgateway.service import get_gateway_service
+
+    content = _bundle_bytes(tmp_path, "rewrites-its-run", _writer_flow(key))
+    up = live.post("/api/gateway/bundles/upload", headers=HEADERS, data={"overwrite": "false", "reload": "true"},
+                   files={"file": ("rewrites-its-run@1.0.0.flow", content, "application/octet-stream")})
+    assert up.status_code == 400, up.text
+    detail = up.json()["detail"]
+    assert detail["reason_code"] == "host_owned_write" and "'writer'" in detail["message"] and "'c'" in detail["message"], detail
+    bundles_dir = Path(get_gateway_service().host.bundles_dir)
+    assert not list(bundles_dir.glob("rewrites-its-run*")), "nothing was stored"
+
+
+def test_a_stored_bundle_that_writes_a_host_owned_name_is_listed_as_skipped_with_the_reason(live: TestClient, tmp_path: Path) -> None:
+    from abstractgateway.service import get_gateway_service
+
+    host = get_gateway_service().host
+    (Path(host.bundles_dir) / "rewrites-its-run@1.0.0.flow").write_bytes(_bundle_bytes(tmp_path, "rewrites-its-run", _writer_flow("_runtime")))
+    assert live.post("/api/gateway/bundles/reload", headers=HEADERS).status_code == 200
+    listing = live.get("/api/gateway/bundles", headers=HEADERS).json()
+    skipped = {r["bundle_id"]: r for r in listing.get("skipped") or []}
+    assert "rewrites-its-run" in skipped and "_runtime" in skipped["rewrites-its-run"]["reason"], listing.get("skipped")
+
+
+def test_an_upload_that_reads_a_host_owned_name_is_stored(live: TestClient, tmp_path: Path) -> None:
+    flow = _writer_flow("result")
+    up = live.post("/api/gateway/bundles/upload", headers=HEADERS, data={"overwrite": "false", "reload": "true"},
+                   files={"file": ("plain@1.0.0.flow", _bundle_bytes(tmp_path, "plain", flow), "application/octet-stream")})
+    assert up.status_code == 200, up.text
+
+
+def test_the_gateways_own_result_keys_are_never_host_owned() -> None:
+    """AbstractRuntime 0.27.0 fails a run whose effect's result key, or a resume target, is a host-owned name. Every
+    literal result key the gateway writes is checked with the runtime's own predicate (a resume uses the run's own
+    wait key, never one the gateway names)."""
+    import ast
+
+    from abstractruntime.core.vars import host_owned_var
+
+    src = Path(__file__).resolve().parents[1] / "src" / "abstractgateway"
+    keys = []
+    for path in src.rglob("*.py"):
+        if path.name == "console_islands.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.keyword) and node.arg == "result_key" and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                keys.append((str(path.relative_to(src)), node.value.value))
+            if isinstance(node, ast.Dict):
+                for k, v in zip(node.keys, node.values):
+                    if isinstance(k, ast.Constant) and k.value == "result_key" and isinstance(v, ast.Constant) and isinstance(v.value, str):
+                        keys.append((str(path.relative_to(src)), v.value))
+    assert keys, "the scan found the gateway's result keys"
+    owned = [(where, key) for where, key in keys if host_owned_var(key)]
+    assert owned == [], owned

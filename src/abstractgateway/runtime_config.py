@@ -2040,6 +2040,8 @@ def read_runtime_config(
         "executors": executor_registry(),
         "operator_email": operator_email,
         "stop_kill_switch_s": _stop_kill_switch_seconds_payload(stored),
+        # AbstractOffice's ceilings ({name: {key, value, source, default, min, max, meaning}}), written as "office.<name>".
+        "office": _office_payload(stored),
         MODEL_IDLE_UNLOAD_KEY: _model_idle_unload_payload(data_dir, stored, launch),
         KEEP_AWAKE_KEY: _keep_awake_payload(data_dir, stored, launch),
         "allow_engine_install": _allow_engine_install_payload(stored),
@@ -2199,6 +2201,56 @@ class RuntimeConfigError(ValueError):
 
 # Keys write_runtime_config accepts (plus the prefixed families checked in
 # _is_known_write_key). `desktop_tray` is known only to be refused in words.
+#: AbstractOffice's administrator ceilings (`office.<name>`; contract gateway-seam.md section 4d): what one account
+#: may spend or create in rooms. Gateway-wide, stored > default (no environment rung), read through
+#: `seam_api.GatewayPlane.admin_setting(name)`. name -> (meaning, default, minimum, maximum), integers.
+OFFICE_SETTINGS: Dict[str, Tuple[str, int, int, int]] = {
+    "max_rooms_per_account": ("open rooms one account may hold at once", 20, 1, 500),
+    "max_room_creations_per_hour": ("rooms one account may create per hour", 10, 1, 1000),
+    "max_room_budget_tokens": ("the largest token budget a room may be given", 20_000_000, 10_000, 1_000_000_000),
+    "max_room_budget_turns": ("the largest turn budget a room may be given", 1000, 1, 100_000),
+    "max_message_chars": ("the longest message the user may hand in", 20_000, 1_000, 1_000_000),
+    "max_material_chars": ("the longest pasted material beside a message", 200_000, 0, 10_000_000),
+    "max_seat_turns_in_flight": ("seat turns that may run or wait to be admitted at once per account (0: the plane's tick workers minus one; never above that)", 0, 0, 64),
+    "snapshot_max_files": ("the most files a delivery's snapshot may hold", 5000, 10, 1_000_000),
+    "snapshot_max_bytes": ("the most bytes a delivery's snapshot may hold", 104_857_600, 1_048_576, 10_737_418_240),
+}
+OFFICE_SETTING_PREFIX = "office."
+
+
+def parse_office_setting(name: str, raw: Any) -> int:
+    """An `office.<name>` value: an integer within its bounds (ValueError with a sentence otherwise)."""
+    if name not in OFFICE_SETTINGS:
+        raise ValueError(f"unknown office setting {name!r}; known: {sorted(OFFICE_SETTINGS)}")
+    meaning, _default, lo, hi = OFFICE_SETTINGS[name]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        if isinstance(raw, str) and raw.strip().lstrip("-").isdigit():
+            raw = int(raw.strip())
+        else:
+            raise ValueError(f"office.{name} ({meaning}) must be a whole number, not {raw!r}")
+    if not lo <= int(raw) <= hi:
+        raise ValueError(f"office.{name} ({meaning}) must be between {lo:,} and {hi:,}, not {int(raw):,}")
+    return int(raw)
+
+
+def _office_payload(stored: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for name, (meaning, default, lo, hi) in OFFICE_SETTINGS.items():
+        key = OFFICE_SETTING_PREFIX + name
+        value = stored.get(key)
+        valid = isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+        out[name] = {"key": key, "value": value if valid else default, "source": "stored" if valid else "default",
+                     "default": default, "min": lo, "max": hi, "meaning": meaning}
+    return out
+
+
+def resolve_office_setting(data_dir: Path, name: str) -> int:
+    """The effective `office.<name>`: the stored value when valid, else the default (KeyError for an unknown name)."""
+    if name not in OFFICE_SETTINGS:
+        raise KeyError(f"unknown office setting {name!r}; known: {sorted(OFFICE_SETTINGS)}")
+    return int(_office_payload(_read_store(Path(data_dir)))[name]["value"])
+
+
 _WRITE_KEYS = frozenset({
     "process_manager", "backlog_exec_runner", "desktop_tray", "triage_repo_root", "executor", "operator_email", "stop_kill_switch_s",
     "allow_engine_install", "apps", "agents", "skills", "workspace_builtin_deny", MODEL_IDLE_UNLOAD_KEY,
@@ -2208,7 +2260,8 @@ _WRITE_KEYS = frozenset({
 
 def _is_known_write_key(key: Any) -> bool:
     k = str(key)
-    return k in _WRITE_KEYS or k.startswith("apps.") or k.startswith("agents.") or k.startswith("skills.")
+    return (k in _WRITE_KEYS or k.startswith("apps.") or k.startswith("agents.") or k.startswith("skills.")
+            or (k.startswith(OFFICE_SETTING_PREFIX) and k[len(OFFICE_SETTING_PREFIX):] in OFFICE_SETTINGS))
 
 
 @_locked_store_write
@@ -2339,6 +2392,18 @@ def write_runtime_config(
                 raise RuntimeConfigError(f"stop_kill_switch_s {raw_s!r} rejected: {exc}")
             stored["stop_kill_switch_s"] = seconds
             applied["stop_kill_switch_s"] = seconds
+
+    for _office_key in sorted(k for k in changes if str(k).startswith(OFFICE_SETTING_PREFIX)):
+        raw_o = changes[_office_key]
+        if raw_o is None or (isinstance(raw_o, str) and not raw_o.strip()):
+            stored.pop(_office_key, None)  # clear = the default
+            applied[_office_key] = None
+        else:
+            try:
+                stored[_office_key] = parse_office_setting(_office_key[len(OFFICE_SETTING_PREFIX):], raw_o)
+            except ValueError as exc:
+                raise RuntimeConfigError(f"{exc}; nothing was saved")
+            applied[_office_key] = stored[_office_key]
 
     if MODEL_IDLE_UNLOAD_KEY in changes:
         raw_m = changes[MODEL_IDLE_UNLOAD_KEY]

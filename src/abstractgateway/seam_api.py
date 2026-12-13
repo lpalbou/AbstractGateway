@@ -3,13 +3,16 @@
 A seam package (AbstractOffice's `abstractoffice.gateway`, through `abstractoffice_seam.py`) imports from
 `abstractgateway` only the names in `__all__` here, never a private name of another gateway module: those
 change without notice. Everything below re-uses the gateway's own code paths, with the same checks the HTTP
-routes apply:
+routes apply. Two facades:
 
-- `request_plane(request)`: the caller's plane, for a seam's routes;
-- `GatewayPlane`: one account's plane, handed to the seam's `start` / `stop`. It can create and revise the
-  automations and trigger connections that are the seam's seats, append to a connection's trigger stream and
-  wake the automations bound to it. It never hands over the host's `start_run`, the runtime, its stores or the
-  runner: a seam schedules nothing itself (every turn is an automation occurrence).
+- `GatewayPlane`, handed to the seam's `start` / `stop` (no person behind it): the account and its folders, reads
+  of its connections and automations, the append to a trigger stream and the wake, both limited to connections of
+  the seam's own trigger sources. It can create, revise or retire nothing.
+- `RequestPlane`, from `request_plane(request)` (a signed-in person asked): the same, plus creating, revising,
+  pausing, resuming, stopping and archiving automations and creating, changing and deleting trigger connections.
+
+Neither hands over the host's `start_run`, the runtime, its stores or the runner: a seam schedules nothing itself
+(every turn is an automation occurrence).
 """
 
 from __future__ import annotations
@@ -54,14 +57,19 @@ def _seam_error(exc: BaseException) -> SeamError:
     return SeamError(422, str(detail.get("reason_code") or "invalid_connection"), str(detail.get("message") or exc))
 
 
-class GatewayPlane:
-    """One account's plane, as a seam package sees it (public members only)."""
+#: The largest `data` one trigger event may carry (JSON bytes); the webhook door caps its bodies the same way.
+MAX_EVENT_DATA_BYTES = 65536
 
-    def __init__(self, service: Any, principal: Any) -> None:
+
+class GatewayPlane:
+    """One account's plane, as a seam package sees it without a person behind it (public members only)."""
+
+    def __init__(self, service: Any, principal: Any, *, source_ids: Any = ()) -> None:
         from .events_stream import plane_owner
 
         self._service = service
         self._principal = principal
+        self._source_ids = frozenset(str(s) for s in source_ids)
         tenant, user = plane_owner(service.config)
         self.tenant: str = str(tenant)
         self.user: str = str(user)
@@ -69,7 +77,7 @@ class GatewayPlane:
         self.root_data_dir: Path = Path(getattr(service.config, "root_data_dir", None) or service.config.data_dir)
 
     def __repr__(self) -> str:
-        return f"GatewayPlane(tenant={self.tenant!r}, user={self.user!r}, data_dir={str(self.data_dir)!r})"
+        return f"{type(self).__name__}(tenant={self.tenant!r}, user={self.user!r}, data_dir={str(self.data_dir)!r})"
 
     # --- trigger connections -------------------------------------------------------------------
 
@@ -86,19 +94,15 @@ class GatewayPlane:
     def _row(self, conn: Any) -> Dict[str, Any]:
         return conn.to_dict()
 
-    def create_connection(self, *, source_id: str, source_version: int, config: Mapping[str, Any],
-                          label: Optional[str] = None) -> Dict[str, Any]:
-        from abstractruntime.triggers.connections import TriggerConnectionError
-
-        try:
-            conn = self._store().create(principal=self._principal_key(), source_id=str(source_id),
-                                        source_version=int(source_version), config=dict(config or {}), label=label)
-        except TriggerConnectionError as exc:
-            raise _seam_error(exc) from None
-        return self._row(conn)
-
     def _own_connection(self, connection_id: str) -> Any:
         return self._store().get(str(connection_id), principal=self._principal_key())
+
+    def _seam_connection(self, connection_id: str) -> Any:
+        """A connection of this plane whose trigger source is one of the seam's own (404 otherwise)."""
+        conn = self._own_connection(connection_id)
+        if conn is None or str(conn.source_id) not in self._source_ids:
+            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} of this seam's sources on this plane")
+        return conn
 
     def get_connection(self, connection_id: str) -> Optional[Dict[str, Any]]:
         conn = self._own_connection(connection_id)
@@ -106,22 +110,6 @@ class GatewayPlane:
 
     def list_connections(self, *, source_id: Optional[str] = None) -> List[Dict[str, Any]]:
         return [self._row(c) for c in self._store().list(principal=self._principal_key(), source_id=source_id)]
-
-    def update_connection(self, connection_id: str, *, config: Optional[Mapping[str, Any]] = None,
-                          label: Optional[str] = None, status: Optional[str] = None) -> Dict[str, Any]:
-        from abstractruntime.triggers.connections import TriggerConnectionError
-
-        conn = self._own_connection(connection_id)
-        if conn is None:
-            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} on this plane")
-        if status is not None and status not in ("active", "disabled"):
-            raise SeamError(422, "invalid_connection", "status must be active or disabled")
-        try:
-            conn = self._store().update(conn.connection_id, principal=conn.principal,
-                                        config=dict(config) if config is not None else None, label=label, status=status)
-        except TriggerConnectionError as exc:
-            raise _seam_error(exc) from None
-        return self._row(conn)
 
     def append_trigger_event(self, connection_id: str, *, event_id: str, data: Mapping[str, Any], dedupe_key: str,
                              subject: Optional[str] = None) -> Dict[str, bool]:
@@ -133,9 +121,14 @@ class GatewayPlane:
 
         if not str(dedupe_key or "").strip():
             raise SeamError(422, "invalid_event", "dedupe_key is required")
-        conn = self._own_connection(connection_id)
-        if conn is None:
-            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} on this plane")
+        conn = self._seam_connection(connection_id)
+        if getattr(conn, "status", "active") != "active":
+            raise SeamError(409, "connection_disabled", f"trigger connection {connection_id!r} is {conn.status}; nothing appended")
+        import json
+
+        size = len(json.dumps(dict(data), ensure_ascii=False).encode("utf-8"))
+        if size > MAX_EVENT_DATA_BYTES:
+            raise SeamError(413, "event_too_large", f"event data is {size} bytes; the limit is {MAX_EVENT_DATA_BYTES}")
         inbox = self._service.host.runtime.event_inbox
         if inbox is None:
             raise SeamError(503, "no_event_inbox", "this plane's runtime has no event inbox")
@@ -155,9 +148,7 @@ class GatewayPlane:
         wake). Call it from the seam's own worker, never from inside a tool call."""
         from abstractruntime.email import wake_stream_consumers
 
-        conn = self._own_connection(connection_id)
-        if conn is None:
-            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} on this plane")
+        conn = self._seam_connection(connection_id)
         woken = [str(a) for a in wake_stream_consumers(self._service.host.runtime, conn.stream)]
         for automation_id in woken:
             try:
@@ -166,7 +157,111 @@ class GatewayPlane:
                 pass
         return woken
 
+    def list_occurrences(self, automation_id: str, *, cursor: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        """`GET /automations/{id}/occurrences` for an automation of this plane: `{items: [{index, run_id, status,
+        ...}], next_cursor}`, newest first, every occurrence (page with `next_cursor`)."""
+        from .routes.automations import _occurrences
+
+        try:
+            return _occurrences(self._service, self._principal, str(automation_id), cursor, max(1, min(int(limit), 200)))
+        except Exception as exc:  # noqa: BLE001
+            raise _mapped(exc) from None
+
+    @property
+    def tick_workers(self) -> int:
+        """The number of tick workers this plane's runner uses (the runs it ticks at once)."""
+        return max(1, int(getattr(self._service.config, "tick_workers", 1) or 1))
+
+    def admin_setting(self, name: str) -> Any:
+        """The effective value of the administrator setting `office.<name>` (gateway-wide; `runtime_config`, written
+        only through the admin route): the stored value when valid, else its default. KeyError for an unknown name."""
+        from .runtime_config import resolve_office_setting
+        from .users import gateway_data_dir_from_env
+
+        return resolve_office_setting(gateway_data_dir_from_env(), str(name))
+
+    def run_message_stats(self, run_id: str) -> Dict[str, Any]:
+        """`GET /runs/{run_id}/message-stats` for a run of THIS plane: `{wall_time_seconds, input_tokens,
+        output_tokens, tool_calls}` summed over the run and its sub-runs (None where not yet known)."""
+        from .message_stats import message_stats
+
+        try:
+            return message_stats(self._service.host.run_store, getattr(self._service.host, "ledger_store", None), str(run_id))
+        except KeyError:
+            raise SeamError(404, "run_not_found", f"no run {run_id!r} on this plane") from None
+        except ValueError as e:
+            raise SeamError(503, "stats_unavailable", str(e)) from None
+
+    def is_office_target(self, definition_or_target: Mapping[str, Any]) -> bool:
+        """Is this automation's target one of the office's own bundles on this plane (identity and content hash,
+        as the gateway loaded them)? The same test the gateway applies before calling the occurrence resolver."""
+        from .abstractoffice_seam import is_office_target
+
+        return is_office_target(self.data_dir, definition_or_target)
+
     # --- automations ---------------------------------------------------------------------------
+
+    def get_automation(self, automation_id: str) -> Dict[str, Any]:
+        from .routes.automations import _get
+
+        try:
+            return _get(self._service, self._principal, str(automation_id))
+        except Exception as exc:  # noqa: BLE001
+            raise _mapped(exc) from None
+
+
+class RequestPlane(GatewayPlane):
+    """The plane of a signed-in caller (`request_plane`): the reads and feeder members, plus the writes the
+    gateway's routes would let that caller make, with their checks."""
+
+    def _command(self, automation_id: str, command_id: str, type_: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        from .routes.automations import _command
+
+        try:
+            return _command(self._service, self._principal, str(automation_id), str(command_id), type_, payload)
+        except Exception as exc:  # noqa: BLE001
+            raise _mapped(exc) from None
+
+    def create_connection(self, *, source_id: str, source_version: int, config: Mapping[str, Any],
+                          label: Optional[str] = None) -> Dict[str, Any]:
+        from abstractruntime.triggers.connections import TriggerConnectionError
+
+        try:
+            conn = self._store().create(principal=self._principal_key(), source_id=str(source_id),
+                                        source_version=int(source_version), config=dict(config or {}), label=label)
+        except TriggerConnectionError as exc:
+            raise _seam_error(exc) from None
+        return self._row(conn)
+
+    def update_connection(self, connection_id: str, *, config: Optional[Mapping[str, Any]] = None,
+                          label: Optional[str] = None, status: Optional[str] = None) -> Dict[str, Any]:
+        from abstractruntime.triggers.connections import TriggerConnectionError
+
+        conn = self._own_connection(connection_id)
+        if conn is None:
+            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} on this plane")
+        if status is not None and status not in ("active", "disabled"):
+            raise SeamError(422, "invalid_connection", "status must be active or disabled")
+        try:
+            conn = self._store().update(conn.connection_id, principal=conn.principal,
+                                        config=dict(config) if config is not None else None, label=label, status=status)
+        except TriggerConnectionError as exc:
+            raise _seam_error(exc) from None
+        return self._row(conn)
+
+    def delete_connection(self, connection_id: str) -> Dict[str, Any]:
+        """`DELETE /triggers/connections/{id}`: this plane's own connection only (its past events stay until
+        retention)."""
+        from abstractruntime.triggers.connections import TriggerConnectionError
+
+        conn = self._own_connection(connection_id)
+        if conn is None:
+            raise SeamError(404, "connection_not_found", f"no trigger connection {connection_id!r} on this plane")
+        try:
+            self._store().delete(conn.connection_id, principal=conn.principal)
+        except TriggerConnectionError as exc:
+            raise _seam_error(exc) from None
+        return {"deleted": True, "connection_id": conn.connection_id}
 
     def create_automation(self, body: Mapping[str, Any]) -> Dict[str, Any]:
         """`POST /automations`, with every check that route applies."""
@@ -179,25 +274,11 @@ class GatewayPlane:
         except ValidationError as exc:
             raise SeamError(422, "invalid_request", str(exc)) from None
         try:
-            return _create(self._service, self._principal, parsed)
+            out = _create(self._service, self._principal, parsed)
         except Exception as exc:  # noqa: BLE001 - mapped to the route's answer
             raise _mapped(exc) from None
-
-    def get_automation(self, automation_id: str) -> Dict[str, Any]:
-        from .routes.automations import _get
-
-        try:
-            return _get(self._service, self._principal, str(automation_id))
-        except Exception as exc:  # noqa: BLE001
-            raise _mapped(exc) from None
-
-    def _command(self, automation_id: str, command_id: str, type_: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        from .routes.automations import _command
-
-        try:
-            return _command(self._service, self._principal, str(automation_id), str(command_id), type_, payload)
-        except Exception as exc:  # noqa: BLE001
-            raise _mapped(exc) from None
+        # The folder the gateway assigned to the automation (its occurrences' workspace root).
+        return {**out, "workspace_root": self.get_automation(str(out["automation_id"]))["definition"]["workspace_root"]}
 
     def revise_automation(self, automation_id: str, *, command_id: str, changes: Mapping[str, Any],
                           expected_revision: Optional[int] = None) -> Dict[str, Any]:
@@ -212,6 +293,58 @@ class GatewayPlane:
     def resume_automation(self, automation_id: str, *, command_id: str) -> Dict[str, Any]:
         return self._command(automation_id, command_id, "automation.resume", {})
 
+    def stop_current(self, automation_id: str, *, command_id: str) -> Dict[str, Any]:
+        """`automation.stop_current`: stop the occurrence in flight (the automation stays as it is)."""
+        return self._command(automation_id, command_id, "automation.stop_current", {})
+
+    def archive_automation(self, automation_id: str, *, command_id: str) -> Dict[str, Any]:
+        """`automation.archive`: the framework's way to retire an automation (there is no delete; an archived
+        automation keeps its history and can be unarchived)."""
+        return self._command(automation_id, command_id, "automation.archive", {})
+
+
+
+
+def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: Mapping[str, Any]) -> Optional[str]:
+    """None when an occurrence's EFFECTIVE workspace is exactly its automation's assigned folder, else why not.
+
+    For the occurrence resolver: `input_data` is what it receives (after the gateway's workspace resolver), parsed by
+    AbstractRuntime's own `WorkspaceScope.from_input_data`, the reader the file and command tools use, so the answer
+    is about what the tools will do, not about the request that produced it. Exactly the assigned folder means: the
+    root is `definition["workspace_root"]`; the access mode is `workspace_only`, or `workspace_or_allowed` with no
+    allowed folder but the root (`all_except_ignored` never); no read-only mount; no writable exception or built-in
+    allowance outside the root. Refused folders and the built-in denies only narrow, and the root may be read-only."""
+    from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
+
+    assigned_raw = str(definition.get("workspace_root") or "").strip()
+    if not assigned_raw:
+        return "the automation has no assigned workspace_root"
+    try:
+        scope = WorkspaceScope.from_input_data(dict(input_data))
+    except ValueError as e:
+        return f"the occurrence's workspace cannot be read: {e}"
+    if scope is None:
+        return "the occurrence has no workspace_root"
+    assigned = Path(assigned_raw).expanduser().resolve()
+    root = Path(scope.root).resolve()
+    if root != assigned:
+        return f"the occurrence works in {str(root)!r}, not in the automation's assigned folder {str(assigned)!r}"
+
+    def outside(paths: Any) -> List[str]:
+        return [str(p) for p in paths if Path(str(p)).resolve() != assigned]
+
+    if scope.access_mode == "all_except_ignored":
+        return "the occurrence's access mode is all_except_ignored (every folder except the refused ones)"
+    if scope.access_mode == "workspace_or_allowed" and outside(scope.allowed_paths):
+        return f"the occurrence may also reach {outside(scope.allowed_paths)}"
+    if scope.read_only_paths:
+        return f"the occurrence has read-only mounts {list(scope.read_only_paths)}"
+    if outside(scope.writable_paths):
+        return f"the occurrence has writable folders outside its root {outside(scope.writable_paths)}"
+    if outside(scope.builtin_allow):
+        return f"the occurrence has built-in allowances outside its root {outside(scope.builtin_allow)}"
+    return None
+
 
 def _mapped(exc: BaseException) -> BaseException:
     from fastapi import HTTPException
@@ -219,18 +352,19 @@ def _mapped(exc: BaseException) -> BaseException:
     return _seam_error(exc) if isinstance(exc, HTTPException) else exc
 
 
-def plane_for_service(service: Any, principal: Any) -> GatewayPlane:
-    """The plane facade of a service built for `principal` (the seam's start and stop)."""
-    return GatewayPlane(service, principal)
+def plane_for_service(service: Any, principal: Any, *, source_ids: Any = ()) -> GatewayPlane:
+    """The background plane of a service built for `principal` (the seam's start and stop)."""
+    return GatewayPlane(service, principal, source_ids=source_ids)
 
 
-def request_plane(request: Any) -> GatewayPlane:
+def request_plane(request: Any) -> RequestPlane:
     """The plane of the signed-in caller of `request` (401 without one: the gateway's own rule)."""
+    from .abstractoffice_seam import office_source_ids
     from .routes.gateway import _principal_from_request
     from .service import get_gateway_service_for_principal
 
     principal = _principal_from_request(request)
-    return GatewayPlane(get_gateway_service_for_principal(principal), principal)
+    return RequestPlane(get_gateway_service_for_principal(principal), principal, source_ids=office_source_ids())
 
 
-__all__ = ["GatewayPlane", "SeamError", "process_role", "request_plane"]
+__all__ = ["GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]

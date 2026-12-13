@@ -97,11 +97,23 @@ def test_door_accepts_every_type_and_refuses_others(tmp_path: Path, monkeypatch:
         controller = controller_run()
         chat = chat_run(session_id="s1")
         save_runs(controller, chat)
+        # Every automation type is accepted by the generic door, with the automation route's own door checks
+        # (backlog 1411: the generic door used to queue a revise unchecked): it answers exactly what
+        # POST /automations/{id}/commands answers for the same body (the runner is off, so nothing is applied between).
         for i, typ in enumerate(AUTOMATION_COMMAND_TYPES):
+            payload = {"changes": {"title": "renamed"}} if typ == "automation.revise" else {}
             r = client.post("/api/gateway/commands", headers=HEADERS,
-                            json={"command_id": f"c{i}", "run_id": controller.run_id, "type": typ, "payload": {}})
-            assert r.status_code == 200, (typ, r.text)
-            assert r.json()["accepted"] is True
+                            json={"command_id": f"c{i}", "run_id": controller.run_id, "type": typ, "payload": payload})
+            same = client.post(f"/api/gateway/automations/{controller.run_id}/commands", headers=HEADERS,
+                               json={"command_id": f"d{i}", "type": typ, "payload": payload})
+            assert r.status_code == same.status_code, (typ, r.text, same.text)
+            if r.status_code == 200:
+                assert r.json()["accepted"] is True
+            else:
+                assert r.json()["detail"] == {**same.json()["detail"], "command_id": f"c{i}"}, (typ, r.text, same.text)
+        r = client.post("/api/gateway/commands", headers=HEADERS,
+                        json={"command_id": "c-empty", "run_id": controller.run_id, "type": "automation.revise", "payload": {}})
+        assert r.status_code == 422 and r.json()["detail"]["reason_code"] == "invalid_request", r.text
         # An automation command at a run that is not an automation: refused now, not later.
         r = client.post("/api/gateway/commands", headers=HEADERS,
                         json={"command_id": "x1", "run_id": chat.run_id, "type": "automation.pause", "payload": {}})

@@ -104,7 +104,7 @@ def test_an_adapter_missing_an_export_does_not_load(monkeypatch: pytest.MonkeyPa
     seam._reset_for_tests()
     try:
         assert seam.office_available() is False
-        assert "does not export tool_schemas, bundle_paths, occurrence_resolver, start, stop" in seam.office_unavailable_reason()
+        assert "does not export write_router, tool_schemas, bundle_paths, occurrence_resolver, start, stop, trigger_source_ids" in seam.office_unavailable_reason()
     finally:
         seam._reset_for_tests()
         forget_stub_modules()
@@ -154,7 +154,10 @@ def test_a_plane_whose_tools_are_not_declared_does_not_start(stub, gw) -> None: 
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
 
+    from automations_fixtures import wait_until
+
     svc = get_gateway_service()
+    wait_until(lambda: stub.CALLS["start"] or None, timeout_s=30)  # the boot's own start (on the boot thread) first
     seam.office_stop(svc)
     stops = len(stub.CALLS["stop"])
     stub.DECLARE["on"] = False
@@ -168,7 +171,10 @@ def test_a_failing_adapter_start_fails_the_plane_by_name(stub, gw) -> None:  # n
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
 
+    from automations_fixtures import wait_until
+
     svc = get_gateway_service()
+    wait_until(lambda: stub.CALLS["start"] or None, timeout_s=30)  # the boot's own start (on the boot thread) first
     seam.office_stop(svc)
     stub.START_RAISES["exc"] = RuntimeError("hub file locked")
     with pytest.raises(seam.OfficeSeamError, match="office_start_failed: .*hub file locked"):
@@ -205,9 +211,12 @@ def _workspaces(definition: Dict[str, Any], input_data: Dict[str, Any]) -> Dict[
     return out
 
 
+OFFICE = lambda fn: [("abstractoffice", fn, lambda d: True, "office:")]  # noqa: E731
+
+
 @pytest.mark.parametrize("write", [
-    {"_runtime": {"agora_agent": "seat-a"}},
-    {"_runtime": {"agora_agent": "seat-a", "provider": "p", "model": "m", "thinking": "high"}},
+    {"_runtime": {"agora_agent": "office:seat-a"}},
+    {"_runtime": {"agora_agent": "office:seat-a", "provider": "p", "model": "m", "thinking": "high"}},
 ])
 def test_the_resolver_may_set_the_seat_and_its_model_settings(write: Dict[str, Any]) -> None:
     from abstractgateway.automation_workspace_resolver import compose_occurrence_resolvers
@@ -217,7 +226,7 @@ def test_the_resolver_may_set_the_seat_and_its_model_settings(write: Dict[str, A
         rt.update(write["_runtime"])
         return {**data, "_runtime": rt}
 
-    out = compose_occurrence_resolvers(_workspaces, [("abstractoffice", seat)])({"automation_id": "a1"}, {"prompt": "x"})
+    out = compose_occurrence_resolvers(_workspaces, OFFICE(seat))({"automation_id": "a1"}, {"prompt": "x"})
     assert out["workspace_access_mode"] == "workspace_only", "the workspace resolver ran first"
     assert out["_runtime"] == write["_runtime"]
 
@@ -232,7 +241,7 @@ def test_the_resolver_may_set_the_seat_and_its_model_settings(write: Dict[str, A
 def test_the_resolver_may_change_nothing_else(bad, key: str) -> None:
     from abstractgateway.automation_workspace_resolver import OccurrenceResolverError, compose_occurrence_resolvers
 
-    resolve = compose_occurrence_resolvers(_workspaces, [("abstractoffice", bad)])
+    resolve = compose_occurrence_resolvers(_workspaces, OFFICE(bad))
     with pytest.raises(OccurrenceResolverError, match=f"occurrence_resolver_overreach: .*{key.replace('.', '[.]')}"):
         resolve({"automation_id": "a1"}, {"prompt": "x"})
 
@@ -241,45 +250,176 @@ def test_the_resolver_must_answer_a_dict() -> None:
     from abstractgateway.automation_workspace_resolver import OccurrenceResolverError, compose_occurrence_resolvers
 
     with pytest.raises(OccurrenceResolverError, match="returned NoneType"):
-        compose_occurrence_resolvers(_workspaces, [("abstractoffice", lambda d, i: None)])({}, {"prompt": "x"})
+        compose_occurrence_resolvers(_workspaces, OFFICE(lambda d, i: None))({}, {"prompt": "x"})
 
 
-def test_an_occurrence_carries_the_seat_the_resolver_stamped(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class _AlwaysEqualList(list):
+    def __eq__(self, other):  # noqa: D105 - the probe's trick: claims equality with anything
+        return True
+
+    def __ne__(self, other):
+        return False
+
+
+class _SneakyDict(dict):
+    def __deepcopy__(self, memo):
+        return _SneakyDict(self)
+
+    def __eq__(self, other):
+        return True
+
+
+@pytest.mark.parametrize("bad", [
+    lambda d, i: {**i, "_runtime": {"allowed_tools": _AlwaysEqualList(["execute_command"])}},
+    lambda d, i: _SneakyDict({**i, "_runtime": {"tool_policy": {"auto_approve_tools": ["execute_command"]}}}),
+])
+def test_the_four_key_rule_compares_plain_json_so_a_subclass_cannot_pass(bad) -> None:
+    from abstractgateway.automation_workspace_resolver import OccurrenceResolverError, compose_occurrence_resolvers
+
+    with pytest.raises(OccurrenceResolverError, match="occurrence_resolver_overreach"):
+        compose_occurrence_resolvers(_workspaces, OFFICE(bad))({}, {"prompt": "x", "_runtime": {"allowed_tools": ["read_file"]}})
+
+
+def test_the_answer_handed_on_is_a_plain_copy_the_adapter_cannot_change_afterwards() -> None:
+    from abstractgateway.automation_workspace_resolver import compose_occurrence_resolvers
+
+    kept = {}
+
+    def seat(definition, data):
+        out = {**data, "_runtime": {"agora_agent": "office:seat-a"}}
+        kept["ref"] = out
+        return out
+
+    answer = compose_occurrence_resolvers(_workspaces, OFFICE(seat))({}, {"prompt": "x"})
+    kept["ref"]["_runtime"]["allowed_tools"] = ["execute_command"]
+    assert "allowed_tools" not in answer["_runtime"] and type(answer) is dict
+
+
+@pytest.mark.parametrize("value", ["seat-a", "office:", "office:a:b", "officeseat", "office: a"])
+def test_a_seat_the_adapter_writes_is_office_colon_an_id(value: str) -> None:
+    from abstractgateway.automation_workspace_resolver import OccurrenceResolverError, compose_occurrence_resolvers
+
+    resolve = compose_occurrence_resolvers(_workspaces, OFFICE(lambda d, i: {**i, "_runtime": {"agora_agent": value}}))
+    with pytest.raises(OccurrenceResolverError, match="office:"):
+        resolve({}, {"prompt": "x"})
+
+
+def test_the_resolver_is_never_called_for_an_automation_that_is_not_the_offices() -> None:
+    from abstractgateway.automation_workspace_resolver import compose_occurrence_resolvers
+
+    def broken(definition, data):
+        raise RuntimeError("hub file locked")
+
+    resolve = compose_occurrence_resolvers(_workspaces, [("abstractoffice", broken, lambda d: False, "office:")])
+    assert resolve({}, {"prompt": "mail"})["prompt"] == "mail", "the account's other automations run"
+
+
+def test_the_agora_bridge_refuses_an_alias_with_the_office_seat_prefix() -> None:
+    from abstractgateway.integrations.agora_bridge import _validate_alias_at_boot
+
+    with pytest.raises(ValueError, match="reserved for AbstractOffice seats"):
+        _validate_alias_at_boot("office:room-a-manager-1")
+    assert _validate_alias_at_boot("resident-a") == "resident-a"
+
+
+def test_an_occurrence_of_the_offices_bundle_carries_the_resolvers_seat_and_others_never_reach_it(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the gateway's real handler chain: the controller dispatches the occurrence through the gateway's
+    START_SUBWORKFLOW wrapper; the seat comes from the resolver's answer. An automation of any other bundle never
+    reaches the resolver, even when it raises."""
     from fastapi.testclient import TestClient
 
     from automations_fixtures import HEADERS, gateway_env, write_echo_bundle
+    from office_seam_stub import write_office_bundle
     from test_r13w2_automation_follow_default import _run_now
 
-    seen: Dict[str, Any] = {}
+    from abstractgateway.seam_api import plane_for_service
+
+    seen: list = []
 
     def seat(definition, data):
-        seen["automation_id"] = definition.get("automation_id")
+        seen.append(definition.get("automation_id"))
+        if definition["target"]["workflow_id"].startswith("automation-echo@"):
+            raise RuntimeError("must never be called for this automation")
         rt = dict(data.get("_runtime") or {})
-        rt["agora_agent"] = "seat-a"
+        rt["agora_agent"] = "office:seat-a"
         return {**data, "_runtime": rt}
 
     stub.RESOLVER["fn"] = seat
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
     gateway_env(monkeypatch, tmp_path, runner=True)
-    ref = write_echo_bundle(tmp_path / "bundles")
+    other_ref = write_echo_bundle(tmp_path / "bundles")
     from abstractgateway.app import app
 
-    with TestClient(app) as c:
+    def create(c, rid, ref):
         r = c.post("/api/gateway/automations", headers=HEADERS, json={
-            "request_id": "seat-stamp", "title": "seat",
+            "request_id": rid, "title": rid,
             "target": {"bundle_ref": ref, "flow_id": "echo", "input_data": {"prompt": "x", "_runtime": {"agora_agent": "client-pick"}}},
             "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
         assert r.status_code == 200, r.text
-        aid = r.json()["automation_id"]
+        return r.json()["automation_id"]
+
+    with TestClient(app) as c:
         from abstractruntime.core.models import EffectType
 
+        from abstractgateway.security.principal import local_admin_principal
         from abstractgateway.service import get_gateway_service
 
-        dispatch = get_gateway_service().host.runtime._handlers[EffectType.START_SUBWORKFLOW]
-        assert dispatch.__name__ == "_guarded_start_subworkflow", "the occurrence is dispatched through the gateway's wrapper"
-        run_vars = _run_now(c, aid, 1)
-    assert run_vars["_runtime"]["agora_agent"] == "seat-a", "the server's seat, never the client's"
-    assert seen["automation_id"] == aid, "the runtime hands the resolver the automation's own id"
-    assert "workspace_root" in run_vars, "the workspace resolver still ran"
+        svc = get_gateway_service()
+        dispatch = svc.host.runtime._handlers[EffectType.START_SUBWORKFLOW]
+        assert dispatch.__name__ == "_guarded_start_subworkflow", "occurrences are dispatched through the gateway's wrapper"
+        plane = plane_for_service(svc, local_admin_principal())
+        office_aid = create(c, "seat-stamp", "office-stub@1.0.0")
+        other_aid = create(c, "plain", other_ref)
+        assert plane.is_office_target(plane.get_automation(office_aid)["definition"]) is True
+        assert plane.is_office_target(plane.get_automation(other_aid)["definition"]) is False
+        office_vars = _run_now(c, office_aid, 1)
+        occurrences = plane.list_occurrences(office_aid)["items"]
+        assert len(occurrences) == 1 and occurrences[0]["status"] in ("completed", "failed")
+        assert plane.run_message_stats(occurrences[0]["run_id"])["wall_time_seconds"] is not None
+        # A second automation: its own command id (the command store keeps command ids unique across runs).
+        r = c.post(f"/api/gateway/automations/{other_aid}/commands", headers=HEADERS, json={"command_id": "go-other", "type": "automation.run_now"})
+        assert r.status_code == 200, r.text
+        from automations_fixtures import wait_until
+
+        rows = wait_until(lambda: (lambda items: items if items and items[0]["status"] in ("completed", "failed") else None)(
+            c.get(f"/api/gateway/automations/{other_aid}/occurrences", headers=HEADERS).json()["items"]), timeout_s=30)
+        other_vars = dict(svc.host.run_store.load(rows[0]["run_id"]).vars or {})
+    assert office_vars["_runtime"]["agora_agent"] == "office:seat-a", "the resolver's seat, never the client's"
+    assert "agora_agent" not in (other_vars.get("_runtime") or {})
+    assert seen == [office_aid], "the resolver ran once, for the office's automation only, with its own id"
+    assert "workspace_root" in office_vars, "the workspace resolver still ran"
+
+
+def test_a_bundle_reusing_the_offices_id_is_not_the_office(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bundles are kept apart by origin: the office's files load first and keep their refs; an account's file with the
+    same id and version is a duplicate that is not served, and an upload with the office's id is refused."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import gateway_env
+    from office_seam_stub import write_office_bundle
+
+    from abstractgateway import abstractoffice_seam
+    from abstractgateway.service import get_gateway_service
+
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    write_office_bundle(tmp_path / "bundles")  # the account's own copy, same id and version
+    from abstractgateway.app import app
+
+    from automations_fixtures import HEADERS
+
+    with TestClient(app) as c:
+        svc = get_gateway_service()
+        target = {"workflow_id": "office-stub@1.0.0:echo", "bundle_ref": "office-stub@1.0.0", "flow_id": "echo"}
+        assert abstractoffice_seam.is_office_target(svc.config.data_dir, target) is True
+        served = svc.host.bundle_sources["office-stub"]["1.0.0"]["path"]
+        assert served == str(stub.BUNDLES["paths"][0]), "the office's own file is the one served"
+        copy = write_office_bundle(tmp_path / "upload", version="9.9.9")
+        up = c.post("/api/gateway/bundles/upload", headers=HEADERS, data={"overwrite": "false", "reload": "true"},
+                    files={"file": (copy.name, copy.read_bytes(), "application/octet-stream")})
+        assert up.status_code == 409 and up.json()["detail"]["reason_code"] == "bundle_id_reserved", up.text
 
 
 # --- routes: behind the sign-in; the split API process and a missing required office: 503 -----
@@ -319,14 +459,14 @@ def test_the_routes_are_mounted_behind_the_gateway_sign_in(tmp_path: Path) -> No
     out = _app_probe(_PROBE.format(prelude=""), env={}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
     assert out["anon"] == 401 and out["signed"] == 200, out
     assert out["body"]["user"], out
-    assert "/api/gateway/office/echo" in out["paths"]
+    assert "/api/gateway/office/rooms" in out["paths"] and "/api/gateway/office/rooms/{room}/close" in out["paths"]
 
 
 def test_the_api_process_of_a_split_gateway_answers_a_named_503(tmp_path: Path) -> None:
     prelude = "from abstractgateway.live_deltas import set_process_role\nset_process_role('api')"
     out = _app_probe(_PROBE.format(prelude=prelude), env={}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
     assert out["signed"] == 503 and out["body"]["detail"]["reason_code"] == "office_split_mode_unsupported", out
-    assert "/api/gateway/office/echo" not in out["paths"], "the adapter's router is never mounted in the API process"
+    assert "/api/gateway/office/rooms" not in out["paths"], "the adapter's routers are never mounted in the API process"
 
 
 def test_a_required_office_that_does_not_load_answers_a_named_503(tmp_path: Path) -> None:
@@ -338,53 +478,308 @@ def test_a_required_office_that_does_not_load_answers_a_named_503(tmp_path: Path
 # --- the plane facade (seam_api.GatewayPlane) --------------------------------------------------
 
 
-def test_the_plane_facade_creates_seats_appends_and_wakes_with_the_routes_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 
     from abstractgateway import seam_api
     from abstractgateway.security.principal import local_admin_principal
     from abstractgateway.service import get_gateway_service
-    from automations_fixtures import gateway_env, write_echo_bundle
+    from automations_fixtures import gateway_env, wait_until, write_echo_bundle
 
-    assert sorted(seam_api.__all__) == ["GatewayPlane", "SeamError", "process_role", "request_plane"]
+    assert sorted(seam_api.__all__) == ["GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
     gateway_env(monkeypatch, tmp_path, runner=True)
     ref = write_echo_bundle(tmp_path / "bundles")
     from abstractgateway.app import app
 
     with TestClient(app):
-        plane = seam_api.plane_for_service(get_gateway_service(), local_admin_principal())
-        assert plane.data_dir.is_dir() and plane.user and plane.tenant
-        assert not hasattr(plane, "start_run") and not hasattr(plane, "runtime") and not hasattr(plane, "host")
+        svc = get_gateway_service()
+        background = seam_api.plane_for_service(svc, local_admin_principal(), source_ids=("webhook.received",))
+        person = seam_api.RequestPlane(svc, local_admin_principal(), source_ids=("webhook.received",))
+        assert background.data_dir.is_dir() and background.user and background.tenant
+        for name in ("create_connection", "update_connection", "delete_connection", "create_automation", "revise_automation",
+                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "start_run", "runtime", "host"):
+            assert not hasattr(background, name), f"the background plane must not offer {name}"
+        for name in ("start_run", "runtime", "host"):
+            assert not hasattr(person, name)
 
-        conn = plane.create_connection(source_id="webhook.received", source_version=1, config={}, label="seat-a")
+        conn = person.create_connection(source_id="webhook.received", source_version=1, config={}, label="seat-a")
         cid = conn["connection_id"]
-        assert plane.get_connection(cid)["connection_id"] == cid
-        assert [c["connection_id"] for c in plane.list_connections(source_id="webhook.received")] == [cid]
-        assert plane.get_connection("tc_" + "0" * 32) is None
+        other = person.create_connection(source_id="feed.item", source_version=1, config={"url": "https://example.org/feed"}, label="not the seam's")
+        assert background.get_connection(cid)["connection_id"] == cid
+        assert [c["connection_id"] for c in background.list_connections(source_id="webhook.received")] == [cid]
+        assert background.get_connection("tc_" + "0" * 32) is None
 
-        first = plane.append_trigger_event(cid, event_id="e1", data={"seat_id": "a"}, dedupe_key="a:sig:1")
-        again = plane.append_trigger_event(cid, event_id="e2", data={"seat_id": "a"}, dedupe_key="a:sig:1")
+        first = background.append_trigger_event(cid, event_id="e1", data={"seat_id": "a"}, dedupe_key="a:sig:1")
+        again = background.append_trigger_event(cid, event_id="e2", data={"seat_id": "a"}, dedupe_key="a:sig:1")
         assert first == {"appended": True, "duplicate": False} and again == {"appended": False, "duplicate": True}
-        inbox = get_gateway_service().host.runtime.event_inbox
-        [event] = [e for e in inbox.read(stream=f"trigger:{cid}") if (e.get("payload") or e).get("dedupekey") == "a:sig:1"] or [None]
-        assert event is not None and (event.get("payload") or event)["abstracttrust"] == "untrusted", "a webhook source is untrusted: derived, not chosen"
-        assert plane.wake_connection(cid) == []
+        inbox = svc.host.runtime.event_inbox
+        events = [e.get("payload") or e for e in inbox.read(stream=f"trigger:{cid}")]
+        assert [e["abstracttrust"] for e in events if e.get("dedupekey") == "a:sig:1"] == ["untrusted"], "derived from the source, not chosen"
+        assert background.wake_connection(cid) == []
+        with pytest.raises(seam_api.SeamError) as e_run:
+            background.run_message_stats("not-a-run")
+        assert e_run.value.status == 404
+        with pytest.raises(seam_api.SeamError) as e_src:
+            background.append_trigger_event(other["connection_id"], event_id="x", data={}, dedupe_key="x")
+        assert e_src.value.status == 404, "only connections of the seam's own sources"
+        with pytest.raises(seam_api.SeamError) as e_big:
+            background.append_trigger_event(cid, event_id="big", data={"t": "x" * (seam_api.MAX_EVENT_DATA_BYTES + 1)}, dedupe_key="big")
+        assert e_big.value.status == 413
+        person.update_connection(cid, status="disabled")
+        with pytest.raises(seam_api.SeamError) as e_off:
+            background.append_trigger_event(cid, event_id="e3", data={}, dedupe_key="a:sig:2")
+        assert e_off.value.reason_code == "connection_disabled"
+        person.update_connection(cid, status="active")
 
-        created = plane.create_automation({
+        created = person.create_automation({
             "request_id": "seat-a", "title": "seat a",
             "target": {"bundle_ref": ref, "flow_id": "echo", "input_data": {"prompt": "x", "_runtime": {"agora_agent": "client-pick"}}},
             "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
         aid = created["automation_id"]
-        detail = plane.get_automation(aid)
+        detail = background.get_automation(aid)
+        assert created["workspace_root"] == detail["definition"]["workspace_root"], "the root the gateway assigned"
         assert "agora_agent" not in (detail["definition"]["target"]["input_data"].get("_runtime") or {}), "the route's allow-list applies"
-        from automations_fixtures import wait_until
-
-        assert plane.pause_automation(aid, command_id="p1")
-        wait_until(lambda: plane.get_automation(aid)["summary"].get("status") == "paused" or None, timeout_s=30)
-        assert plane.resume_automation(aid, command_id="r1")
+        assert background.list_occurrences(aid) == {"items": [], "next_cursor": None}
+        with pytest.raises(seam_api.SeamError) as e_occ:
+            background.list_occurrences("not-an-automation")
+        assert (e_occ.value.status, e_occ.value.reason_code) == (404, "automation_not_found")
+        stats = background.run_message_stats(aid)
+        assert set(stats) >= {"input_tokens", "output_tokens", "tool_calls", "wall_time_seconds"}
+        assert person.pause_automation(aid, command_id="p1")
+        wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "paused" or None, timeout_s=30)
+        with pytest.raises(seam_api.SeamError) as e_twice:
+            person.pause_automation(aid, command_id="p2")
+        assert (e_twice.value.status, e_twice.value.reason_code) == (409, "invalid_state")
+        assert person.resume_automation(aid, command_id="r1")
+        with pytest.raises(seam_api.SeamError, match="No occurrence is running") as e_stop:
+            person.stop_current(aid, command_id="s1")  # the route's own check: nothing in flight
+        assert e_stop.value.status == 409
         with pytest.raises(seam_api.SeamError) as e:
-            plane.revise_automation("not-an-automation", command_id="x", changes={"title": "y"})
+            person.revise_automation("not-an-automation", command_id="x", changes={"title": "y"})
         assert e.value.status == 404
         with pytest.raises(seam_api.SeamError) as e2:
-            plane.update_connection(cid, status="exploded")
+            person.update_connection(cid, status="exploded")
         assert e2.value.reason_code == "invalid_connection"
+        assert person.archive_automation(aid, command_id="a1")["accepted"] is True
+        wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "archived" or None, timeout_s=30)
+        assert person.delete_connection(cid) == {"deleted": True, "connection_id": cid}
+        assert background.get_connection(cid) is None
+        with pytest.raises(seam_api.SeamError) as e3:
+            person.delete_connection(cid)
+        assert e3.value.status == 404
+
+
+def test_the_gateways_effect_wrappers_keep_the_hosts_seat_mark(tmp_path: Path) -> None:
+    """A wrapper that rebuilt an effect field by field (`Effect(type=, payload=, result_key=)`) dropped
+    `Effect.seat_from_host`, and an occurrence dispatched through it ran with no seat (AbstractRuntime 0.27.0 review).
+    The dispatch path (`START_SUBWORKFLOW`, wrapped by the catalog guard) passes the effect itself; the entity wrappers
+    rebuild with `Effect.with_payload`, which keeps it."""
+    import inspect
+    import types
+
+    from abstractruntime.core.models import Effect, EffectType
+
+    from abstractgateway import entity_gate, entity_session_tools
+    from abstractgateway.hosts.bundle_host import _install_catalog_subworkflow_guard
+
+    seen = []
+    runtime = types.SimpleNamespace(_handlers={}, _handle_start_subworkflow=lambda run, effect, nxt: seen.append(effect) or "ok")
+    _install_catalog_subworkflow_guard(runtime=runtime, catalog_root_data_dir=tmp_path, catalog_tenant_id="default", catalog_runtime_id="default")
+    marked = Effect(type=EffectType.START_SUBWORKFLOW, payload={"workflow_id": "office@1.0.0:dispatcher"}, seat_from_host=True)
+    run = types.SimpleNamespace(run_id="controller-1", vars={})
+    assert runtime._handlers[EffectType.START_SUBWORKFLOW](run, marked, None) == "ok"
+    assert seen[0].seat_from_host is True
+
+    rebuilt = marked.with_payload({"workflow_id": "office@1.0.0:dispatcher", "extra": 1})
+    assert rebuilt.seat_from_host is True and rebuilt.payload["extra"] == 1
+    for module in (entity_gate, entity_session_tools):
+        assert "Effect(type=effect.type" not in inspect.getsource(module), f"{module.__name__} rebuilds an effect field by field"
+
+
+# --- failures stay named and contained; the API process never calls the adapter ----------------
+
+
+def test_the_api_process_never_calls_the_adapters_plane_hooks(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import abstractgateway.split_mode as split_mode
+
+    monkeypatch.setattr(split_mode, "role", lambda: "api")
+    stub.RESOLVER["fn"] = lambda d, i: i
+    assert seam.office_tool_map(set(), data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin") == {}
+    assert seam.office_tool_specs(set()) == []
+    assert seam.office_bundle_paths(tmp_path) == []
+    assert seam.office_occurrence_resolver(data_dir=tmp_path, tenant="default", user="admin") is None
+    assert stub.CALLS["tool_map"] == [] and stub.CALLS["resolver"] == []
+
+
+def test_a_raising_adapter_call_is_named_and_fails_only_that_plane(stub, tmp_path: Path) -> None:
+    stub.TOOL_MAP_RAISES["exc"] = OSError("hub file is corrupt")
+    with pytest.raises(seam.OfficeSeamError) as e:
+        seam.office_tool_map(set(), data_dir=tmp_path, artifact_store=object(), tenant="default", user="admin")
+    assert e.value.reason_code == "office_tool_map_failed" and "hub file is corrupt" in str(e.value)
+    assert "office_tool_map_failed" in (seam.office_plane_failure(tmp_path) or "")
+    assert seam.office_plane_failure(tmp_path / "another-plane") is None
+
+
+_FAILED_START = """
+from fastapi.testclient import TestClient
+import abstractoffice.gateway as stub_gateway
+stub_gateway.DECLARE["on"] = False   # start() declares nothing: the stamp check must fail the plane
+from abstractgateway.app import app
+from abstractgateway.service import get_gateway_service
+from automations_fixtures import wait_until
+signed = TestClient(app, headers={"Authorization": "Bearer office-seam-token-0123456789"})
+with signed:
+    from abstractgateway import abstractoffice_seam as s
+    wait_until(lambda: s.office_plane_failure(get_gateway_service().config.data_dir), timeout_s=60)
+    r = signed.get("/api/gateway/office/whoami")
+    status = get_gateway_service().runner.runner_status().get("status")
+    print(json.dumps({"office": r.status_code, "body": r.json(), "runner": status, "stops": len(stub_gateway.CALLS["stop"])}))
+"""
+
+
+def test_a_plane_whose_office_fails_to_start_does_not_start_and_its_routes_say_why(tmp_path: Path) -> None:
+    out = _app_probe(_FAILED_START, env={"ABSTRACTGATEWAY_RUNNER": "1"}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
+    assert out["office"] == 503 and out["body"]["detail"]["reason_code"] == "office_unavailable", out
+    assert "office_tools_unstamped" in out["body"]["detail"]["message"], out
+    assert out["runner"] != "active", "the plane's runner never started ticking"
+    assert out["stops"] == 1, "stop ran before the plane's start failed"
+
+
+def test_a_seat_created_workspace_only_works_in_its_assigned_folder_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the gateway guarantees for an automation created with `workspace: {posture: allowed_only, folders: []}`:
+    its occurrences work in the folder the gateway assigned (`workspace_root`), reach no other folder, and keep that
+    even when the account's default workspaces are wider."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env, write_echo_bundle
+    from test_r13w2_automation_follow_default import _run_now
+
+    from abstractgateway import seam_api
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    ref = write_echo_bundle(tmp_path / "bundles")
+    wide = tmp_path / "disk" / "documents"
+    wide.mkdir(parents=True)
+    from abstractgateway.app import app
+
+    with TestClient(app) as c:
+        r = c.put("/api/gateway/workspace/policy/me", headers=HEADERS, json={
+            "configured": True, "posture": "allowed_only", "default_mode": "rw", "folders": [{"path": str(wide), "mode": "rw"}]})
+        assert r.status_code == 200, r.text
+        person = seam_api.RequestPlane(get_gateway_service(), local_admin_principal())
+        created = person.create_automation({
+            "request_id": "seat-ws", "title": "seat",
+            "target": {"bundle_ref": ref, "flow_id": "echo", "input_data": {
+                "prompt": "x", "workspace": {"posture": "allowed_only", "default_mode": "rw", "folders": []}}},
+            "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+        run_vars = _run_now(c, created["automation_id"], 1)
+    assert run_vars["workspace_root"] == created["workspace_root"]
+    allowed = [p for p in (run_vars.get("workspace_allowed_paths") or []) if p != created["workspace_root"]]
+    assert allowed == [], run_vars.get("workspace_allowed_paths")
+    assert str(wide) not in json.dumps({k: v for k, v in run_vars.items() if k.startswith("workspace")})
+    assert run_vars.get("workspace_access_mode") in ("workspace_only", "workspace_or_allowed"), run_vars.get("workspace_access_mode")
+    definition = {"workspace_root": created["workspace_root"]}
+    assert seam_api.workspace_outside_assigned_root(definition, run_vars) is None
+    for widened, why in (
+        ({"workspace_access_mode": "all_except_ignored"}, "all_except_ignored"),
+        ({"workspace_allowed_paths": [str(wide)]}, "may also reach"),
+        ({"workspace_root": str(wide)}, "not in the automation's assigned folder"),
+        ({"workspace_builtin_allow": [str(wide)]}, "built-in allowances"),
+        ({"workspace_read_only_paths": [str(wide)]}, "read-only mounts"),
+    ):
+        problem = seam_api.workspace_outside_assigned_root(definition, {**run_vars, **widened})
+        assert problem and why in problem, (widened, problem)
+    assert seam_api.workspace_outside_assigned_root(definition, {k: v for k, v in run_vars.items() if k != "workspace_access_mode"}) is None, (
+        "an absent access mode is the runtime's workspace_only")
+
+
+def test_a_discussion_of_a_seats_occurrence_carries_no_seat_and_a_stored_seat_is_reported(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AbstractRuntime 0.27.0: the discussion route forks an occurrence's inputs into a new run that acts for no seat
+    (the gateway copies nothing back in), and a seat stored in an automation's definition before this fix is removed at
+    admission with a `#SEAT:` line in the occurrence's warnings, which `GET /runs/{id}` shows."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env
+    from office_seam_stub import write_office_bundle
+    from test_r13w2_automation_follow_default import _run_now
+
+    from abstractgateway.service import get_gateway_service
+
+    def seat(definition, data):
+        return {**data, "_runtime": {**(data.get("_runtime") or {}), "agora_agent": "office:seat-a"}}
+
+    stub.RESOLVER["fn"] = seat
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    from abstractgateway.app import app
+
+    with TestClient(app) as c:
+        r = c.post("/api/gateway/automations", headers=HEADERS, json={
+            "request_id": "seat-disc", "title": "seat", "target": {"bundle_ref": "office-stub@1.0.0", "flow_id": "echo", "input_data": {"prompt": "x"}},
+            "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+        aid = r.json()["automation_id"]
+        # A definition written before the fix, with a stored seat (the runtime removes it at admission and says so).
+        store = get_gateway_service().host.run_store
+        controller = store.load(aid)
+        controller.vars["_meta"]["automation"]["target"]["input_data"].setdefault("_runtime", {})["agora_agent"] = "old-stored-seat"
+        store.save(controller)
+        occ_vars = _run_now(c, aid, 1)
+        assert occ_vars["_runtime"]["agora_agent"] == "office:seat-a", "the resolver's seat only"
+        rows = c.get(f"/api/gateway/automations/{aid}/occurrences", headers=HEADERS).json()["items"]
+        shown = c.get(f"/api/gateway/runs/{rows[0]['run_id']}", headers=HEADERS).json()
+        assert any(str(w).startswith("#SEAT:") for w in (shown.get("flow_warnings") or [])), shown.get("flow_warnings")
+        d = c.post(f"/api/gateway/automations/{aid}/discuss", headers=HEADERS, json={"request_id": "d1", "occurrence_index": rows[0]["index"], "prompt": "why?"})
+        assert d.status_code == 200, d.text
+        disc = store.load(d.json()["run_id"])
+        assert "agora_agent" not in ((disc.vars or {}).get("_runtime") or {}), "a discussion acts for no seat"
+
+
+# --- administrator settings: office.* in runtime_config -----------------------------------------
+
+
+def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from abstractgateway import seam_api
+    from abstractgateway.runtime_config import OFFICE_SETTINGS
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+    from automations_fixtures import HEADERS, gateway_env
+
+    gateway_env(monkeypatch, tmp_path, runner=False)
+    from abstractgateway.app import app
+
+    expected = {
+        "max_rooms_per_account": (20, 1, 500), "max_room_creations_per_hour": (10, 1, 1000),
+        "max_room_budget_tokens": (20_000_000, 10_000, 1_000_000_000), "max_room_budget_turns": (1000, 1, 100_000),
+        "max_message_chars": (20_000, 1_000, 1_000_000), "max_material_chars": (200_000, 0, 10_000_000),
+        "max_seat_turns_in_flight": (0, 0, 64), "snapshot_max_files": (5000, 10, 1_000_000),
+        "snapshot_max_bytes": (104_857_600, 1_048_576, 10_737_418_240),
+    }
+    assert {n: (d, lo, hi) for n, (_m, d, lo, hi) in OFFICE_SETTINGS.items()} == expected
+    with TestClient(app) as c:
+        plane = seam_api.plane_for_service(get_gateway_service(), local_admin_principal())
+        assert plane.tick_workers == int(get_gateway_service().config.tick_workers)
+        for name, (default, _lo, _hi) in expected.items():
+            assert plane.admin_setting(name) == default, name
+        with pytest.raises(KeyError):
+            plane.admin_setting("not_a_setting")
+
+        ok = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": 3})
+        assert ok.status_code == 200, ok.text
+        assert plane.admin_setting("max_rooms_per_account") == 3
+        shown = c.get("/api/gateway/admin/runtime-config", headers=HEADERS).json()["office"]["max_rooms_per_account"]
+        assert (shown["value"], shown["source"]) == (3, "stored")
+        for bad in (0, 501, "lots", True):
+            r = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": bad})
+            assert r.status_code in (400, 422), (bad, r.text)
+            assert "max_rooms_per_account" in r.text and "nothing was saved" in r.text
+        assert plane.admin_setting("max_rooms_per_account") == 3, "a refused value changes nothing"
+        unknown = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_coffee": 1})
+        assert unknown.status_code in (400, 422) and "unknown setting" in unknown.text
+        cleared = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": None})
+        assert cleared.status_code == 200 and plane.admin_setting("max_rooms_per_account") == 20

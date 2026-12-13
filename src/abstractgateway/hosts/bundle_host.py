@@ -1796,6 +1796,15 @@ class WorkflowBundleGatewayHost:
             except Exception as e:
                 logger.warning("Failed to load bundle %s: %s", p, e)
 
+        # AbstractOffice's workflows (optional, abstractoffice_seam.py): the dispatcher and the role bundles, loaded
+        # FIRST, so the first-loaded rule keeps their refs: an account's file with the same id and version is a
+        # duplicate and is not served (an upload with an office bundle id is refused). [] without abstractoffice.
+        from ..abstractoffice_seam import office_bundle_paths
+
+        office_paths = office_bundle_paths(Path(catalog_root))
+        for p in office_paths:
+            _load_bundle_path(p, source_scope="private", source_kind="framework")
+
         private_bundle_ids: set[str] = set()
         for p in WorkflowBundleGatewayHost._bundle_paths_from_dir(base):
             before = set(bundles_by_id.keys())
@@ -1812,12 +1821,6 @@ class WorkflowBundleGatewayHost:
         from ..abstractnote_seam import note_bundle_paths
 
         for p in note_bundle_paths(Path(catalog_root)):
-            _load_bundle_path(p, source_scope="private", source_kind="framework")
-        # AbstractOffice's workflows (optional, abstractoffice_seam.py): the dispatcher and the role bundles, the
-        # same way. [] when abstractoffice is not installed.
-        from ..abstractoffice_seam import office_bundle_paths
-
-        for p in office_bundle_paths(Path(catalog_root)):
             _load_bundle_path(p, source_scope="private", source_kind="framework")
 
         if catalog_base is not None and catalog_base.exists() and catalog_base.is_dir():
@@ -2098,6 +2101,20 @@ class WorkflowBundleGatewayHost:
             cache.bundles = new_entries
             cache.dynamic = new_dynamic
             cache.static_specs = static_specs
+
+        # Which bundle refs this plane serves FROM the adapter's own files (a bundle of the same id and version
+        # loaded first from elsewhere, or one that failed to compile, is not the office's): the office occurrence
+        # resolver runs only for automations targeting one of these (abstractoffice_seam.is_office_target).
+        if office_paths:
+            from ..abstractoffice_seam import file_sha256, record_office_bundles
+
+            office_files = {str(p) for p in office_paths}
+            office_refs: Dict[str, str] = {}
+            for _bid, _versions in bundle_sources.items():
+                for _bver, _src in _versions.items():
+                    if str(_src.get("path") or "") in office_files and _bver in (bundles_by_id.get(_bid) or {}):
+                        office_refs[f"{_bid}@{_bver}"] = file_sha256(Path(str(_src["path"])))
+            record_office_bundles(data_root, office_refs)
 
         return _CompiledWorkflows(
             bundles=bundles_by_id,
@@ -2535,10 +2552,12 @@ class WorkflowBundleGatewayHost:
         # the four-key rule (the seat and its model settings only). None when abstractoffice is not installed.
         from ..abstractoffice_seam import office_occurrence_resolver
 
-        _office_resolver = office_occurrence_resolver(data_dir=Path(data_root), tenant=catalog_tenant, user=catalog_user)
+        from ..abstractoffice_seam import OFFICE_SEAT_PREFIX
+
+        _office = office_occurrence_resolver(data_dir=Path(data_root), tenant=catalog_tenant, user=catalog_user)
         wire_occurrence_workspaces(
             runtime, data_dir=data_root, root_data_dir=catalog_root, tenant_id=catalog_tenant, user_id=catalog_user,
-            extensions=[("abstractoffice", _office_resolver)] if _office_resolver is not None else [],
+            extensions=[("abstractoffice", _office[0], _office[1], OFFICE_SEAT_PREFIX)] if _office is not None else [],
         )
         # SCHEDULE_RUN (framework backlog 1045): this plane creates the wakes its runs ask for
         # (one-shot automations in the caller's session) and records them in the owner's event
