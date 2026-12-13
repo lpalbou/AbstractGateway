@@ -1744,6 +1744,15 @@ abstractgateway serve --model-host in-process # everything in one process (devel
 Evidence: `src/abstractgateway/model_host.py`, `src/abstractgateway/model_host_child.py`,
 `tests/test_model_host_rpc.py`, `tests/test_model_host_kill_e2e.py` (opt-in, `ABSTRACT_E2E_MODEL_HOST=1`).
 
+### AbstractOffice (optional package)
+
+`ABSTRACTGATEWAY_OFFICE=1` (read at start) says the office is required. With the `abstractoffice`
+package installed the office attaches whether or not it is set (like AbstractNote). With it set and
+the package missing or broken, `/api/gateway/office/` answers 503 `office_unavailable` with the
+reason, and `/api/health` lists `#FALLBACK office disabled: <reason>` in `boot_warnings`. Without it
+a missing package is silent. The office runs in a combined gateway only; see
+[api.md](./api.md#abstractoffice-optional) and [security.md](./security.md#optional-packages-abstractoffice).
+
 ## Split mode: API and runner in two processes (opt-in)
 
 By default `abstractgateway serve` combines API and runner, with model execution in a supervised

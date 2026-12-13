@@ -14,7 +14,7 @@ from abstractruntime.core.run_lifecycle import extract_run_lifecycle
 from .config import GatewayHostConfig
 from .embeddings_config import build_embedding_client, resolve_embedding_config
 from .runner import GatewayRunner, GatewayRunnerConfig
-from .security.principal import GatewayPrincipal, current_gateway_principal, safe_principal_component
+from .security.principal import GatewayPrincipal, current_gateway_principal, local_admin_principal, safe_principal_component
 from .security import GatewayAuthPolicy, load_gateway_auth_policy_from_env
 from .stores import GatewayStores, build_file_stores, build_sqlite_stores, warm_json_run_store_in_background
 from .users import gateway_user_auth_enabled
@@ -877,6 +877,12 @@ def _build_principal_service_locked(principal: GatewayPrincipal) -> GatewayServi
                     # with its runner (the multi-user path used to never start mail).
                     _start_email_worker(svc)
                     _start_push_dispatcher(svc)
+                    try:
+                        _start_office(svc, principal)
+                    except Exception:
+                        _services_by_principal.pop(key, None)
+                        _stop_gateway_service_instance(svc)
+                        raise
             finally:
                 _building_keys.discard(key)
         elif getattr(svc.config, "runner_enabled", False) and _runner_needs_restart(svc.runner):
@@ -1195,6 +1201,13 @@ def create_default_gateway_service(*, config: Optional[GatewayHostConfig] = None
         logging.getLogger("abstractgateway.service").exception("Agora bridge failed to boot; disabled")
         boot_warnings.append(f"#FALLBACK agora bridge disabled: {type(e).__name__}: {e}")
         agora_bridge = None
+
+    # AbstractOffice required but not loadable (abstractoffice_seam.py): said on /api/health and in the console.
+    from .abstractoffice_seam import office_boot_warning
+
+    _office_warning = office_boot_warning()
+    if _office_warning:
+        boot_warnings.append(_office_warning)
 
     # Entity lifecycle (a2a 0004): the registry hosts entity homes under this
     # service's data dir; the routing installer claims the MEMORY_* seam +
@@ -2021,7 +2034,23 @@ def start_gateway_runner() -> None:
     _boot_checkpoint()
     if agora_bridge is not None:
         agora_bridge.start()
+    _boot_checkpoint()
+    _start_office(svc, None)
     _restore_kept_models_after_boot()
+
+
+def _start_office(svc: GatewayService, principal: Optional[GatewayPrincipal]) -> None:
+    """AbstractOffice's start for this plane (abstractoffice_seam.py), where its runner ticks: the adapter's
+    `start(plane)`, then the stamp check. Nothing without the package. Raises OfficeSeamError (a named
+    configuration error) when either fails: the plane does not start half-wired."""
+    from .abstractoffice_seam import office_available, office_start
+    from .split_mode import role
+
+    if not office_available() or role() == "api" or not getattr(svc.config, "runner_enabled", False):
+        return
+    if principal is None:
+        principal = local_admin_principal()
+    office_start(svc, principal)
 
 
 def _restore_kept_models_after_boot() -> None:
@@ -2241,6 +2270,9 @@ def _stop_gateway_service_instance(service: GatewayService) -> None:
         bridge3 = getattr(service, "agora_bridge", None)
         if bridge3 is not None:
             _stage("agora bridge stop", bridge3.stop)
+        from .abstractoffice_seam import office_stop
+
+        _stage("office stop", lambda: office_stop(service))
         _stage("runner drain", service.runner.stop)
         # The conversations' local helpers (dev servers an agent started) outlive their turns, never
         # the gateway: they run in their own process groups, so they are stopped here.

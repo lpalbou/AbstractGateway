@@ -348,6 +348,13 @@ from .abstractnote_seam import note_router  # noqa: E402
 _note_router = note_router()
 if _note_router is not None:
     app.include_router(_note_router, prefix="/api/gateway")
+# AbstractOffice's routes (optional, abstractoffice_seam.py): /api/gateway/office/..., in a combined gateway only;
+# a named 503 in a split gateway's API process, or when the office is required and not installed. Absent otherwise.
+from .abstractoffice_seam import office_router  # noqa: E402
+
+_office_router = office_router()
+if _office_router is not None:
+    app.include_router(_office_router, prefix="/api/gateway")
 # The voice library (languages, cloned voices, cloning, voice design, the capability catalog);
 # literal /gateway/voice/... paths, mounted before the main router.
 from .routes.voice_library import router as voice_library_router  # noqa: E402

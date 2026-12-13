@@ -28,7 +28,7 @@ from __future__ import annotations
 import copy
 import logging
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping
+from typing import Any, Callable, Dict, Mapping, Sequence, Tuple
 
 logger = logging.getLogger("abstractgateway.automations")
 
@@ -141,8 +141,90 @@ def make_occurrence_input_resolver(
     return resolve
 
 
-def wire_occurrence_workspaces(runtime: Any, *, data_dir: Any, root_data_dir: Any, tenant_id: str, user_id: str) -> None:
-    """Register the resolver on a freshly built runtime (every host build, like the email wiring).
+#: The `_runtime` keys an extension resolver may change (contract gateway-seam.md section 4): the seat and the
+#: seat's model settings. Nothing about tools, trust, workspaces or origin.
+EXTENSION_RUNTIME_KEYS = ("agora_agent", "provider", "model", "thinking")
+
+
+class OccurrenceResolverError(RuntimeError):
+    """An extension resolver changed what it may not; fails that occurrence's admission (no run starts)."""
+
+    reason_code = "occurrence_resolver_overreach"
+
+
+def _without_extension_keys(data: Mapping[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(dict(data))
+    runtime_ns = out.get("_runtime")
+    if isinstance(runtime_ns, dict):
+        for key in EXTENSION_RUNTIME_KEYS:
+            runtime_ns.pop(key, None)
+        if not runtime_ns:
+            out.pop("_runtime")
+    return out
+
+
+def _changed_paths(before: Any, after: Any, prefix: str = "") -> list:
+    if isinstance(before, dict) and isinstance(after, dict):
+        out: list = []
+        for key in sorted(set(before) | set(after), key=str):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if key in before and key in after:
+                out.extend(_changed_paths(before[key], after[key], path))
+            elif isinstance(before.get(key, after.get(key)), dict):
+                # A whole object added or removed: name its leaves (`_runtime.tool_policy`, not `_runtime`).
+                out.extend(_changed_paths(before.get(key, {}), after.get(key, {}), path) or [path])
+            else:
+                out.append(path)
+        return out
+    return [] if before == after else [prefix or "(input)"]
+
+
+def check_extension_answer(before: Mapping[str, Any], after: Any, *, name: str) -> Dict[str, Any]:
+    """The four-key rule: compared with its input, an extension's answer may differ only in
+    `_runtime.{agora_agent, provider, model, thinking}`. Raises OccurrenceResolverError otherwise."""
+    if not isinstance(after, dict):
+        raise OccurrenceResolverError(
+            f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver returned {type(after).__name__}, not the input dict"
+        )
+    changed = _changed_paths(_without_extension_keys(before), _without_extension_keys(after))
+    if changed:
+        raise OccurrenceResolverError(
+            f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver changed {changed}; it may change only "
+            + ", ".join(f"_runtime.{k}" for k in EXTENSION_RUNTIME_KEYS)
+        )
+    return after
+
+
+def compose_occurrence_resolvers(
+    workspaces: Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]],
+    extensions: Sequence[Tuple[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]]],
+) -> Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]:
+    """The runtime holds ONE resolver: the workspaces first, then each named extension on the result, each held to
+    the four-key rule (`check_extension_answer`). No extension: the workspace resolver itself."""
+    if not extensions:
+        return workspaces
+
+    def resolve(definition: Dict[str, Any], input_data: Dict[str, Any]) -> Dict[str, Any]:
+        data = workspaces(definition, input_data)
+        for name, extension in extensions:
+            before = copy.deepcopy(data)
+            data = check_extension_answer(before, extension(copy.deepcopy(definition), copy.deepcopy(data)), name=name)
+        return data
+
+    return resolve
+
+
+def wire_occurrence_workspaces(
+    runtime: Any,
+    *,
+    data_dir: Any,
+    root_data_dir: Any,
+    tenant_id: str,
+    user_id: str,
+    extensions: Sequence[Tuple[str, Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]]] = (),
+) -> None:
+    """Register the resolver on a freshly built runtime (every host build, like the email wiring): the workspace
+    resolver, then the named `extensions` (a seam package's seat stamp) under the four-key rule.
 
     Fails loudly on a runtime without the hook: no automation may run on workspaces frozen at save
     time (a refused or lowered workspace would stay reachable)."""
@@ -152,11 +234,16 @@ def wire_occurrence_workspaces(runtime: Any, *, data_dir: Any, root_data_dir: An
             "This AbstractRuntime has no Runtime.set_occurrence_input_resolver: automations that use "
             "their owner's default workspaces cannot be resolved at each run. Upgrade abstractruntime."
         )
-    setter(make_occurrence_input_resolver(data_dir=data_dir, root_data_dir=root_data_dir, tenant_id=tenant_id, user_id=user_id))
+    workspaces = make_occurrence_input_resolver(data_dir=data_dir, root_data_dir=root_data_dir, tenant_id=tenant_id, user_id=user_id)
+    setter(compose_occurrence_resolvers(workspaces, list(extensions)))
 
 
 __all__ = [
     "DERIVED_KEYS",
+    "EXTENSION_RUNTIME_KEYS",
+    "OccurrenceResolverError",
+    "check_extension_answer",
+    "compose_occurrence_resolvers",
     "FOLLOW_DEFAULT",
     "follows_default",
     "make_occurrence_input_resolver",

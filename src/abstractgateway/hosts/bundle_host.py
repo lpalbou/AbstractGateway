@@ -1212,6 +1212,13 @@ def _build_gateway_react_logic(*, email_tools_listed: bool, mcp_registry_dir: Pa
         if SCHEDULE_RUN_TOOL.name not in {getattr(t, "name", None) for t in all_tool_defs}:
             all_tool_defs.append(SCHEDULE_RUN_TOOL)
 
+    # AbstractOffice (optional, abstractoffice_seam.py): an in-process tool is offered to an Agent node only when
+    # its schema is in this registry (spike gate G8). A name already here fails the plane's start
+    # (office_tool_name_collision); [] when abstractoffice is not installed.
+    from ..abstractoffice_seam import office_tool_specs
+
+    all_tool_defs += _tool_defs_from_specs(office_tool_specs({getattr(t, "name", None) for t in all_tool_defs}))
+
     # MCP tools offered to agents join the registry LIVE (mcp_run_tools.py): the logic's
     # `tools` is read at every agent step, so an admin turning a server on or off needs no
     # host rebuild; a run still sees only the names in its own tool list.
@@ -1806,6 +1813,12 @@ class WorkflowBundleGatewayHost:
 
         for p in note_bundle_paths(Path(catalog_root)):
             _load_bundle_path(p, source_scope="private", source_kind="framework")
+        # AbstractOffice's workflows (optional, abstractoffice_seam.py): the dispatcher and the role bundles, the
+        # same way. [] when abstractoffice is not installed.
+        from ..abstractoffice_seam import office_bundle_paths
+
+        for p in office_bundle_paths(Path(catalog_root)):
+            _load_bundle_path(p, source_scope="private", source_kind="framework")
 
         if catalog_base is not None and catalog_base.exists() and catalog_base.is_dir():
             for p in sorted([p for p in catalog_base.glob("*.flow") if p.is_file()]):
@@ -2202,6 +2215,16 @@ class WorkflowBundleGatewayHost:
                 data_root=Path(data_root), artifact_store=artifact_store, account=catalog_user
             ).items():
                 gateway_tool_map.setdefault(_note_tool_name, _note_tool)
+            # AbstractOffice (optional, abstractoffice_seam.py): the collaboration tools bound to THIS plane's
+            # hub. A name already in this map (the default tools, read_skill, the note tools, the runtime's
+            # HTTP agora tools when enabled) fails the plane's start: never a silent setdefault. Nothing joins
+            # the auto-approve set below. {} when abstractoffice is not installed.
+            from ..abstractoffice_seam import office_tool_map
+
+            gateway_tool_map.update(office_tool_map(
+                set(gateway_tool_map), data_dir=Path(data_root), artifact_store=artifact_store,
+                tenant=catalog_tenant, user=catalog_user,
+            ))
             # Tools of MCP servers an admin enabled for agents (mcp_run_tools.py): routed by name,
             # UNDER the approval gate below, the registry re-read at every call.
             from ..mcp_run_tools import McpRoutingToolExecutor
@@ -2508,7 +2531,15 @@ class WorkflowBundleGatewayHost:
         # admission for THIS plane's owner (round 13; never a snapshot frozen at save time).
         from ..automation_workspace_resolver import wire_occurrence_workspaces
 
-        wire_occurrence_workspaces(runtime, data_dir=data_root, root_data_dir=catalog_root, tenant_id=catalog_tenant, user_id=catalog_user)
+        # AbstractOffice's seat stamp (optional, abstractoffice_seam.py): composed after the workspaces, held to
+        # the four-key rule (the seat and its model settings only). None when abstractoffice is not installed.
+        from ..abstractoffice_seam import office_occurrence_resolver
+
+        _office_resolver = office_occurrence_resolver(data_dir=Path(data_root), tenant=catalog_tenant, user=catalog_user)
+        wire_occurrence_workspaces(
+            runtime, data_dir=data_root, root_data_dir=catalog_root, tenant_id=catalog_tenant, user_id=catalog_user,
+            extensions=[("abstractoffice", _office_resolver)] if _office_resolver is not None else [],
+        )
         # SCHEDULE_RUN (framework backlog 1045): this plane creates the wakes its runs ask for
         # (one-shot automations in the caller's session) and records them in the owner's event
         # stream (wakes_host.py). Fails loudly on a runtime without the seam.

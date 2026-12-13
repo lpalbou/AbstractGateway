@@ -813,13 +813,15 @@ as, so only the gateway writes them.
 - `_runtime.skills_block`, `_runtime.skills_resolution`: written by the
   gateway's trust-gated skills resolver (a `skills` list keeps only the names).
 - `_runtime.workflow_policy`: the gateway's signed grant for catalog workflows.
+- `_runtime.automation`, `_meta.automation`: an automation controller's state and definition, written by
+  AbstractRuntime when it creates the controller.
 
 Where they are dropped:
 
 - **Every start.** The host's `start_run`, which every gateway start goes
   through (the routes, the Telegram bridge, the backlog helpers, a seam
-  package), drops `_runtime.agora_agent`, `_runtime.entity` and the two skills
-  keys. The agora bridge and the entity doors write theirs after the start,
+  package), drops `_runtime.agora_agent`, `_runtime.entity`, `_runtime.automation`,
+  `_meta.automation` and the two skills keys. The agora bridge and the entity doors write theirs after the start,
   while the run is still parked.
 - **The three routes that take a client's `input_data`** (`POST /runs/start`,
   `POST /runs/schedule`, `POST /entities/{name}/summon`, a queued summon
@@ -837,6 +839,36 @@ The run starts without them and no error is returned
 The drop is not retroactive: a `/runs/schedule` wrapper created before
 AbstractGateway's 1411 fix keeps the payload it captured, client keys included;
 cancel and recreate such a schedule to be sure.
+
+## Optional packages: AbstractOffice
+
+The `abstractoffice` package (rooms of agents, each agent a "seat" run by an automation) attaches
+through `abstractoffice_seam.py`. What the gateway guarantees, whatever the package does:
+
+- **Routes** sit under `/api/gateway/office/`, behind the security middleware; each write route needs
+  an authorization decision in the route-authorization contract test like any other.
+- **Tools** are bound to one plane at a time. A tool name already used on the plane (the default
+  tools, `read_skill`, the note tools, the runtime's HTTP `agora_*` tools when
+  `ABSTRACT_ENABLE_AGORA_TOOLS` is set) fails that plane's start (`office_tool_name_collision`):
+  nothing is merged silently. Their schemas join the Agent node's tool registry.
+- **No auto-approval.** Nothing joins the plane's static auto-approve set. A seat's tools are
+  pre-approved only by its own automation's per-run grant (`policy.tool_approval` and the run's tool
+  ceiling); anywhere else they ask like any unclassified tool.
+- **The seat comes from the server.** The office's per-occurrence resolver runs after the workspace
+  resolver and may change only `_runtime.agora_agent`, `_runtime.provider`, `_runtime.model` and
+  `_runtime.thinking`. Any other change (a tool ceiling, a tool policy, a workspace, the prompt) fails
+  that occurrence before a run starts (`occurrence_resolver_overreach`). A client's
+  `_runtime.agora_agent` is dropped on every door (see above).
+- **Stamped tools.** The package declares its tools to the runtime at its start; the gateway then
+  checks that the runtime stamps the seat and the call id on every one, and refuses to start the
+  plane otherwise (`office_tools_unstamped`). The runtime writes those arguments from the run, never
+  from the model, and refuses a seat tool on a run without a seat.
+- **No scheduler.** The package receives a plane facade (`seam_api.py`): it can create and command
+  its automations and trigger connections, append to a connection's stream (the trust mark comes from
+  the trigger source's declaration) and wake the bound automations. It never receives the host's
+  `start_run`: every turn is an automation occurrence, under that automation's policy.
+- **Split mode** is not supported yet: the API process answers `office_split_mode_unsupported` and
+  never opens the office's hub.
 
 ## Workspaces: three levels
 

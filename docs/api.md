@@ -261,7 +261,7 @@ What only the gateway writes is dropped from the client's `input_data`, on `POST
 `POST /runs/schedule` and `POST /entities/{name}/summon` alike: `_runtime.agora_agent` (the
 agora identity a run posts under), `_runtime.entity`, `_runtime.mentions`,
 `_runtime.skills_block`, `_runtime.skills_resolution`, `_runtime.workflow_policy`,
-`_meta.repeat_of` and `_meta.mention`. The run starts without them; no error is returned. A task
+`_runtime.automation`, `_meta.automation`, `_meta.repeat_of` and `_meta.mention`. The run starts without them; no error is returned. A task
 left with an entity (`POST /entities/{name}/tasks`, a visit's closing tasks) stores its
 `workflow.inputs` under the automation allow-list (422 when `inputs` is not an object). See
 [security.md](./security.md#what-only-the-gateway-writes-in-a-runs-inputs).
@@ -2216,6 +2216,23 @@ notebook is simply not found (404). The routes, their parameters and answers are
 AbstractNote itself (its `docs/api.md`, "Note read API"). Without the package the prefix answers
 404 like any unknown path. The same install binds the note tools to each user's notebook and
 loads the `abstractnote` workflows: see [apps.md](./apps.md) (the Note app).
+
+### AbstractOffice (optional)
+
+When the `abstractoffice` Python package is installed, a combined gateway (`abstractgateway serve`)
+mounts its routes under `/api/gateway/office/`, behind the same sign-in as every `/api/gateway`
+route; each route acts on the caller's own plane. The routes are documented by AbstractOffice.
+Two named refusals come from the gateway itself, both `503` with `{detail: {reason_code, message}}`:
+
+- `office_split_mode_unsupported`: the API process of a split gateway (`serve --no-runner`). The
+  office runs in a combined gateway only for now; the adapter's routes are never mounted there.
+- `office_unavailable`: `ABSTRACTGATEWAY_OFFICE=1` says the office is required and the package
+  does not load; the message says why, and `/api/health` lists the same line in `boot_warnings`.
+
+Without the package (and without `ABSTRACTGATEWAY_OFFICE=1`) the prefix answers 404 like any
+unknown path. Automations whose occurrences the office's resolver refuses fail that occurrence
+with `occurrence_resolver_overreach` or the office's own reason; see
+[security.md](./security.md#optional-packages-abstractoffice).
 
 ## Discovery endpoints (optional)
 

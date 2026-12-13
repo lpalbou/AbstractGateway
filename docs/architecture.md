@@ -329,6 +329,21 @@ browser on this computer from one elsewhere on the network
 - **Summoned entities** (`src/abstractgateway/entities.py`,
   `routes/entities.py`): persistent entity homes and their lifecycle. See
   [entities.md](./entities.md).
+- **Seam packages** (`src/abstractgateway/abstractnote_seam.py`,
+  `abstractoffice_seam.py`, `seam_api.py`): the gateway has no plugin loader;
+  each optional package it knows is imported once by its own seam module, and
+  a missing or broken package never fails the boot. AbstractNote adds its read
+  API under `/api/gateway/note/`, note tools bound to each account's notebook
+  (auto-approved), and its workflows. AbstractOffice (`abstractoffice.gateway`)
+  adds routes under `/api/gateway/office/` (combined gateway only), tools bound
+  to each plane whose schemas join the Agent node's tool registry (never
+  auto-approved: a seat's automation grants them per run), its workflows, a
+  per-occurrence resolver composed after the workspace resolver that may set
+  only the seat and its model settings, and a start and stop per plane beside
+  the runner, after which the gateway checks that the runtime stamps every
+  office tool. A seam package imports only the public names of `seam_api.py`
+  (a plane facade: connections, trigger events, wakes, automation commands;
+  never the host's `start_run`).
 - **Automations API** (`src/abstractgateway/routes/automations.py`,
   `automation_errors.py`, `automation_attention.py`, `automation_defaults.py`,
   `automation_command_types.py`): the HTTP projection of AbstractRuntime's
