@@ -257,6 +257,14 @@ writes it; an origin sent by the client is replaced. Runs started before this
 field existed answer `origin: null`. The run's `actor_id` stays `"gateway"`
 (it marks the runs this gateway's runner ticks); the person is `origin.actor`.
 
+What only the gateway writes is dropped from the client's `input_data`, on `POST /runs/start`,
+`POST /runs/schedule` and `POST /entities/{name}/summon` alike: `_runtime.agora_agent` (the
+agora identity a run posts under), `_runtime.entity`, `_runtime.mentions`,
+`_runtime.skills_block`, `_runtime.skills_resolution`, `_meta.repeat_of` and `_meta.mention`;
+start and schedule also drop `_runtime.workflow_policy`.
+The run starts without them; no error is returned. See
+[security.md](./security.md#what-only-the-gateway-writes-in-a-runs-inputs).
+
 `mentions` says who the message is for: a list of entity names or slugs, the composer's chips (never parsed from
 the text), plus the reserved chip `agent` for the conversation's own agent (no entity can be named `agent`: creating
 one answers 409 `name_reserved`). A name that is not an entity the caller can see answers 404 `entity_not_found`.

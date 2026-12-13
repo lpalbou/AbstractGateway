@@ -800,6 +800,29 @@ and calls are limited per connection and per client address (429). It can only
 append to that connection's inbox stream and wake the automations bound to it;
 the event body reaches them as untrusted data. See [api.md](./api.md#triggers).
 
+## What only the gateway writes in a run's inputs
+
+Some keys of a run's `input_data` decide what the run may do or who it speaks
+as, so only the gateway writes them. The three doors that start a run from a
+client's `input_data` (`POST /runs/start`, `POST /runs/schedule` and
+`POST /entities/{name}/summon`, including a queued summon) drop them through one
+helper (`routes/gateway.py: _strip_client_host_stamps`); a test lists the doors
+from the source and fails when a new one skips it
+(`tests/test_strip_client_host_stamps.py`):
+
+- `_runtime.agora_agent`: the agora alias whose key (`AGORA_API_KEY__<ALIAS>`)
+  the agora tools use. A client copy would post as any alias this gateway holds
+  a key for. Only the agora bridge writes it, for its resident runs.
+- `_runtime.entity`, `_runtime.mentions`, `_meta.repeat_of`, `_meta.mention`:
+  minted by the entity and mention doors.
+- `_runtime.skills_block`, `_runtime.skills_resolution`: written by the
+  gateway's trust-gated skills resolver (a `skills` list keeps only the names).
+
+The run starts without them and no error is returned. Automations keep an
+allow-list of the `_runtime` keys a client may set instead
+([automations.md](./automations.md)), so these never reach an automation's
+occurrences either.
+
 ## Workspaces: three levels
 
 Thin clients (browser apps, bridges, the Assistant) start runs whose file tools

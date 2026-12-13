@@ -3870,8 +3870,12 @@ def _summon_core(
     # by construction — owners are never implied).
     participants: List[str] = [f"person:{caller_id}", home.entity_id]
 
-    input_data: Dict[str, Any] = dict(req.input_data or {})
-    from .gateway import _apply_conversation_opt_in
+    # What only the gateway writes never comes from the caller: the same helper as /runs/start and
+    # /runs/schedule (`_runtime.agora_agent`, `entity`, `mentions`, the skills stamps, `_meta.repeat_of`
+    # and `_meta.mention`), so the three doors cannot drift (backlog 1411).
+    from .gateway import _apply_conversation_opt_in, _strip_client_host_stamps
+
+    input_data: Dict[str, Any] = _strip_client_host_stamps(dict(req.input_data or {}))
     _apply_conversation_opt_in(input_data, req.conversation)
     # The client's workspace knobs get the same policy check as /runs/start
     # (400 when refused); the host then gives the run its workspace and the
@@ -3884,11 +3888,8 @@ def _summon_core(
         input_data, principal=current_gateway_principal(), session_id=getattr(req, "session_id", None)
     )
     # THE MENTIONS LINE (the /runs/start semantics, c26d38a2): written host-only as _runtime.mentions
-    # {entities, line} from the request's chips (a client copy is dropped); the bundle host adds the
-    # line after the history, right before the person's words.
-    _rt_client = input_data.get("_runtime")
-    if isinstance(_rt_client, dict) and "mentions" in _rt_client:
-        input_data["_runtime"] = {k: v for k, v in _rt_client.items() if k != "mentions"}
+    # {entities, line} from the request's chips (a client copy was dropped above); the bundle host
+    # adds the line after the history, right before the person's words.
 
     def _is_self(chip: Any) -> bool:
         try:

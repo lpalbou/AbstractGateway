@@ -4347,11 +4347,18 @@ def _strip_client_host_stamps(input_data: Dict[str, Any]) -> Dict[str, Any]:
 
     Entity stamp (review 2026-11-09 finding 3): `_runtime.entity` is minted and signed by the
     entity doors for the run they open, never by a client; a client copy would label the agent's
-    reply as an entity's (turn authors) and claim an entity's memory routes. Dropped."""
+    reply as an entity's (turn authors) and claim an entity's memory routes. Dropped.
+
+    Agora identity (backlog 1411): `_runtime.agora_agent` names the alias whose key
+    (`AGORA_API_KEY__<ALIAS>`) the agora tools use, so a client copy would let it post as any
+    alias this gateway holds a key for. Only the host writes it (the agora bridge's residents).
+
+    Every door that starts a run from a client's `input_data` calls this helper: /runs/start,
+    /runs/schedule and the entity summon (tests/test_strip_client_host_stamps.py lists them)."""
     runtime_ns = input_data.get("_runtime")
     # `mentions`: written from the request's validated `mentions` (the entities answer for
     # themselves), never taken from a client's _runtime.
-    client_only = {"skills_block", "skills_resolution", "entity", "mentions"}
+    client_only = {"skills_block", "skills_resolution", "entity", "mentions", "agora_agent"}
     if isinstance(runtime_ns, dict) and (client_only & set(runtime_ns)):
         runtime_ns = {k: v for k, v in runtime_ns.items() if k not in client_only}
         input_data["_runtime"] = runtime_ns
