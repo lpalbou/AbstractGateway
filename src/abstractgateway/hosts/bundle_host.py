@@ -3657,6 +3657,13 @@ class WorkflowBundleGatewayHost:
         # resolver below writes both from this gateway's own shelf.
         rt_ns.pop("skills_block", None)
         rt_ns.pop("skills_resolution", None)
+        # Who the run speaks as is host-written too (backlog 1411): `_runtime.agora_agent` picks
+        # the agora key its tools use, `_runtime.entity` is an entity door's signed stamp. Every
+        # start passes here, whoever calls it (routes, bridges, seam packages); the two legitimate
+        # writers (the agora bridge's residents, the entity doors) stamp AFTER the start, while
+        # the run is still parked.
+        rt_ns.pop("agora_agent", None)
+        rt_ns.pop("entity", None)
         from ..skills_library import requested_skill_names
 
         raw_skills = requested_skill_names(vars0.pop("skills", None))

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..work_pools import off_loop
 from ..config import entity_iterations_ceiling
@@ -2049,6 +2049,14 @@ class VisitCloseTask(BaseModel):
     workflow: Optional[Dict[str, Any]] = Field(default=None)
     backlog_ref: Optional[str] = Field(default=None, max_length=500)
 
+    @field_validator("workflow")
+    @classmethod
+    def _workflow_inputs(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        # The stored inputs get the automation allow-list (entity_tasks.task_workflow, backlog 1411).
+        from ..entity_tasks import task_workflow
+
+        return task_workflow(value) if isinstance(value, dict) and value else value
+
 
 class VisitCloseRequest(BaseModel):
     closed_by: str = Field(
@@ -3870,12 +3878,12 @@ def _summon_core(
     # by construction — owners are never implied).
     participants: List[str] = [f"person:{caller_id}", home.entity_id]
 
-    # What only the gateway writes never comes from the caller: the same helper as /runs/start and
-    # /runs/schedule (`_runtime.agora_agent`, `entity`, `mentions`, the skills stamps, `_meta.repeat_of`
-    # and `_meta.mention`), so the three doors cannot drift (backlog 1411).
-    from .gateway import _apply_conversation_opt_in, _strip_client_host_stamps
+    # What only the gateway writes never comes from the caller: the same helpers as /runs/start and
+    # /runs/schedule (`_runtime.agora_agent`, `entity`, `mentions`, the skills stamps,
+    # `workflow_policy`, `_meta.repeat_of` and `_meta.mention`), so the three doors match (backlog 1411).
+    from .gateway import _apply_conversation_opt_in, _strip_client_host_stamps, _strip_client_workflow_policy
 
-    input_data: Dict[str, Any] = _strip_client_host_stamps(dict(req.input_data or {}))
+    input_data: Dict[str, Any] = _strip_client_host_stamps(_strip_client_workflow_policy(dict(req.input_data or {})))
     _apply_conversation_opt_in(input_data, req.conversation)
     # The client's workspace knobs get the same policy check as /runs/start
     # (400 when refused); the host then gives the run its workspace and the
@@ -6608,6 +6616,14 @@ class PostTaskRequest(BaseModel):
     brief: str = Field(default="", max_length=20000, description="Spec/DoR/DoD — structured handoff text")
     workflow: Optional[Dict[str, Any]] = Field(default=None, description="Optional workflow election target: {bundle_id, flow_id, inputs} (flow F1)")
     backlog_ref: Optional[str] = Field(default=None, max_length=500, description="Optional backlog item reference")
+
+    @field_validator("workflow")
+    @classmethod
+    def _workflow_inputs(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        # The stored inputs get the automation allow-list (entity_tasks.task_workflow, backlog 1411).
+        from ..entity_tasks import task_workflow
+
+        return task_workflow(value) if isinstance(value, dict) and value else value
 
 
 class PostTaskStatusRequest(BaseModel):

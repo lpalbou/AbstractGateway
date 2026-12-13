@@ -803,12 +803,7 @@ the event body reaches them as untrusted data. See [api.md](./api.md#triggers).
 ## What only the gateway writes in a run's inputs
 
 Some keys of a run's `input_data` decide what the run may do or who it speaks
-as, so only the gateway writes them. The three doors that start a run from a
-client's `input_data` (`POST /runs/start`, `POST /runs/schedule` and
-`POST /entities/{name}/summon`, including a queued summon) drop them through one
-helper (`routes/gateway.py: _strip_client_host_stamps`); a test lists the doors
-from the source and fails when a new one skips it
-(`tests/test_strip_client_host_stamps.py`):
+as, so only the gateway writes them.
 
 - `_runtime.agora_agent`: the agora alias whose key (`AGORA_API_KEY__<ALIAS>`)
   the agora tools use. A client copy would post as any alias this gateway holds
@@ -817,11 +812,31 @@ from the source and fails when a new one skips it
   minted by the entity and mention doors.
 - `_runtime.skills_block`, `_runtime.skills_resolution`: written by the
   gateway's trust-gated skills resolver (a `skills` list keeps only the names).
+- `_runtime.workflow_policy`: the gateway's signed grant for catalog workflows.
 
-The run starts without them and no error is returned. Automations keep an
-allow-list of the `_runtime` keys a client may set instead
-([automations.md](./automations.md)), so these never reach an automation's
-occurrences either.
+Where they are dropped:
+
+- **Every start.** The host's `start_run`, which every gateway start goes
+  through (the routes, the Telegram bridge, the backlog helpers, a seam
+  package), drops `_runtime.agora_agent`, `_runtime.entity` and the two skills
+  keys. The agora bridge and the entity doors write theirs after the start,
+  while the run is still parked.
+- **The three routes that take a client's `input_data`** (`POST /runs/start`,
+  `POST /runs/schedule`, `POST /entities/{name}/summon`, a queued summon
+  included) drop every key above before anything reads the input. A schedule
+  keeps its target's payload nested in the wrapper run, where the start's own
+  drop cannot see it.
+- **Tasks left with an entity** (`POST /entities/{name}/tasks`, a visit's
+  closing tasks) store `workflow.inputs` under the automation allow-list below.
+- **Automations** keep an allow-list of the `_runtime` keys a client may set
+  ([automations.md](./automations.md)), so none of these reaches an
+  occurrence from a client.
+
+The run starts without them and no error is returned
+(`tests/test_strip_client_host_stamps.py` reads back what each door stored).
+The drop is not retroactive: a `/runs/schedule` wrapper created before
+AbstractGateway's 1411 fix keeps the payload it captured, client keys included;
+cancel and recreate such a schedule to be sure.
 
 ## Workspaces: three levels
 

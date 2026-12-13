@@ -260,9 +260,10 @@ field existed answer `origin: null`. The run's `actor_id` stays `"gateway"`
 What only the gateway writes is dropped from the client's `input_data`, on `POST /runs/start`,
 `POST /runs/schedule` and `POST /entities/{name}/summon` alike: `_runtime.agora_agent` (the
 agora identity a run posts under), `_runtime.entity`, `_runtime.mentions`,
-`_runtime.skills_block`, `_runtime.skills_resolution`, `_meta.repeat_of` and `_meta.mention`;
-start and schedule also drop `_runtime.workflow_policy`.
-The run starts without them; no error is returned. See
+`_runtime.skills_block`, `_runtime.skills_resolution`, `_runtime.workflow_policy`,
+`_meta.repeat_of` and `_meta.mention`. The run starts without them; no error is returned. A task
+left with an entity (`POST /entities/{name}/tasks`, a visit's closing tasks) stores its
+`workflow.inputs` under the automation allow-list (422 when `inputs` is not an object). See
 [security.md](./security.md#what-only-the-gateway-writes-in-a-runs-inputs).
 
 `mentions` says who the message is for: a list of entity names or slugs, the composer's chips (never parsed from

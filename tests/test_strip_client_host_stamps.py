@@ -1,23 +1,20 @@
 """No client chooses the agora identity a run posts under (backlog 1411).
 
 `_runtime.agora_agent` names the alias whose key (`AGORA_API_KEY__<ALIAS>`) the agora tools
-use; AbstractRuntime stamps it on every agora tool call from the run's vars. Only the host
-writes it (the agora bridge's residents), so every door that starts a run from a client's
-`input_data` drops it through ONE helper, `_strip_client_host_stamps`:
+use; AbstractRuntime stamps it on every agora tool call from the run's vars. Only the host writes
+it (the agora bridge's residents, after the start), so:
 
-- `POST /runs/start`,
-- `POST /runs/schedule` (the captured payload every execution runs with),
-- `POST /entities/{name}/summon` (and the queued summon, which re-enters the same core).
+- `WorkflowBundleGatewayHost.start_run`, the one place every gateway start passes, drops it and
+  `_runtime.entity` (the entity doors stamp theirs after the start);
+- the three routes that take a client's `input_data` (`/runs/start`, `/runs/schedule` and the
+  entity summon, queued or not) drop it before anything else reads the input: a schedule's
+  payload rides nested in its wrapper run, where the funnel cannot see it;
+- a task left with an entity stores its `workflow.inputs` under the automation allow-list.
 
-The last test lists those doors from the source and fails when a new request model carries
-client `input_data`, or a function reading it does not call the helper.
+Each test reads back what was really stored.
 """
 
 from __future__ import annotations
-
-import ast
-from pathlib import Path
-from typing import Dict, Set
 
 import pytest
 
@@ -27,6 +24,7 @@ from test_gateway_live_delta_stream import HEADERS, _Ctl, _run_vars, gw  # noqa:
 pytestmark = pytest.mark.basic
 
 FORGED = "someone-else"
+FORGED_ENTITY = {"entity_id": "entity:castor", "sig": "f" * 64}
 
 
 def test_strip_drops_a_client_agora_alias_without_touching_the_request() -> None:
@@ -37,6 +35,20 @@ def test_strip_drops_a_client_agora_alias_without_touching_the_request() -> None
     _strip_client_host_stamps(data)
     assert data["_runtime"] == {"stream": True}
     assert runtime["agora_agent"] == FORGED, "the request's own object is not mutated"
+
+
+def test_host_start_run_drops_the_seat_and_the_entity_stamp_for_any_caller(gw) -> None:  # noqa: F811
+    """The funnel: a caller that is not one of the three routes (a bridge, a seam package)."""
+    from abstractgateway.service import get_gateway_service
+
+    _Ctl.reset(hold=False)
+    run_id = get_gateway_service().host.start_run(
+        flow_id="root", bundle_id="live", session_id="sess-funnel",
+        input_data={"prompt": "hi", "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "stream": False}},
+    )
+    runtime_ns = _run_vars(run_id).get("_runtime") or {}
+    assert "agora_agent" not in runtime_ns and "entity" not in runtime_ns
+    assert runtime_ns.get("stream") is False, "the other client keys still ride"
 
 
 def test_runs_start_drops_a_client_agora_alias(gw) -> None:  # noqa: F811
@@ -65,91 +77,67 @@ def test_runs_schedule_drops_a_client_agora_alias(gw) -> None:  # noqa: F811
     assert "agora_agent" not in (wrapper_vars.get("_runtime") or {})
 
 
-def test_entity_summon_drops_a_client_agora_alias(client) -> None:  # noqa: F811
-    from abstractgateway.service import get_gateway_service
-
+def _awake_castor(client) -> None:  # noqa: F811
     assert client.post("/api/gateway/entities", json={"name": "Castor", "spark": _spark()}).status_code == 201
     assert client.post("/api/gateway/entities/Castor/state", json={"state": "awake"}).status_code == 200
-    r = client.post("/api/gateway/entities/Castor/summon", json={
-        "prompt": "hello", "bundle_id": "min", "flow_id": "root",
-        "input_data": {"provider": "mock", "model": "mock-model",
-                       "_runtime": {"agora_agent": FORGED, "skills_block": "forged", "mentions": {"entities": []}}},
-    })
-    assert r.status_code == 200, r.text
-    run = get_gateway_service().host.run_store.load(r.json()["run_id"])
+
+
+_FORGED_SUMMON_INPUT = {
+    "provider": "mock", "model": "mock-model",
+    "_runtime": {"agora_agent": FORGED, "skills_block": "forged", "mentions": {"entities": []},
+                 "workflow_policy": {"sig": "forged"}},
+}
+
+
+def _assert_clean_summon_run(run_id: str) -> None:
+    from abstractgateway.service import get_gateway_service
+
+    run = get_gateway_service().host.run_store.load(run_id)
     runtime_ns = run.vars.get("_runtime") or {}
-    assert "agora_agent" not in runtime_ns
-    assert "skills_block" not in runtime_ns and "mentions" not in runtime_ns
+    for key in ("agora_agent", "skills_block", "mentions", "workflow_policy"):
+        assert key not in runtime_ns, key
     assert isinstance(runtime_ns.get("entity"), dict), "the door's own stamp is still written"
 
 
-# --- The door list -------------------------------------------------------------------------------
-
-SRC = Path(__file__).resolve().parents[1] / "src" / "abstractgateway"
-HELPER = "_strip_client_host_stamps"
-# Request models whose `input_data` a client fills, and the functions that turn it into a run.
-DOOR_MODELS = {"StartRunRequest", "ScheduleRunRequest", "SummonEntityRequest"}
-DOOR_FUNCTIONS = {"start_run", "start_scheduled_run", "_summon_core"}
-
-
-def _annotation_name(node: ast.AST | None) -> str:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return ""
+def test_entity_summon_drops_a_client_agora_alias(client) -> None:  # noqa: F811
+    _awake_castor(client)
+    r = client.post("/api/gateway/entities/Castor/summon", json={
+        "prompt": "hello", "bundle_id": "min", "flow_id": "root", "input_data": dict(_FORGED_SUMMON_INPUT),
+    })
+    assert r.status_code == 200, r.text
+    _assert_clean_summon_run(r.json()["run_id"])
 
 
-def _calls(fn: ast.AST, name: str) -> bool:
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call):
-            f = node.func
-            if (isinstance(f, ast.Name) and f.id == name) or (isinstance(f, ast.Attribute) and f.attr == name):
-                return True
-    return False
+def test_a_queued_summon_drops_a_client_agora_alias_at_admission(client) -> None:  # noqa: F811
+    from test_gateway_entity_queue import _expire_seat_ttl
+
+    _awake_castor(client)
+    held = client.post("/api/gateway/entities/Castor/summon", json={
+        "prompt": "first", "bundle_id": "min", "flow_id": "root", "input_data": {"provider": "mock", "model": "mock-model"},
+    })
+    assert held.status_code == 200, held.text
+    queued = client.post("/api/gateway/entities/Castor/summon", json={
+        "prompt": "second", "bundle_id": "min", "flow_id": "root", "queue": True, "input_data": dict(_FORGED_SUMMON_INPUT),
+    })
+    assert queued.status_code == 202, queued.text
+    _expire_seat_ttl(client)
+    polled = client.get(f"/api/gateway/entities/Castor/queue/{queued.json()['queue_id']}")
+    assert polled.status_code == 200 and polled.json()["state"] == "admitted", polled.text
+    _assert_clean_summon_run(polled.json()["run_id"])
 
 
-def scan_doors(src: Path) -> tuple[Set[str], Dict[str, bool]]:
-    """(classes declaring an `input_data` field, {function reading a door model's input_data: calls the helper})."""
-    models: Set[str] = set()
-    readers: Dict[str, bool] = {}
-    for path in sorted(src.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                for stmt in node.body:
-                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id == "input_data":
-                        models.add(node.name)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                args = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-                params = {a.arg for a in args if _annotation_name(a.annotation) in DOOR_MODELS}
-                reads = any(
-                    isinstance(n, ast.Attribute) and n.attr == "input_data"
-                    and isinstance(n.value, ast.Name) and n.value.id in params
-                    for n in ast.walk(node)
-                )
-                if params and reads:
-                    readers[f"{path.relative_to(src)}:{node.name}"] = _calls(node, HELPER)
-    return models, readers
+def test_a_task_stores_its_workflow_inputs_under_the_automation_allow_list(client) -> None:  # noqa: F811
+    _awake_castor(client)
+    r = client.post("/api/gateway/entities/Castor/tasks", json={
+        "title": "check the plan",
+        "workflow": {"bundle_id": "min", "flow_id": "root", "inputs": {
+            "prompt": "go", "_meta": {"origin": "forged"},
+            "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "tool_policy": {}, "model": "m"}}},
+    })
+    assert r.status_code == 200, r.text
+    inputs = r.json()["task"]["workflow"]["inputs"]
+    assert inputs == {"prompt": "go", "_runtime": {"model": "m"}}
 
-
-def test_every_door_that_starts_a_run_from_client_input_goes_through_the_helper() -> None:
-    models, readers = scan_doors(SRC)
-    assert models == DOOR_MODELS, (
-        f"request models carrying client input_data changed: {sorted(models ^ DOOR_MODELS)}; "
-        f"a new door must strip host stamps with {HELPER} and be listed here"
-    )
-    assert {k.rsplit(":", 1)[1] for k in readers} == DOOR_FUNCTIONS, sorted(readers)
-    missing = sorted(k for k, ok in readers.items() if not ok)
-    assert not missing, f"these doors read client input_data without {HELPER}: {missing}"
-
-
-def test_the_door_scan_goes_red_when_a_door_skips_the_helper(tmp_path: Path) -> None:
-    (tmp_path / "doors.py").write_text(
-        "class SummonEntityRequest:\n    input_data: dict\n\n"
-        "def _summon_core(name, req: 'SummonEntityRequest'):\n    return dict(req.input_data or {})\n",
-        encoding="utf-8",
-    )
-    models, readers = scan_doors(tmp_path)
-    assert models == {"SummonEntityRequest"}
-    assert readers == {"doors.py:_summon_core": False}
+    bad = client.post("/api/gateway/entities/Castor/tasks", json={
+        "title": "x", "workflow": {"bundle_id": "min", "flow_id": "root", "inputs": "not an object"}})
+    assert bad.status_code == 422, bad.text

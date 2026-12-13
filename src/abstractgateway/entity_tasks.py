@@ -95,6 +95,27 @@ def _append_event(home_dir: Any, event: Dict[str, Any]) -> None:
                 pass
 
 
+def task_workflow(workflow: Dict[str, Any]) -> Dict[str, Any]:
+    """A task's workflow election `{bundle_id, flow_id, inputs}` as stored: `inputs` are the run's
+    client inputs, so they get an automation target's allow-list (`automation_defaults.py`,
+    backlog 1411): server-owned keys (`_meta`, the read-only mount, `_gateway_workspace`) and every
+    `_runtime` key outside `CLIENT_RUNTIME_KEYS` (the agora seat, an entity stamp, a tool policy)
+    are dropped. `inputs` that are not an object are refused (ValueError)."""
+    import copy
+
+    from .automation_defaults import strip_server_owned_input
+
+    out = dict(workflow)
+    if "inputs" in out:
+        inputs = out["inputs"]
+        if not isinstance(inputs, dict):
+            raise ValueError("workflow.inputs must be an object")
+        inputs = copy.deepcopy(inputs)
+        strip_server_owned_input(inputs)
+        out["inputs"] = inputs
+    return out
+
+
 def append_task(
     home_dir: Any,
     *,
@@ -131,7 +152,7 @@ def append_task(
         "by": str(by or "").strip() or origin2,
     }
     if isinstance(workflow, dict) and workflow:
-        event["workflow"] = dict(workflow)
+        event["workflow"] = task_workflow(workflow)
     if isinstance(backlog_ref, str) and backlog_ref.strip():
         event["backlog_ref"] = backlog_ref.strip()
     _append_event(home_dir, event)
