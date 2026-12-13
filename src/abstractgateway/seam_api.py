@@ -351,7 +351,8 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
     is about what the tools will do, not about the request that produced it. Exactly the assigned folder means: the
     root is `definition["workspace_root"]`; the access mode is `workspace_only`, or `workspace_or_allowed` with no
     allowed folder but the root (`all_except_ignored` never); no read-only mount; no writable exception or built-in
-    allowance outside the root; the assigned folder not reached through a link. Refused folders and the built-in denies
+    allowance outside the root; the assigned folder not reached through a link. Folders are compared by
+    AbstractRuntime's `utils.workspace_paths.real_folder_inside` (links and `..` followed, identity on disk). Refused folders and the built-in denies
     only narrow, and the root may be read-only. And when the occurrence may use a command tool (its tool ceiling names
     one, or it has none), the host's command sandbox must confine this posture: on a gateway started with
     --unsandboxed-commands and no such sandbox, the answer is that reason."""
@@ -366,19 +367,20 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
         return f"the occurrence's workspace cannot be read: {e}"
     if scope is None:
         return "the occurrence has no workspace_root"
-    import os
+    from abstractruntime.utils.workspace_paths import real_folder_inside
 
-    literal = Path(os.path.abspath(Path(assigned_raw).expanduser()))
-    assigned = literal.resolve()
-    if assigned != literal:
-        # The real folder must be the folder named: a link anywhere on the way would confine nothing.
-        return f"the automation's assigned folder {str(literal)!r} is reached through a link (it is {str(assigned)!r})"
-    root = Path(scope.root).resolve()
-    if root != assigned:
-        return f"the occurrence works in {str(root)!r}, not in the automation's assigned folder {str(assigned)!r}"
+    def same_folder(a: Any, b: Any) -> bool:
+        return real_folder_inside(a, b) and real_folder_inside(b, a)
+
+    literal = Path(assigned_raw).expanduser()
+    if literal.is_symlink() or not real_folder_inside(literal, literal.parent):
+        # The real folder must be where it is named: a link standing in for it would confine nothing.
+        return f"the automation's assigned folder {str(literal)!r} is reached through a link, or does not exist"
+    if not same_folder(scope.root, literal):
+        return f"the occurrence works in {str(scope.root)!r}, not in the automation's assigned folder {str(literal)!r}"
 
     def outside(paths: Any) -> List[str]:
-        return [str(p) for p in paths if Path(str(p)).resolve() != assigned]
+        return [str(p) for p in paths if not same_folder(p, literal)]
 
     if scope.access_mode == "all_except_ignored":
         return "the occurrence's access mode is all_except_ignored (every folder except the refused ones)"
