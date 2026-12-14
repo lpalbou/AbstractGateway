@@ -151,6 +151,9 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     ("PUT", "/api/gateway/office/floors/{floor}/power"),
     ("PUT", "/api/gateway/office/power"),
     ("PUT", "/api/gateway/office/rooms/{room}/floor"),
+    # Stopping one seat's turn in flight in the CALLER's own room (room package room-reads.md section 8): the seam's
+    # `stop_current` on that seat's automation, as the person's act; another account's room is 404.
+    ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/stop"),
     # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
     # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
     ("POST", "/api/gateway/office/rooms/{room}/preview"),
