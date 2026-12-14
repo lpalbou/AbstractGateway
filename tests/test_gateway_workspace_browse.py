@@ -428,7 +428,7 @@ def test_builtin_deny_is_prefixes_and_the_prompt_is_stable_while_the_data_folder
         second = _start(client, h, workspace_access_mode="workspace_or_allowed",
                         workspace_ignored_paths=str(tmp_path / "operator-said-no"))
 
-        v1, v2 = rs.load(first).vars, rs.load(second).vars
+        v1, v2 = ({k: x for k, x in dict(r.vars).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")} for r in (rs.load(first), rs.load(second)))  # finished runs: command tmp gone, no runtime declares the parent here
         own = Path(v1["workspace_root"])
         assert own.parent.parent == data and v2["workspace_root"] == v1["workspace_root"], "one session, one folder"
         assert v1["workspace_builtin_deny_prefixes"] == v2["workspace_builtin_deny_prefixes"]
@@ -455,7 +455,7 @@ def test_builtin_deny_is_prefixes_and_the_prompt_is_stable_while_the_data_folder
         # everything in it by the host rule (not merely by the workspace bound).
         _list_folders(client, h, tmp_path)
         wide = _start(client, h, workspace_root=str(tmp_path))
-        vw = rs.load(wide).vars
+        vw = {k: x for k, x in dict(rs.load(wide).vars).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")}  # finished runs: command tmp gone, no runtime declares the parent here
         assert "workspace_builtin_allow" not in vw
         wide_scope = WorkspaceScope.from_input_data(vw)
         for denied in (data / "run_extra_3.json", other_ws / "secret.txt", data / "auth"):

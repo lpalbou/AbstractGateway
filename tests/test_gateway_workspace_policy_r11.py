@@ -344,7 +344,7 @@ def test_run_start_follows_the_posture(f: dict) -> None:
 def _scope(vars0: dict):
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
 
-    return WorkspaceScope.from_input_data(vars0)
+    return WorkspaceScope.from_input_data({k: x for k, x in dict(vars0).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")})  # no runtime declares the command folder parent here
 
 
 def _write(scope, path: Path) -> None:
