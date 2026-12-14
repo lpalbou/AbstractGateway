@@ -825,6 +825,8 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         "max_message_chars": (20_000, 1_000, 1_000_000), "max_material_chars": (200_000, 0, 10_000_000),
         "max_seat_turns_in_flight": (0, 0, 64), "snapshot_max_files": (5000, 10, 1_000_000),
         "snapshot_max_bytes": (104_857_600, 1_048_576, 10_737_418_240),
+        "brownout_min_failures": (3, 1, 1000), "brownout_min_failure_percent": (20, 1, 100),
+        "brownout_retry_after_s": (30, 1, 86_400),
     }
     assert {n: (d, lo, hi) for n, (_m, d, lo, hi) in OFFICE_SETTINGS.items()} == expected
     with TestClient(app) as c:
@@ -833,7 +835,7 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         for name, (default, _lo, _hi) in expected.items():
             assert plane.admin_setting(name) == default, name
         for wrong in ("not_a_setting", "office.max_rooms_per_account"):
-            with pytest.raises(seam_api.SeamError, match="ask for the bare name, one of max_material_chars") as e_name:
+            with pytest.raises(seam_api.SeamError, match="ask for the bare name, one of brownout_min_failure_percent") as e_name:
                 plane.admin_setting(wrong)
             assert e_name.value.reason_code == "unknown_setting"
 
@@ -847,6 +849,11 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
             assert r.status_code in (400, 422), (bad, r.text)
             assert "max_rooms_per_account" in r.text and "nothing was saved" in r.text
         assert plane.admin_setting("max_rooms_per_account") == 3, "a refused value changes nothing"
+        for name, bad in (("brownout_min_failure_percent", 101), ("brownout_retry_after_s", 0), ("brownout_min_failures", 0)):
+            r = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": bad})
+            assert r.status_code in (400, 422) and name in r.text, (name, r.text)
+        ok = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.brownout_min_failure_percent": 50})
+        assert ok.status_code == 200 and plane.admin_setting("brownout_min_failure_percent") == 50
         unknown = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_coffee": 1})
         assert unknown.status_code in (400, 422) and "unknown setting" in unknown.text
         cleared = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": None})

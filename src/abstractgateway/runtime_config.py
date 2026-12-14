@@ -2215,6 +2215,11 @@ OFFICE_SETTINGS: Dict[str, Tuple[str, int, int, int]] = {
     "max_seat_turns_in_flight": ("seat turns that may run or wait to be admitted at once per account (0: the plane's tick workers minus one; never above that)", 0, 0, 64),
     "snapshot_max_files": ("the most files a delivery's snapshot may hold", 5000, 10, 1_000_000),
     "snapshot_max_bytes": ("the most bytes a delivery's snapshot may hold", 104_857_600, 1_048_576, 10_737_418_240),
+    # The office's threshold for calling a model service "too small" (brownout) from the counts the gateway serves
+    # (`seam_api.GatewayPlane.model_service_load`): the gateway counts, the office names the threshold.
+    "brownout_min_failures": ("rate-limited, server-error or timed-out model calls within the window that make a room call its model service too small", 3, 1, 1000),
+    "brownout_min_failure_percent": ("the share of a window's model calls, in percent, that failed that way and makes a room call its model service too small", 20, 1, 100),
+    "brownout_retry_after_s": ("a wait the model service asked for (Retry-After), in seconds, from which a room calls it too small", 30, 1, 86_400),
 }
 OFFICE_SETTING_PREFIX = "office."
 
