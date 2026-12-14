@@ -623,6 +623,13 @@ class RequestPlane(GatewayPlane):
         automation keeps its history and can be unarchived)."""
         return self._command(automation_id, command_id, "automation.archive", {})
 
+    def unarchive_automation(self, automation_id: str, *, command_id: str) -> Dict[str, Any]:
+        """`automation.unarchive` for one of the CALLER's own automations: clears its archive and brings it back PAUSED
+        (the runtime's own command, `automations/commands.py`); the caller then gives it a trigger again and resumes it.
+        Idempotent on `command_id`; 404 for an automation that is not the caller's, 409 `invalid_state` for one that is
+        not archived."""
+        return self._command(automation_id, command_id, "automation.unarchive", {})
+
     # --- attachments the caller handed in (contract section 3b) ---------------------------------
 
     def open_preview(self, files: Any, *, entry: str, label: str = "", web: bool = False) -> Dict[str, Any]:

@@ -510,7 +510,7 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         person = seam_api.RequestPlane(svc, local_admin_principal(), source_ids=("webhook.received",))
         assert background.data_dir.is_dir() and background.user and background.tenant
         for name in ("create_connection", "update_connection", "delete_connection", "create_automation", "revise_automation",
-                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "open_attachment", "open_preview",
+                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "unarchive_automation", "open_attachment", "open_preview",
                      "max_attachment_bytes", "start_run", "runtime", "host"):
             assert not hasattr(background, name), f"the background plane must not offer {name}"
         for name in ("start_run", "runtime", "host"):
@@ -599,6 +599,20 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         assert person.archive_automation(aid, command_id="a1")["accepted"] is True
         wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "archived" or None, timeout_s=30)
         assert person.archive_automation(aid, command_id="a2")["accepted"] is True, "an archived one is not refused at the door"
+        # Restoring: the runtime's unarchive brings it back PAUSED; the same command id again answers once.
+        first = person.unarchive_automation(aid, command_id="u1")
+        assert first["accepted"] is True, first
+        wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "paused" or None, timeout_s=30)
+        again = person.unarchive_automation(aid, command_id="u1")
+        assert (again["duplicate"], again["seq"]) == (True, first["seq"]), again
+        with pytest.raises(seam_api.SeamError) as e_live:
+            person.unarchive_automation(aid, command_id="u2")
+        assert (e_live.value.status, e_live.value.reason_code) == (409, "invalid_state"), "not archived any more"
+        with pytest.raises(seam_api.SeamError) as e_none:
+            person.unarchive_automation("not-an-automation", command_id="u3")
+        assert e_none.value.status == 404
+        assert person.archive_automation(aid, command_id="a3")["accepted"] is True
+        wait_until(lambda: background.get_automation(aid)["summary"].get("status") == "archived" or None, timeout_s=30)
         assert person.delete_connection(cid) == {"deleted": True, "connection_id": cid}
         assert background.get_connection(cid) is None
         with pytest.raises(seam_api.SeamError) as e3:
