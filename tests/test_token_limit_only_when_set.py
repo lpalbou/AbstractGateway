@@ -108,10 +108,17 @@ def _latest(bundle_id: str) -> tuple[str, str]:
 
 
 def _finished(store, run_id: str):
+    """The run once it ended, or once it waits on something other than its own child runs. An agent's run waits on
+    its agent child (`subworkflow:<child>`) while the child calls the model: that is the run still going, not an end
+    (taking it for one failed this test whenever the provider answered slower than the first poll, as under a full
+    suite's load)."""
     deadline = time.time() + 40
     while time.time() < deadline:
         run = store.load(run_id)
-        if str(getattr(run.status, "value", run.status)) in ("completed", "failed", "cancelled", "waiting"):
+        status = str(getattr(run.status, "value", run.status))
+        waiting = getattr(run, "waiting", None)
+        on_child = status == "waiting" and str(getattr(waiting, "wait_key", "") or "").startswith("subworkflow:")
+        if status in ("completed", "failed", "cancelled") or (status == "waiting" and not on_child):
             return run
         time.sleep(0.1)
     raise AssertionError(f"run {run_id} did not finish")
