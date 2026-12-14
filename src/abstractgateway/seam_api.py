@@ -211,6 +211,49 @@ class GatewayPlane:
             run = store.load(parent) if parent else None
         raise SeamError(404, "run_not_found", f"no run {run_id!r} of the office's automations on this plane")
 
+    def model_services(self) -> List[Dict[str, Any]]:
+        """The model endpoints this plane's office runs are parked on because they did not answer (contract
+        `model-service-health.md`): one row per endpoint, `{wait_key, provider, base_url, models, reachable: False,
+        since, cause, detail, errno, attempt, runs, probe}`, `since` the earliest park, `runs` the parked runs (each
+        a run of one of the office's automations), `probe` what the gateway's endpoint prober knows (`probed`: the
+        endpoint has an address it can try; `checked_at`, `answered`, `last_error`, `next_probe_at`). An endpoint
+        that is absent is not known to be down; nothing here measures load (dim is not served yet)."""
+        from .endpoint_prober import WAIT_PREFIX
+
+        prober = getattr(getattr(self._service, "runner", None), "endpoint_prober", None)
+        probe_state = prober.state() if prober is not None else {}
+        rows: Dict[str, Dict[str, Any]] = {}
+        from abstractruntime.core.models import RunStatus, WaitReason
+
+        store = self._service.host.run_store
+        for run in store.list_runs(status=RunStatus.WAITING, wait_reason=WaitReason.EVENT, limit=10_000) or []:
+            waiting = getattr(run, "waiting", None)
+            key = str(getattr(waiting, "wait_key", "") or "")
+            if not key.startswith(WAIT_PREFIX):
+                continue
+            try:
+                self._require_office_run(str(run.run_id))
+            except SeamError:
+                continue
+            d = dict(getattr(waiting, "details", None) or {})
+            row = rows.setdefault(key, {
+                "wait_key": key, "provider": d.get("provider"), "base_url": d.get("base_url"), "models": [],
+                "reachable": False, "since": d.get("since"), "cause": d.get("cause"), "detail": d.get("detail"),
+                "errno": d.get("errno"), "attempt": d.get("attempt"), "runs": [],
+                "probe": {k: (probe_state.get(key) or {}).get(k) for k in ("probed", "checked_at", "answered", "last_error", "next_probe_at")},
+            })
+            row["runs"].append(str(run.run_id))
+            since = d.get("since")
+            if isinstance(since, str) and (row["since"] is None or since < str(row["since"])):
+                row["since"] = since
+            if isinstance(d.get("attempt"), int) and d["attempt"] > int(row["attempt"] or 0):
+                row.update(attempt=d["attempt"], cause=d.get("cause"), detail=d.get("detail"), errno=d.get("errno"))
+            runtime_ns = (run.vars or {}).get("_runtime") if isinstance(getattr(run, "vars", None), dict) else None
+            model = runtime_ns.get("model") if isinstance(runtime_ns, dict) else None
+            if isinstance(model, str) and model and model not in row["models"]:
+                row["models"].append(model)
+        return sorted(rows.values(), key=lambda r: str(r["since"] or ""))
+
     def run_warnings(self, run_id: str) -> List[str]:
         """The `flow_warnings` of a run of an office automation and of its sub-runs, as `GET /runs/{id}` shows each
         (non-empty strings, in order: the run first, then its sub-runs). This is where AbstractRuntime records

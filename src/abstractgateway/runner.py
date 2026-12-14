@@ -341,6 +341,9 @@ class GatewayRunner:
         self._enable = bool(enable)
 
         self._command_store: CommandStore = command_store or JsonlCommandStore(self._base_dir)
+        from .endpoint_prober import EndpointProber
+
+        self._endpoint_prober = EndpointProber(run_store=lambda: self.run_store, command_store=self._command_store, nudge=self.nudge)
         self._cursor_store: CommandCursorStore = cursor_store or JsonFileCommandCursorStore(
             self._base_dir / "commands_cursor.json"
         )
@@ -758,6 +761,11 @@ class GatewayRunner:
     def command_store(self) -> CommandStore:
         return self._command_store
 
+    @property
+    def endpoint_prober(self) -> Any:
+        """The plane's endpoint prober (endpoint_prober.py): its `state()` per endpoint runs are parked on."""
+        return self._endpoint_prober
+
     def nudge(self, run_id: Optional[str] = None) -> None:
         """Tell the runner something changed (a run started/resumed through
         the HTTP surface): the next pass runs WITHOUT waiting out the poll
@@ -816,6 +824,8 @@ class GatewayRunner:
         # stops, e.g. invalidate_gateway_service_for_runtime).
         self._thread = threading.Thread(target=self._run, name="abstractgateway-runner", daemon=True)
         self._thread.start()
+        # Runs parked on an unreachable model endpoint resume when it answers again (endpoint_prober.py).
+        self._endpoint_prober.start()
         # Host pause (tray/console, 2026-09-05): a resume must reschedule
         # promptly — the scan gate would otherwise wait for a fingerprint
         # probe or a deadline before noticing the runs it skipped.
@@ -1021,6 +1031,7 @@ class GatewayRunner:
             self._stopped_deliberately = True
         self._stop.set()
         self._wake.set()  # the loop sleeps on _wake; stop must not wait it out
+        self._endpoint_prober.stop()
         self._unsubscribe_ledger()
         if self._thread is not None:
             self._thread.join(timeout=timeout_s)

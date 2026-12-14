@@ -169,6 +169,16 @@ browser on this computer from one elsewhere on the network
   store the scheduling pass sleeps until the earliest wait deadline, which it
   asks the run store for (`next_wait_deadline`, every waiting run), so a wake
   parked behind hundreds of automations still fires on time.
+- **Endpoint prober** (`src/abstractgateway/endpoint_prober.py`, one per runner, its own thread): a model call whose
+  endpoint did not answer (off, asleep, a network gone) parks its run on the event wait
+  `endpoint_unreachable:<base_url>` (AbstractRuntime). Every 5 s the prober lists those runs and, for each endpoint with
+  an `http(s)://host[:port]` address, opens one TCP connection to that host and port and closes it: nothing is sent (no
+  request, header, key or token), and it is the address the parked call itself was connecting to. An endpoint that
+  still does not answer is tried again after 5 s, 10 s, 20 s ... at most every 5 minutes; at most 32 endpoints per
+  pass. When it answers, each run parked on that key gets a `resume` command (empty payload: the runtime re-issues the
+  call), once per park. An endpoint named by a provider only has no address to try: its runs stay parked until resumed
+  by hand. `runner.endpoint_prober.state()` and `seam_api.GatewayPlane.model_services()` (an office's view of its own
+  runs) report it.
 - **Per-user event stream** (`src/abstractgateway/events_stream.py`, backlog
   1046): one ordered, durable stream per person, `user:<tenant>:<user>`, in
   the plane's data folder (`<data dir>/events/users/<sha256>/`, the runtime's
