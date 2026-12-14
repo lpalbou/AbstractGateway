@@ -360,11 +360,6 @@ _EXPLICIT: Tuple[EnvVarSpec, ...] = (
                "apps_manager Node.js lookup"),
     _spec("APPDATA", DEPLOYMENT, owner="desktop-session", scope="process",
           note="per-user directory read, Windows (default ~/AppData/Roaming); os_service legacy Startup shortcut"),
-    _spec("PATH", DEPLOYMENT, owner="desktop-session", scope="process",
-          note="program search path: host_programs resolves the host's own programs from it (system folders first, "
-               "never a folder the gateway's user can write); a run's commands get it rebuilt (command_sandbox)"),
-    _spec("PATHEXT", DEPLOYMENT, owner="desktop-session", scope="process",
-          note="Windows program extensions, read by host_programs to find a program by name"),
     # Foreign singles.
     _spec("OPENAI_BASE_URL", FOREIGN, owner="core", note="provider base url; core owns execution"),
     _spec("ANTHROPIC_BASE_URL", FOREIGN, owner="core"),

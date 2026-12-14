@@ -33,10 +33,10 @@ def _user_writable(path: str) -> bool:
 
 def _candidates(name: str) -> List[str]:
     dirs: List[str] = list(_SYSTEM_DIRS_POSIX) if os.name != "nt" else []
-    for d in str(os.environ.get("PATH", "")).split(os.pathsep):
+    for d in os.get_exec_path():
         if d and os.path.isabs(d) and d not in dirs:
             dirs.append(d)
-    exts = [""] if os.name != "nt" else [e.lower() for e in str(os.environ.get("PATHEXT", ".EXE;.CMD;.BAT")).split(";") if e]
+    exts = [""] if os.name != "nt" else [".exe", ".cmd", ".bat", ".com"]
     out: List[str] = []
     for d in dirs:
         for ext in exts:
@@ -81,7 +81,7 @@ def writable_program_folders() -> List[str]:
 
     home = os.path.realpath(os.path.expanduser("~"))
     out: List[str] = []
-    for d in str(os.environ.get("PATH", "")).split(os.pathsep):
+    for d in os.get_exec_path():
         if not d or not os.path.isabs(d) or not os.path.isdir(d):
             continue
         real = os.path.realpath(d)
