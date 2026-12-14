@@ -788,11 +788,14 @@ def allocate_port(
 
 def _scrubbed_child_env(base: Dict[str, str]) -> Dict[str, str]:
     """The app servers need no gateway secret: they sign in with a browser
-    session. Drop tokens, secrets and provider keys from their environment."""
+    session. Drop tokens, secrets and provider keys from their environment,
+    and the agora bridge's keys (`AGORA_API_KEY`, `AGORA_API_KEY__<ALIAS>`):
+    no app reads them (Continuum's hub proxy reads its own
+    `ABSTRACTCONTINUUM_HUB_*` and `AGORA_HUB_URL`, which stay)."""
     out: Dict[str, str] = {}
     for k, v in base.items():
         ku = k.upper()
-        if ku.startswith("ABSTRACTGATEWAY_") or ku.startswith("ABSTRACTCORE_"):
+        if ku.startswith("ABSTRACTGATEWAY_") or ku.startswith("ABSTRACTCORE_") or ku.startswith("AGORA_API_KEY"):
             continue
         if any(ku.endswith(s) for s in ("_TOKEN", "_SECRET", "_API_KEY", "_PASSWORD", "_KEY")):
             continue

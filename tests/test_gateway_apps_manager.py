@@ -642,6 +642,18 @@ def test_child_env_scrub() -> None:
     assert env == {"PATH": "/bin", "HOME": "/h"}
 
 
+def test_child_env_scrub_drops_the_agora_bridges_keys_and_keeps_what_apps_read() -> None:
+    """The apps are the gateway's own children with their own rule: no app reads the bridge's agora keys (up to
+    0.30.0 `AGORA_API_KEY__<ALIAS>` passed the name-pattern scrub); what the apps do read stays."""
+    env = am._scrubbed_child_env({
+        "PATH": "/bin", "AGORA_API_KEY": "a", "AGORA_API_KEY__ALICE": "b", "agora_api_key__bob": "c",
+        "AGORA_HUB_URL": "http://hub", "ABSTRACTCONTINUUM_HUB_URL": "http://hub", "ABSTRACTOBSERVER_GATEWAY_DIR": "/g",
+        "ABSTRACTCODE_TRUST_PROXY_HEADERS": "1",
+    })
+    assert env == {"PATH": "/bin", "AGORA_HUB_URL": "http://hub", "ABSTRACTCONTINUUM_HUB_URL": "http://hub",
+                   "ABSTRACTOBSERVER_GATEWAY_DIR": "/g", "ABSTRACTCODE_TRUST_PROXY_HEADERS": "1"}
+
+
 # ---------------------------------------------------------------------------
 # Handover codes
 # ---------------------------------------------------------------------------

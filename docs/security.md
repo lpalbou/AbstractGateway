@@ -1231,7 +1231,8 @@ no longer see it: add the variable to `command_env_allow`.
 The gateway's own children keep their own rules, since they run the gateway's
 code or software an administrator installed, not a run's command:
 - the apps it launches: `apps_manager._scrubbed_child_env`, the name-pattern
-  scrub above;
+  scrub above, plus the agora bridge's `AGORA_API_KEY*` keys, which no app
+  reads;
 - the model host, which needs the provider keys;
 - MCP servers, which get exactly the environment their registry entry names;
 - the maintenance runners.

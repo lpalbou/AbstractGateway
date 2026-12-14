@@ -17,6 +17,7 @@
   through a prefix: `ABSTRACT*`, `AGORA_API_KEY*`, `*_API_KEY`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`. **If a workflow's
   commands relied on an inherited variable** (a proxy, `SSL_CERT_FILE`, a registry or GitHub token), they no longer
   see it: an administrator adds it to `command_env_allow`. The gateway's own children keep their own rules: the apps
-  it launches (`apps_manager._scrubbed_child_env`, unchanged), the model host, MCP servers (exactly the environment
+  it launches (`apps_manager._scrubbed_child_env`, the name-pattern scrub, which now also drops the bridge's
+  `AGORA_API_KEY*` keys: no app reads them, and up to 0.30.0 they reached every app and the terminal apps it opens), the model host, MCP servers (exactly the environment
   their registry entry names) and the maintenance runners. `docs/security.md` also states that nothing filters a
   command's network access, sandboxed or not.
