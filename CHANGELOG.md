@@ -21,10 +21,11 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
   list after every restart, and every list for a conversation still open, did it all again (measured on test
   data: 24 s for 30 conversations with 5,536 sub-runs; 8 s inside a page load for 12 of them). Sub-runs are now
   named by the run store's index and each ledger's counters are kept beside it (AbstractRuntime), extended only
-  by what was appended. The gateway's boot brings them up to date on a background thread of its own, after
-  the run indexes (it never delays another account's runner and ends at shutdown), so the first list after an
-  update reads them (the same 12 conversations: 0.3 s). The first start on this version counts every existing
-  ledger once, in the background.
+  by what was appended. The gateway's boot brings them up to date in a separate process at a lower priority,
+  after the run indexes (measured on a thread of the gateway's own process, the first page load after the
+  upgrade took 24 s instead of 1.7 s: every request waited its turn for the interpreter lock behind the
+  parsing), so the first list after an update reads them. The first start on this version counts every
+  existing ledger once, in that process; it is ended at shutdown and never delays another account's runner.
 
 ### Fixed
 

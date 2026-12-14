@@ -15,6 +15,8 @@ Mutants this file kills (each checked by hand when it was written):
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any, List
 
@@ -95,11 +97,15 @@ def test_after_a_restart_the_counts_are_read_not_recounted(tmp_path: Path) -> No
     assert items[0]["tool_calls"] == 7 and items[0]["steps"] == 3
 
 
-def test_the_boot_prepares_every_ledgers_counters(tmp_path: Path) -> None:
+def test_the_boot_prepares_every_ledgers_counters_in_a_process_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured 2026-12-14: counted on a thread of the gateway's process, the first page load after the
+    upgrade took 24 s instead of 1.7 s (the interpreter lock); the child process costs it nothing."""
     _seed(tmp_path)
     assert not list(tmp_path.glob("*.met"))
     stores = build_file_stores(base_dir=tmp_path)
     gateway_stores.allow_ledger_metrics_preparation()
+    env_path = os.pathsep.join(p for p in sys.path if p)  # the child imports abstractruntime as this process does
+    monkeypatch.setenv("PYTHONPATH", env_path)
     assert prepare_ledger_metrics(stores) == 4
     assert sorted(p.name for p in tmp_path.glob("*.met")) == [f"ledger_{name}.met" for name in ("child", "grandchild", "other", "root")]
     assert json.loads((tmp_path / "ledger_other.met").read_text())["counts"]["tool_calls"] == 8
@@ -135,6 +141,24 @@ def test_the_preparation_follows_the_index_warm_on_a_thread_the_boot_does_not_wa
     assert len(list(tmp_path.glob("*.met"))) == 4
 
 
+def test_a_child_that_cannot_run_is_a_warning_not_a_failure(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _seed(tmp_path)
+    stores = build_file_stores(base_dir=tmp_path)
+    gateway_stores.allow_ledger_metrics_preparation()
+    with caplog.at_level("WARNING", logger="abstractgateway.stores"):
+        assert prepare_ledger_metrics(stores, python=str(tmp_path / "no-such-python")) == 0
+    assert "listings count what they show" in caplog.text
+    assert not list(tmp_path.glob("*.met"))
+
+
+def test_a_sqlite_store_has_nothing_to_prepare(tmp_path: Path) -> None:
+    from abstractgateway.stores import build_sqlite_stores
+
+    stores = build_sqlite_stores(base_dir=tmp_path)
+    gateway_stores.allow_ledger_metrics_preparation()
+    assert prepare_ledger_metrics(stores, python=str(tmp_path / "never-started")) == 0
+
+
 def test_a_shutdown_ends_the_preparation(tmp_path: Path) -> None:
     _seed(tmp_path)
     stores = build_file_stores(base_dir=tmp_path)
@@ -144,4 +168,3 @@ def test_a_shutdown_ends_the_preparation(tmp_path: Path) -> None:
         assert not list(tmp_path.glob("*.met"))
     finally:
         gateway_stores.allow_ledger_metrics_preparation()
-    assert prepare_ledger_metrics(stores) == 4

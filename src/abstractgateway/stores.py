@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -146,41 +150,100 @@ def warm_json_run_store(stores: GatewayStores) -> None:
 
 # Set when the gateway shuts down: a preparation still counting ends at its next ledger.
 _ledger_metrics_stop = threading.Event()
+_ledger_metrics_child: "Optional[subprocess.Popen[bytes]]" = None
+_ledger_metrics_lock = threading.Lock()
+
+# The child that brings the counters up to date (`prepare_ledger_metrics`): the data dir as its one argument,
+# a lower priority (the model host child does the same), the count on its last line of output.
+LEDGER_COUNTERS_CHILD = (
+    "import os, sys\n"
+    "if hasattr(os, 'nice'):\n"
+    "    os.nice(10)\n"
+    "from abstractruntime.storage.json_files import JsonlLedgerStore\n"
+    "print(JsonlLedgerStore(sys.argv[1]).prepare_metrics(), flush=True)\n"
+)
 
 
-def prepare_ledger_metrics(stores: GatewayStores) -> int:
-    """Bring every ledger's counters up to date; returns how many ledgers were looked at.
+def _jsonl_ledger_dir(stores: GatewayStores) -> Optional[Path]:
+    """The folder of a file-backed ledger store (through the wrappers); None for another store (SQLite
+    computes its counters in SQL: nothing to prepare)."""
+    from abstractruntime import JsonlLedgerStore
+
+    store: Any = stores.ledger_store
+    while store is not None and not isinstance(store, JsonlLedgerStore):
+        store = getattr(store, "_inner", None)
+    return Path(store._base) if store is not None else None  # noqa: SLF001 - the store's own folder
+
+
+def prepare_ledger_metrics(stores: GatewayStores, *, python: Optional[str] = None) -> int:
+    """Bring every ledger's counters up to date, in a process of its own; returns how many ledgers it looked at
+    (0 when there was nothing to do, the gateway is stopping, or the child failed).
 
     The conversation list shows each conversation's steps, tool calls and tokens, which the file store keeps
     beside each ledger. Done at the service's boot, the first list after a start reads them; left to that
     list, it would count every ledger that changed while the gateway was stopped, and after an upgrade to
-    this version every ledger there is. A store without prepared counters (SQLite computes them in SQL) has
-    nothing to do."""
-    prepare = getattr(stores.ledger_store, "prepare_metrics", None)
-    if not callable(prepare):
+    this version every ledger there is.
+
+    A SEPARATE PROCESS, at a lower priority (measured 2026-12-14 with the counting on a thread of this process:
+    the first page load after the upgrade took 24 s instead of 1.7 s, every request waiting its turn for the
+    interpreter lock behind the parsing; in a child process the parsing costs this process nothing). The
+    counters it writes are read from disk by this process's store when a listing asks for them."""
+    global _ledger_metrics_child
+    base = _jsonl_ledger_dir(stores)
+    if base is None or _ledger_metrics_stop.is_set():
         return 0
     started = time.perf_counter()
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        seen = int(prepare(should_stop=_ledger_metrics_stop.is_set) or 0)
-    except Exception:  # noqa: BLE001 - an optimisation: a listing counts what it needs itself
-        logger.warning("ledger counters could not be prepared (%s); listings count what they show", stores.base_dir, exc_info=True)
+        child = subprocess.Popen(
+            [python or sys.executable, "-c", LEDGER_COUNTERS_CHILD, str(base)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=sys.stderr, cwd=str(base), close_fds=True, creationflags=flags, env=env,
+        )
+    except OSError as exc:
+        logger.warning("ledger counters could not be prepared (%s): %s; listings count what they show", base, exc)
         return 0
-    logger.info("ledger counters prepared for %d ledgers in %.2fs (%s)", seen, time.perf_counter() - started, stores.base_dir)
+    with _ledger_metrics_lock:
+        _ledger_metrics_child = child
+    try:
+        if _ledger_metrics_stop.is_set():  # set between the check above and the start: end it now
+            child.terminate()
+        out, _ = child.communicate()
+    finally:
+        with _ledger_metrics_lock:
+            if _ledger_metrics_child is child:
+                _ledger_metrics_child = None
+    if child.returncode != 0:
+        if not _ledger_metrics_stop.is_set():
+            logger.warning("ledger counters could not be prepared (%s): the counting process ended with %s; listings count what they show", base, child.returncode)
+        return 0
+    try:
+        seen = int((out or b"").decode("utf-8", "replace").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        seen = 0
+    logger.info("ledger counters prepared for %d ledgers in %.2fs (%s)", seen, time.perf_counter() - started, base)
     return seen
 
 
 def prepare_ledger_metrics_in_background(stores: GatewayStores) -> threading.Thread:
-    """`prepare_ledger_metrics` on its own daemon thread. It is NOT one of the warms the boot's rehydration
-    waits for (`run_store_warms_in_progress`): on its first run after an upgrade it parses every ledger there
-    is, and another account's runner must not wait for that."""
+    """`prepare_ledger_metrics` on its own daemon thread (it only waits for the child). It is NOT one of the
+    warms the boot's rehydration waits for (`run_store_warms_in_progress`): on its first run after an upgrade
+    the child parses every ledger there is, and another account's runner must not wait for that."""
     t = threading.Thread(target=prepare_ledger_metrics, args=(stores,), name="ledger-counters", daemon=True)
     t.start()
     return t
 
 
 def stop_ledger_metrics_preparation() -> None:
-    """The gateway is shutting down: end preparations at their next ledger."""
+    """The gateway is shutting down: no preparation starts, and one under way is ended (its counters written so
+    far stay valid: each is written whole, beside its ledger)."""
     _ledger_metrics_stop.set()
+    with _ledger_metrics_lock:
+        child = _ledger_metrics_child
+    if child is not None and child.poll() is None:
+        with contextlib.suppress(OSError):
+            child.terminate()
 
 
 def allow_ledger_metrics_preparation() -> None:
