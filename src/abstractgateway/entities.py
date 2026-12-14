@@ -287,6 +287,32 @@ class EntityManifest:
         )
 
 
+def _refused_media(run: Any, effect: Any) -> Optional[str]:
+    """AbstractRuntime's rule for a local file a model call reads as media (`media_path_in_scope`), applied by the
+    entity runtime's own LLM_CALL handlers, which call the model themselves: every path item must lie in the run's
+    workspace, or, for a run without one (a visit), in the folder its host declared (`_runtime.media_root`, the
+    entity's workspace). The reason, naming the item, or None when every item may be read."""
+    from abstractruntime.integrations.abstractcore.effect_handlers import MEDIA_ROOT_KEY, media_path_in_scope
+    from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
+
+    media = (dict(getattr(effect, "payload", None) or {})).get("media")
+    if not isinstance(media, list) or not media:
+        return None
+    run_vars = getattr(run, "vars", None) if isinstance(getattr(run, "vars", None), dict) else {}
+    runtime_ns = run_vars.get("_runtime") if isinstance(run_vars.get("_runtime"), dict) else {}
+    try:
+        scope = WorkspaceScope.from_input_data(dict(run_vars))
+    except ValueError as e:
+        return f"LLM_CALL refused: the run's workspace cannot be read: {e}"
+    for i, item in enumerate(media):
+        if isinstance(item, str) and item.strip():
+            try:
+                media_path_in_scope(item.strip(), scope, runtime_ns.get(MEDIA_ROOT_KEY))
+            except ValueError as e:
+                return f"LLM_CALL refused: media item {i} ({item.strip()!r}): {e}"
+    return None
+
+
 def _llm_effect_generate(llm: Any, effect: Any, *, empty_message: str) -> Any:
     """One LLM_CALL effect through a built client — shared by the mind handler and the capability
     handlers so both forward the same payload fields and return the same outcome shape.
@@ -1963,6 +1989,9 @@ class EntityRegistry:
 
             from . import entity_chat as _ec
 
+            refused = _refused_media(run, effect)
+            if refused:
+                return EffectOutcome.failed(refused)
             try:
                 llm = self.mind_llm(slug)
             except _ec.ChatOpenRefused as e:
@@ -2100,6 +2129,9 @@ class EntityRegistry:
 
             from . import entity_chat as _ec
 
+            refused = _refused_media(run, effect)
+            if refused:
+                return EffectOutcome.failed(refused)
             try:
                 llm = self.capability_llm(slug, capability)
             except _ec.ChatOpenRefused as e:

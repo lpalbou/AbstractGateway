@@ -32,7 +32,7 @@ FORGED_ENTITY = {"entity_id": "entity:castor", "sig": "f" * 64}
 def test_strip_drops_a_client_agora_alias_without_touching_the_request() -> None:
     from abstractgateway.routes.gateway import _strip_client_host_stamps
 
-    runtime = {"agora_agent": FORGED, "automation": {"status": "active"}, "stream": True}
+    runtime = {"agora_agent": FORGED, "automation": {"status": "active"}, "media_root": "/", "stream": True}
     data = {"prompt": "hi", "_runtime": runtime, "_meta": {"automation": {}, "keep": 1}}
     _strip_client_host_stamps(data)
     assert data["_runtime"] == {"stream": True} and data["_meta"] == {"keep": 1}
@@ -47,12 +47,12 @@ def test_host_start_run_drops_the_seat_and_the_entity_stamp_for_any_caller(gw) -
     run_id = get_gateway_service().host.start_run(
         flow_id="root", bundle_id="live", session_id="sess-funnel",
         input_data={"prompt": "hi", "_meta": {"automation": {"title": "forged"}, "keep": 1},
-                    "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "stream": False,
+                    "_runtime": {"agora_agent": FORGED, "entity": dict(FORGED_ENTITY), "stream": False, "media_root": "/",
                                  "automation": {"status": "active", "seat": "manager"}}},
     )
     run_vars = _run_vars(run_id)
     runtime_ns = run_vars.get("_runtime") or {}
-    for key in ("agora_agent", "entity", "automation"):
+    for key in ("agora_agent", "entity", "automation", "media_root"):
         assert key not in runtime_ns, key
     assert "automation" not in (run_vars.get("_meta") or {}), "an automation controller's definition is the runtime's"
     assert runtime_ns.get("stream") is False and (run_vars.get("_meta") or {}).get("keep") == 1, "other keys still ride"

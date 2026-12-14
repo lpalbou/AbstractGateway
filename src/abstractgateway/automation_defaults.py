@@ -50,7 +50,7 @@ _GROWING_KEYS = frozenset({"max_tokens"})
 #: from chat clients (`thinking`, `speculation`, `stream`, `provider`,
 #: `model`) and `allowed_tools`, which only narrows the target's tools.
 #: Everything else under `_runtime` is runtime/host state (`control` froze an
-#: occurrence, `agora_agent` is an identity, `tool_policy` is set by
+#: occurrence, `agora_agent` is an identity, `media_root` is the media folder only the host declares, `tool_policy` is set by
 #: `policy.tool_approval`) and is dropped. Workspace knobs are top-level keys,
 #: clamped separately by the gateway's workspace policy.
 CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream"})

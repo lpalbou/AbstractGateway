@@ -776,6 +776,13 @@ def _guarded_input_data(svc: Any, principal: Any, input_data: Dict[str, Any], *,
     # Server-owned keys never come from a client (reviews 47 P2-1, 52 R52-1):
     # `_meta.*`, the read-only mount, and every `_runtime` key outside the
     # client allowlist (`CLIENT_RUNTIME_KEYS`).
+    # Media are uploaded attachments only (client_media.py): a stored definition never carries a path.
+    from ..client_media import ClientMediaRefused, refuse_client_media_paths
+
+    try:
+        refuse_client_media_paths(data)
+    except ClientMediaRefused as exc:
+        raise AutomationError(400, exc.reason_code, str(exc), field=f"target.input_data.{exc.where}")
     dropped = strip_server_owned_input(data)
     if dropped:
         logger.warning("automation %s: dropped server-owned input keys %s from the client's target input", automation_id, dropped)

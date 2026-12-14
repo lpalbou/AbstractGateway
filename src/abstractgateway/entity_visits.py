@@ -1641,6 +1641,13 @@ class EntityVisitHost:
                 from .entity_session_tools import install_policy
 
                 install_policy(initial_vars, session_tools)
+            # The folder this visit's model calls may read media from (AbstractRuntime 0.27.0, `_runtime.media_root`):
+            # the entity's workspace, where a visit's attachments are resolved and its `read_file` images live. The
+            # visit has no run workspace, so without it no local file is shown to the model.
+            from abstractruntime.identity.tools import WorkspaceRoot
+            from abstractruntime.integrations.abstractcore.effect_handlers import MEDIA_ROOT_KEY
+
+            initial_vars.setdefault("_runtime", {})[MEDIA_ROOT_KEY] = str(WorkspaceRoot(er.home.home_dir).root)
             run_id = er.runtime.start(
                 workflow=wf,
                 vars=initial_vars,

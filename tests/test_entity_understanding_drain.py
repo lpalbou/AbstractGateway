@@ -146,10 +146,16 @@ def test_capability_llm_follows_the_cognition_profile_with_patience_and_no_specu
 
 
 @pytest.mark.capability_models  # the real summaries client, not the fixed test one
-def test_capability_handler_forwards_tools_media_and_params_like_the_mind_handler(monkeypatch: pytest.MonkeyPatch):
+def test_capability_handler_forwards_tools_media_and_params_like_the_mind_handler(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """The LLM_CALL-shaped handler for a capability sends the payload's `tools`, `media` and
-    `params` to the client and returns content/finish_reason/usage/model beside tool calls."""
+    `params` to the client and returns content/finish_reason/usage/model beside tool calls. A media path is
+    forwarded when it lies in the folder the run's host declared (`_runtime.media_root`, a visit's entity
+    workspace); AbstractRuntime 0.27.0's rule refuses any other (tests/test_client_media_paths.py)."""
     _built, llm = _install_recording_factory(monkeypatch)
+    media_root = tmp_path / "workspace"
+    media_root.mkdir()
+    pic = media_root / "pic.png"
+    pic.write_bytes(b"png")
     with _client() as client:
         assert client.post("/api/gateway/entities", json={"name": "Castor", "spark": _spark()}).status_code == 201
         handler = _registry()._entity_capability_llm_handler("castor", "summaries")
@@ -157,16 +163,16 @@ def test_capability_handler_forwards_tools_media_and_params_like_the_mind_handle
             "messages": [{"role": "user", "content": "rewrite this"}],
             "system_prompt": "You are the writer.",
             "tools": [{"name": "read_memory"}],
-            "media": ["/abs/pic.png"],
+            "media": [str(pic)],
             "params": {"thinking": "off", "response_format": {"type": "json_object"}},
         })
-        outcome = handler(SimpleNamespace(run_id="r1", session_id="s1"), effect)
+        outcome = handler(SimpleNamespace(run_id="r1", session_id="s1", vars={"_runtime": {"media_root": str(media_root.resolve())}}), effect)
 
         sent = llm.calls[-1]
         assert sent["messages"] == effect.payload["messages"]
         assert sent["system_prompt"] == "You are the writer."
         assert sent["tools"] == [{"name": "read_memory"}]
-        assert sent["media"] == ["/abs/pic.png"]
+        assert sent["media"] == [str(pic)]
         assert sent["params"] == {"thinking": "off", "response_format": {"type": "json_object"}}
         result = outcome.result
         assert result["content"] == "ok"

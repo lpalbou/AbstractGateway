@@ -25,7 +25,7 @@ def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield c
 
 
-DROPPED = ["control", "agora_agent", "automation", "tool_scope", "tool_policy", "workspace_read_only", "workflow_policy", "node_traces"]
+DROPPED = ["control", "agora_agent", "media_root", "automation", "tool_scope", "tool_policy", "workspace_read_only", "workflow_policy", "node_traces"]
 KEPT = {"allowed_tools": ["read_file"], "provider": "lmstudio", "model": "m", "thinking": "low", "stream": False}
 
 

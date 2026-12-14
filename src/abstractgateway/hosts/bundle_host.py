@@ -3714,6 +3714,8 @@ class WorkflowBundleGatewayHost:
         # the run is still parked.
         rt_ns.pop("agora_agent", None)
         rt_ns.pop("entity", None)
+        # The folder a run without a workspace may read media from: declared by the host's own visit lane only.
+        rt_ns.pop("media_root", None)
         # An automation controller's state and definition (`_runtime.automation`, `_meta.automation`) are written
         # by AbstractRuntime when it creates the controller (`Runtime.start`, never this door); a run that carried
         # them could dispatch "occurrences" from forged state, seated as the host's (review of AbstractRuntime 0.27.0).
@@ -3834,6 +3836,11 @@ class WorkflowBundleGatewayHost:
         # already display from history bundles. Client-provided context.messages
         # always win (never overwritten); read failures degrade to no-seed with
         # a labeled record, never a blocked start.
+        # A run's media are uploaded attachments only (client_media.py): a path string in any media field would be
+        # read from the gateway's disk and handed to the model. At the host, so EVERY start gets it.
+        from ..client_media import refuse_client_media_paths
+
+        refuse_client_media_paths(vars0)
         # Session isolation for attachments, at the host so EVERY caller gets it (the HTTP door,
         # bridges, entities, automations): a run never attaches an artifact another session owns,
         # whatever the client sent (artifact_scope.py; operator report 2026-10-01). Raises

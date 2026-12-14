@@ -813,6 +813,7 @@ as, so only the gateway writes them.
 - `_runtime.skills_block`, `_runtime.skills_resolution`: written by the
   gateway's trust-gated skills resolver (a `skills` list keeps only the names).
 - `_runtime.workflow_policy`: the gateway's signed grant for catalog workflows.
+- `_runtime.media_root`: the folder a run without a workspace may read media from (a visit's entity workspace).
 - `_runtime.automation`, `_meta.automation`: an automation controller's state and definition, written by
   AbstractRuntime when it creates the controller.
 
@@ -839,6 +840,34 @@ The run starts without them and no error is returned
 The drop is not retroactive: a `/runs/schedule` wrapper created before
 AbstractGateway's 1411 fix keeps the payload it captured, client keys included;
 cancel and recreate such a schedule to be sure.
+
+## A run's media are uploaded attachments only
+
+A model call reads every media item it is given; an item that is a string is a local file path that AbstractCore
+opens. Up to 0.30.0 any signed-in account could put such a path in a run's inputs (`attachments`, `media`,
+`context.attachments`, `context.media`, `context.messages[].attachments|media`) through `POST /runs/start`,
+`/runs/schedule`, the entity summon or an automation's target, and the model received any file the gateway's
+operating-system user could read. Now:
+
+- every one of those doors, and the host's `start_run` that every start passes, refuses a media item that is not an
+  uploaded attachment's reference (`{"$artifact": "<id>"}`) with 400 `media_not_an_attachment` and the sentence
+  "media must be an uploaded attachment: upload the file, or ingest it from your workspace, and send its reference";
+- a resume (`POST /commands`) whose payload would hand a path to the next model call is refused the same way;
+- an automation stored with a path as media before this fails its next occurrence with that sentence; nothing is
+  rewritten;
+- files reach a model only as uploads (`POST /attachments/upload`), files ingested from the caller's own workspace
+  (`POST /attachments/ingest`, checked against the workspace policy), or what the gateway's own code produces inside
+  an entity's workspace (a visit's images, its `read_file` images).
+
+Two layers, each with its own job:
+
+- **The gateway's doors** refuse a client's path early, with a sentence, before anything is stored or started. They
+  protect against a client; they cannot see a path a flow builds while it runs.
+- **AbstractRuntime 0.27.0** checks every local path a model call reads (`media_path_in_scope`): a run with a
+  workspace reads a path only as its `read_file` could; a run without one reads only inside the folder its host
+  declared (`_runtime.media_root`, which only the host writes and every door drops from a client), or nothing. That
+  holds whatever door or flow produced the path. Entity runs call the model through the gateway's own handler, which
+  applies the same rule; a visit declares its entity's workspace as its media folder.
 
 ## A flow cannot rewrite what its run may do
 

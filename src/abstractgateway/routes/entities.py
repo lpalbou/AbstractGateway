@@ -3884,6 +3884,9 @@ def _summon_core(
     from .gateway import _apply_conversation_opt_in, _strip_client_host_stamps, _strip_client_workflow_policy
 
     input_data: Dict[str, Any] = _strip_client_host_stamps(_strip_client_workflow_policy(dict(req.input_data or {})))
+    from .gateway import _refuse_client_media
+
+    _refuse_client_media(input_data)  # media are uploaded attachments only (client_media.py)
     _apply_conversation_opt_in(input_data, req.conversation)
     # The client's workspace knobs get the same policy check as /runs/start
     # (400 when refused); the host then gives the run its workspace and the

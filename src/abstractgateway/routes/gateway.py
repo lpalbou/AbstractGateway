@@ -4359,7 +4359,8 @@ def _strip_client_host_stamps(input_data: Dict[str, Any]) -> Dict[str, Any]:
     # `mentions`: written from the request's validated `mentions` (the entities answer for
     # themselves), never taken from a client's _runtime.
     # `automation`: an automation controller's state, written by AbstractRuntime when it creates one.
-    client_only = {"skills_block", "skills_resolution", "entity", "mentions", "agora_agent", "automation"}
+    # `media_root`: the folder a run without a workspace may read media from, declared by the host only (a visit).
+    client_only = {"skills_block", "skills_resolution", "entity", "mentions", "agora_agent", "automation", "media_root"}
     if isinstance(runtime_ns, dict) and (client_only & set(runtime_ns)):
         runtime_ns = {k: v for k, v in runtime_ns.items() if k not in client_only}
         input_data["_runtime"] = runtime_ns
@@ -5136,6 +5137,16 @@ def _save_one_off_on_new_session(principal: Optional["GatewayPrincipal"], sessio
         return
     tenant, user = _principal_account(principal)
     set_session_layer(plane, sid, layer, account=f"{tenant}:{user}", by=_workspace_actor(principal))
+
+
+def _refuse_client_media(input_data: Dict[str, Any]) -> None:
+    """400 with the sentence when a media item of a client's inputs is not an uploaded attachment (client_media.py)."""
+    from ..client_media import ClientMediaRefused, refuse_client_media_paths
+
+    try:
+        refuse_client_media_paths(input_data)
+    except ClientMediaRefused as exc:
+        raise HTTPException(status_code=400, detail=exc.detail()) from None
 
 
 def _normalize_run_context_media(input_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -9724,6 +9735,7 @@ async def start_run(req: StartRunRequest, request: Request) -> StartRunResponse:
         read_only_mounts: List[str] = []
         if session_id:
             read_only_mounts = _restamp_discussion_turn(svc, session_id=session_id, input_data=input_data)
+        _refuse_client_media(input_data)
         input_data = _normalize_run_context_media(input_data)
         # A client-sent transcript (older clients) gets the one history window.
         # Discussion/automation sessions still refuse client messages (host 400).
@@ -9909,6 +9921,7 @@ async def start_scheduled_run(req: ScheduleRunRequest, request: Request) -> Star
 
     catalog_input_data: Optional[Dict[str, Any]] = None
     schedule_input_data = _strip_client_host_stamps(_strip_client_workflow_policy(dict(req.input_data or {})))
+    _refuse_client_media(schedule_input_data)
     # Validated like /runs/start, but the gateway streaming default is never
     # applied to a schedule (nobody watches a scheduled run live).
     _apply_run_stream_switch(schedule_input_data, interactive=False)
@@ -32795,6 +32808,15 @@ async def submit_command(req: SubmitCommandRequest) -> SubmitCommandResponse:
         if is_visit_vars or is_visit_workflow:
             raise HTTPException(status_code=403, detail=_visit_rite_detail)
 
+    if typ == "resume" and isinstance(req.payload, dict):
+        # A resume answers a wait; when the wait is a delegated tool job its payload is tool results, and a result's
+        # declared `output.media` feeds the agent's next model call: uploaded attachments only (client_media.py).
+        from ..client_media import ClientMediaRefused, refuse_media_paths_anywhere
+
+        try:
+            refuse_media_paths_anywhere(req.payload)
+        except ClientMediaRefused as exc:
+            raise HTTPException(status_code=400, detail=exc.detail()) from None
     if typ == "resume" and isinstance(req.payload, dict) and "payload" in req.payload:
         _check_conversation_wait_answer(svc, run_id=str(req.run_id), command_payload=dict(req.payload))
         _check_automation_wait_answer(svc, run_id=str(req.run_id), command_payload=dict(req.payload))

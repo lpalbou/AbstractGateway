@@ -92,8 +92,12 @@ def resolve_occurrence_input(
     session_id: str,
 ) -> Dict[str, Any]:
     """One automation occurrence's input with its workspaces guarded against the policy NOW."""
+    from .client_media import refuse_client_media_paths
     from .run_workspace_guard import guard_run_vars
 
+    # A definition stored before media had to be uploaded attachments fails its occurrence here, with the sentence,
+    # instead of having the model read a path of the gateway's machine (client_media.py).
+    refuse_client_media_paths(input_data)
     data = copy.deepcopy(dict(input_data))
     following = follows_default(data)
     chosen = data.get("workspace") if not following and isinstance(data.get("workspace"), Mapping) else None

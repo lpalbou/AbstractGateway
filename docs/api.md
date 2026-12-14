@@ -257,6 +257,12 @@ writes it; an origin sent by the client is replaced. Runs started before this
 field existed answer `origin: null`. The run's `actor_id` stays `"gateway"`
 (it marks the runs this gateway's runner ticks); the person is `origin.actor`.
 
+Media in a run's inputs (`attachments`, `media`, `context.attachments`, `context.media`,
+`context.messages[].attachments|media`) must be uploaded attachments' references (`{"$artifact": "<id>"}`, from
+`POST /attachments/upload` or `/attachments/ingest`): any other item (a path, a `file://` URL) is refused with 400
+`media_not_an_attachment`, on `/runs/start`, `/runs/schedule`, the entity summon and an automation's target alike. See
+[security.md](./security.md#a-runs-media-are-uploaded-attachments-only).
+
 What only the gateway writes is dropped from the client's `input_data`, on `POST /runs/start`,
 `POST /runs/schedule` and `POST /entities/{name}/summon` alike: `_runtime.agora_agent` (the
 agora identity a run posts under), `_runtime.entity`, `_runtime.mentions`,
