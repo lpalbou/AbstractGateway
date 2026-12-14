@@ -254,6 +254,87 @@ class GatewayPlane:
                 row["models"].append(model)
         return sorted(rows.values(), key=lambda r: str(r["since"] or ""))
 
+    def model_service_load(self, *, window_s: int = 900) -> List[Dict[str, Any]]:
+        """What the model calls of this plane's OFFICE runs met over the last `window_s` seconds (60 to 86,400), per
+        `(provider, model)` (contract `model-service-health.md` section 0b): `{provider, model, window_s, attempts,
+        completed, failed, by_kind, parked, last_failure_at, last_failure_kind, last_retry_after_s, since, truncated}`.
+        Counts only: the office names the threshold that means "too small". Bounded: the 500 most recently updated
+        runs of the plane (the office's only), 2,000 ledger records each."""
+        import datetime
+
+        from abstractruntime.integrations.abstractcore.effect_handlers import LLM_FAILURE_KINDS
+
+        try:
+            window = int(window_s)
+        except (TypeError, ValueError):
+            raise SeamError(422, "invalid_request", "window_s must be a whole number of seconds") from None
+        if not 60 <= window <= 86_400:
+            raise SeamError(422, "invalid_request", "window_s must be from 60 to 86400 seconds")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        since = (now - datetime.timedelta(seconds=window)).isoformat()
+        host = self._service.host
+        rows: Dict[tuple, Dict[str, Any]] = {}
+        office_cache: Dict[str, bool] = {}
+
+        def is_office(run_id: str) -> bool:
+            if run_id not in office_cache:
+                try:
+                    self._require_office_run(run_id)
+                    office_cache[run_id] = True
+                except SeamError:
+                    office_cache[run_id] = False
+            return office_cache[run_id]
+
+        def when(text: Any) -> str:
+            try:
+                t = datetime.datetime.fromisoformat(str(text))
+                return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc).isoformat()
+            except (TypeError, ValueError):
+                return ""
+
+        for run in host.run_store.list_runs(limit=500) or []:
+            if when(getattr(run, "updated_at", "")) < since or not is_office(str(run.run_id)):
+                continue
+            records = host.ledger_store.list(str(run.run_id)) or []
+            cut = len(records) > 2000
+            for rec in records[-2000:]:
+                effect = rec.get("effect") if isinstance(rec, dict) else None
+                if not isinstance(effect, dict) or effect.get("type") != "llm_call":
+                    continue
+                ended = when(rec.get("ended_at"))
+                if not ended or ended < since:
+                    continue
+                payload = effect.get("payload") if isinstance(effect.get("payload"), dict) else {}
+                key = (str(payload.get("provider") or ""), str(payload.get("model") or ""))
+                row = rows.setdefault(key, {
+                    "provider": key[0] or None, "model": key[1] or None, "window_s": window, "attempts": 0, "completed": 0,
+                    "failed": 0, "by_kind": {k: 0 for k in (*LLM_FAILURE_KINDS, "unknown")}, "parked": 0,
+                    "last_failure_at": None, "last_failure_kind": None, "last_retry_after_s": None, "since": since,
+                    "truncated": False,
+                })
+                row["truncated"] = row["truncated"] or cut
+                row["attempts"] += 1
+                status = str(rec.get("status") or "")
+                if status == "completed":
+                    row["completed"] += 1
+                elif status == "waiting":
+                    row["parked"] += 1
+                elif status == "failed":
+                    row["failed"] += 1
+                    result = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+                    details = result.get("error_details") if isinstance(result.get("error_details"), dict) else {}
+                    kind = str(details.get("failure_kind") or "unknown")
+                    kind = kind if kind in row["by_kind"] else "unknown"
+                    row["by_kind"][kind] += 1
+                    if row["last_failure_at"] is None or ended > row["last_failure_at"]:
+                        row["last_failure_at"], row["last_failure_kind"] = ended, kind
+                    retry_after = details.get("retry_after_s")
+                    if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and ended >= row.get("_retry_at", ""):
+                        row["last_retry_after_s"], row["_retry_at"] = float(retry_after), ended
+        for row in rows.values():
+            row.pop("_retry_at", None)
+        return sorted(rows.values(), key=lambda r: (str(r["provider"]), str(r["model"])))
+
     def run_warnings(self, run_id: str) -> List[str]:
         """The `flow_warnings` of a run of an office automation and of its sub-runs, as `GET /runs/{id}` shows each
         (non-empty strings, in order: the run first, then its sub-runs). This is where AbstractRuntime records

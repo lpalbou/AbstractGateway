@@ -212,3 +212,69 @@ def test_the_runners_prober_resumes_a_parked_run_and_the_seam_reads_it(monkeypat
         back = wait_until(lambda: (lambda x: x if x is not None and x.waiting is not None and x.waiting.wait_key == ask_key else None)(store.load(run_id)), timeout_s=20)
         assert back.status == RunStatus.WAITING
         assert person.model_services() == []
+
+
+# --- DIM: what the office's model calls met, per provider and model (model-service-health.md section 0b) ----------
+
+
+def test_model_service_load_counts_the_office_runs_calls_by_kind(monkeypatch, tmp_path: Path):
+    import datetime
+
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import gateway_env
+
+    from abstractgateway import seam_api
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+    from abstractruntime.core.models import RunState, StepRecord, StepStatus
+
+    gateway_env(monkeypatch, tmp_path)
+    from abstractgateway.app import app
+
+    with TestClient(app):
+        host = get_gateway_service().host
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def at(minutes_ago: float) -> str:
+            return (now - datetime.timedelta(minutes=minutes_ago)).isoformat()
+
+        def run(run_id: str) -> None:
+            r = RunState.new(workflow_id="wf", entry_node="n", session_id="s", vars={})
+            r.run_id = run_id
+            host.run_store.save(r)
+
+        def call(run_id: str, i: int, status: StepStatus, ago: float, *, provider="endpoint:relay", model="m1", details=None):
+            rec = StepRecord(run_id=run_id, step_id=f"{run_id}-{i}", node_id="llm", status=status,
+                             effect={"type": "llm_call", "payload": {"provider": provider, "model": model}},
+                             result={"error_details": details} if details is not None else None, ended_at=at(ago))
+            host.ledger_store.append(rec)
+
+        run("office-1")
+        run("not-office")
+        call("office-1", 1, StepStatus.COMPLETED, 2)
+        call("office-1", 2, StepStatus.FAILED, 3, details={"failure_kind": "rate_limited", "status_code": 429, "retry_after_s": 30.0})
+        call("office-1", 3, StepStatus.FAILED, 1, details={"failure_kind": "server_error", "status_code": 503})
+        call("office-1", 4, StepStatus.FAILED, 4, details={})  # recorded before the kind was kept
+        call("office-1", 5, StepStatus.WAITING, 1)
+        call("office-1", 6, StepStatus.FAILED, 30, details={"failure_kind": "timeout"})  # outside a 15-minute window
+        call("office-1", 7, StepStatus.COMPLETED, 2, model="m2")
+        host.ledger_store.append(StepRecord(run_id="office-1", step_id="tool", node_id="t", status=StepStatus.FAILED,
+                                            effect={"type": "tool_calls", "payload": {}}, ended_at=at(1)))
+        call("not-office", 1, StepStatus.FAILED, 1, details={"failure_kind": "rate_limited"})
+        monkeypatch.setattr(seam_api.GatewayPlane, "_require_office_run",
+                            lambda self, rid: None if rid == "office-1" else (_ for _ in ()).throw(seam_api.SeamError(404, "run_not_found", "x")))
+        plane = seam_api.plane_for_service(get_gateway_service(), local_admin_principal())
+        rows = {(r["provider"], r["model"]): r for r in plane.model_service_load(window_s=900)}
+        m1 = rows[("endpoint:relay", "m1")]
+        assert (m1["attempts"], m1["completed"], m1["failed"], m1["parked"]) == (5, 1, 3, 1), m1
+        assert m1["by_kind"]["rate_limited"] == 1 and m1["by_kind"]["server_error"] == 1 and m1["by_kind"]["unknown"] == 1
+        assert m1["by_kind"]["timeout"] == 0, "outside the window"
+        assert m1["last_failure_kind"] == "server_error" and m1["last_retry_after_s"] == 30.0 and m1["truncated"] is False
+        assert rows[("endpoint:relay", "m2")]["completed"] == 1
+        assert sum(r["by_kind"]["rate_limited"] for r in rows.values()) == 1, "another run's calls are never counted"
+        wide = {(r["provider"], r["model"]): r for r in plane.model_service_load(window_s=3600)}
+        assert wide[("endpoint:relay", "m1")]["by_kind"]["timeout"] == 1
+        for bad in (59, 86_401, "x"):
+            with pytest.raises(seam_api.SeamError):
+                plane.model_service_load(window_s=bad)

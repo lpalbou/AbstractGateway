@@ -178,7 +178,9 @@ browser on this computer from one elsewhere on the network
   pass. When it answers, each run parked on that key gets a `resume` command (empty payload: the runtime re-issues the
   call), once per park. An endpoint named by a provider only has no address to try: its runs stay parked until resumed
   by hand. `runner.endpoint_prober.state()` and `seam_api.GatewayPlane.model_services()` (an office's view of its own
-  runs) report it.
+  runs) report it. `seam_api.GatewayPlane.model_service_load(window_s=...)` counts, per provider and model, what an office's
+  model calls met over a recent window (completed, failed by kind, parked, the latest `Retry-After`), from the run
+  ledgers; it names no threshold.
 - **Per-user event stream** (`src/abstractgateway/events_stream.py`, backlog
   1046): one ordered, durable stream per person, `user:<tenant>:<user>`, in
   the plane's data folder (`<data dir>/events/users/<sha256>/`, the runtime's
