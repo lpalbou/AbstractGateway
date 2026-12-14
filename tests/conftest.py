@@ -1099,6 +1099,12 @@ def pytest_configure(config):
         "marker an installed abstractnote mounts its routes (the route contracts walk them) but adds no "
         "workflows, so a test's gateway builds the same runtimes as on an install without it.",
     )
+    config.addinivalue_line(
+        "markers",
+        "office_installed: the gateway under test attaches an installed abstractoffice (its tools, workflows, "
+        "resolver and per-plane start). Without the marker the installed package is not attached (its routes, "
+        "mounted at the app's import, stay for the route contracts).",
+    )
     import node_requirement
 
     node_requirement.ALLOW_SKIP_JS = bool(config.getoption("--allow-skip-js", default=False))
@@ -1174,6 +1180,26 @@ def _abstractnote_workflows_only_when_asked(request, monkeypatch):
 
     monkeypatch.setattr(abstractnote_seam, "note_bundle_paths", lambda _root: [])
     yield
+
+
+@pytest.fixture(autouse=True)
+def _abstractoffice_only_when_asked(request, monkeypatch):
+    """An installed abstractoffice (the room package, an optional seam) is not attached to a test's gateway unless
+    the test says so (@pytest.mark.office_installed), or brings its own stand-in (tests/office_seam_stub.py, which
+    replaces the module itself). Its routes stay mounted where the app was imported with it (the route contracts walk
+    them), but its tools, workflows, resolver and per-plane start are not, so a test's gateway builds the same
+    runtimes as on an install without it (the owner runs the suite with the office installed)."""
+    if request.node.get_closest_marker("office_installed") is not None:
+        yield
+        return
+    import sys
+
+    from abstractgateway import abstractoffice_seam
+
+    monkeypatch.setitem(sys.modules, "abstractoffice.gateway", None)  # the import raises ImportError
+    abstractoffice_seam._reset_for_tests()
+    yield
+    abstractoffice_seam._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

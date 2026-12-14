@@ -69,6 +69,9 @@ def _resolves(user: Optional[str], workflow_ids: List[str]) -> Dict[str, bool]:
 def main(spec_path: str, out_path: str) -> int:
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    # As in-process tests (conftest `_abstractoffice_only_when_asked`): an installed abstractoffice is not attached,
+    # so the registry this start builds holds what these tests put there, whatever the machine has installed.
+    sys.modules["abstractoffice.gateway"] = None  # type: ignore[assignment]
 
     import abstractgateway
 

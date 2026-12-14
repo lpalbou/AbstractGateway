@@ -477,7 +477,9 @@ def test_the_api_process_of_a_split_gateway_answers_a_named_503(tmp_path: Path) 
 
 
 def test_a_required_office_that_does_not_load_answers_a_named_503(tmp_path: Path) -> None:
-    out = _app_probe(_PROBE.format(prelude=""), env={seam.ENV_REQUIRED: "1"}, tmp_path=tmp_path, stub_root=None)
+    # this test's own condition, whatever is installed: the package cannot be imported
+    prelude = "sys.modules['abstractoffice.gateway'] = None"
+    out = _app_probe(_PROBE.format(prelude=prelude), env={seam.ENV_REQUIRED: "1"}, tmp_path=tmp_path, stub_root=None)
     assert out["signed"] == 503 and out["body"]["detail"]["reason_code"] == "office_unavailable", out
     assert "AbstractOffice is not installed" in out["body"]["detail"]["message"]
 
