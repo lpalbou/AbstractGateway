@@ -48,12 +48,13 @@ _GROWING_KEYS = frozenset({"max_tokens"})
 #: The `_runtime` keys a client may set in an automation's target input
 #: (review 52 R52-1): the per-run generation settings `/runs/start` accepts
 #: from chat clients (`thinking`, `speculation`, `stream`, `provider`,
-#: `model`) and `allowed_tools`, which only narrows the target's tools.
+#: `model`) and `allowed_tools`, which only narrows the target's tools, and `command_network` ("none": the
+#: run's commands get no network), which only narrows too (the runtime seals it and refuses any other value).
 #: Everything else under `_runtime` is runtime/host state (`control` froze an
 #: occurrence, `agora_agent` is an identity, `media_root` is the media folder only the host declares, `tool_policy` is set by
 #: `policy.tool_approval`) and is dropped. Workspace knobs are top-level keys,
 #: clamped separately by the gateway's workspace policy.
-CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream"})
+CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream", "command_network"})
 #: Top-level input keys only the server writes.
 SERVER_INPUT_KEYS: frozenset = frozenset({"_meta", "workspace_read_only", "_gateway_workspace",
                                          "workspace_command_home", "workspace_command_tmpdir"})

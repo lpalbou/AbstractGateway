@@ -924,7 +924,9 @@ allowed one.
 The PUT answers like the GET. The GET also carries `command_sandbox` (round
 12), the host's command sandbox state: `{state:
 "sandboxed"|"partial"|"unsandboxed"|"refused", kind, line, sentence,
-unsandboxed_commands_allowed, configured, flag}`. `line` is shown verbatim
+unsandboxed_commands_allowed, configured, flag, network_gate}` (`network_gate`:
+`{allowed_only, any_except_denied}`, each the kind that can deny the commands of a
+run with `_runtime.command_network: "none"` the network on this host, else `none`). `line` is shown verbatim
 (for example "Commands sandboxed: macOS sandbox-exec") and `sentence` is its
 tooltip. `state` is `partial` on a host whose sandbox expresses one posture
 only (Linux Landlock without bubblewrap): `line` names the posture it

@@ -442,7 +442,8 @@ class RequestPlane(GatewayPlane):
             raise SeamError(409, "try_folder_exists", f"the try session {session_id!r} already has its folder; start a new session") from None
         return path
 
-    def start_try_run(self, *, bundle_ref: str, flow_id: str, session_id: str, input_data: Mapping[str, Any]) -> Dict[str, Any]:
+    def start_try_run(self, *, bundle_ref: str, flow_id: str, session_id: str, input_data: Mapping[str, Any],
+                      network: bool = False) -> Dict[str, Any]:
         """One command the person typed, as one run of the CALLER's own account: `POST /runs/start` itself, with every
         check that route applies, for `bundle_ref` (`id@version`), which must be one of the office's own bundles (404
         `bundle_not_found` otherwise), in the session's folder (`try_folder`, which must exist and not be a link),
@@ -451,7 +452,9 @@ class RequestPlane(GatewayPlane):
         Refused like a seat (409 `commands_not_confined`) where the host's sandbox cannot confine that posture. The
         person typing the command is its approval, written as the session's own tool policy
         (`PUT /sessions/{id}/tool-policy`: approve `execute_command` only, clamped to the caller's authorized tools;
-        403 `command_tool_not_allowed` when the account may not run commands). Answers `{run_id}`; the output is the run's own record
+        403 `command_tool_not_allowed` when the account may not run commands). The command gets no network
+        (`_runtime.command_network: "none"`, refused where this host's sandbox cannot deny it) unless `network is True`:
+        the person's grant for that room, passed by the package. Answers `{run_id}`; the output is the run's own record
         (`GET /runs/{run_id}`). Blocking: call it from a sync route or a worker thread of the request."""
         from .routes.gateway import StartRunRequest, start_run
 
@@ -470,6 +473,9 @@ class RequestPlane(GatewayPlane):
         data["workspace"] = {"posture": "allowed_only", "default_mode": "rw", "folders": []}
         runtime_ns = dict(data.get("_runtime") or {}) if isinstance(data.get("_runtime"), Mapping) else {}
         runtime_ns["allowed_tools"] = ["execute_command"]
+        runtime_ns.pop("command_network", None)
+        if network is not True:
+            runtime_ns["command_network"] = "none"
         data["_runtime"] = runtime_ns
         problem = workspace_outside_assigned_root({"workspace_root": str(folder)}, {
             "workspace_root": str(folder), "workspace_access_mode": "workspace_or_allowed", "workspace_allowed_paths": [],

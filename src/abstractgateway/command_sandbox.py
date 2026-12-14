@@ -256,6 +256,14 @@ def _kinds() -> Dict[str, str]:
     return {"allowed_only": host_sandbox_kind("allowed_only"), "any_except_denied": host_sandbox_kind("any_except_denied")}
 
 
+def network_gate() -> Dict[str, str]:
+    """For each posture, the kind that can deny a run's commands the network on this host (a run whose
+    `_runtime.command_network` is "none"), else "none": such a run's commands are then refused."""
+    from abstractruntime.integrations.abstractcore.command_sandbox_host import host_network_gate
+
+    return {"allowed_only": host_network_gate("allowed_only"), "any_except_denied": host_network_gate("any_except_denied")}
+
+
 def _state_locked() -> Dict[str, Any]:
     from abstractruntime.integrations.abstractcore.command_sandbox_host import KIND_LABELS, KIND_NONE, host_policy
 
@@ -298,6 +306,8 @@ def _state_locked() -> Dict[str, Any]:
         "unsandboxed_commands_allowed": allowed,
         "configured": bool(policy.get("configured")),
         "flag": FLAG,
+        # A run whose commands get no network (`_runtime.command_network: "none"`): who can deny it here.
+        "network_gate": network_gate(),
     }
 
 
@@ -327,7 +337,7 @@ def _one_posture(allow_list: bool, allowed: bool) -> str:
 def state() -> Dict[str, Any]:
     """The host's command-sandbox state for the console Security/Tools surfaces and the TUI:
     ``{state: sandboxed|partial|unsandboxed|refused, kind, line, sentence, unsandboxed_commands_allowed,
-    configured, flag}`` — ``line`` is shown verbatim, ``sentence`` is its tooltip."""
+    configured, flag, network_gate: {posture: kind | "none"}}`` — ``line`` is shown verbatim, ``sentence`` is its tooltip."""
     with _LOCK:
         return _state_locked()
 

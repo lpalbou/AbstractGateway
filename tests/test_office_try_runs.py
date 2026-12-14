@@ -183,3 +183,96 @@ def test_the_folder_is_thrown_away_when_the_session_ends_and_a_link_is_never_fol
     with pytest.raises(SeamError) as e:
         _in_worker(lambda: person.start_try_run(bundle_ref="office-stub@1.0.0", flow_id="try", session_id="try-5", input_data={}))
     assert e.value.reason_code == "try_folder_missing"
+
+
+# --- the network gate (contract command-network-gate.md): a try run gets no network unless granted --------------
+
+
+@pytest.fixture
+def listener():
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    srv.settimeout(0.2)
+    stop = threading.Event()
+
+    def accept():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+                conn.sendall(b"LOOPBACK-SERVICE-REACHED")
+                conn.close()
+            except OSError:
+                continue
+
+    th = threading.Thread(target=accept, daemon=True)
+    th.start()
+    yield srv.getsockname()[1]
+    stop.set()
+    th.join(2)
+    srv.close()
+
+
+def _net_probe(folder: Path, port: int) -> None:
+    (folder / "net.py").write_text(
+        "import socket\n"
+        "def tcp(h,p):\n"
+        "    try:\n"
+        "        s=socket.create_connection((h,p),timeout=3); d=s.recv(64); s.close(); return 'OK '+d.decode()\n"
+        "    except OSError as e: return 'ERR %s' % e.errno\n"
+        f"print('LOOPBACK', tcp('127.0.0.1', {port}))\n"
+        "print('OUTSIDE', tcp('192.0.2.1', 9))\n"  # TEST-NET-1 (RFC 5737): never routed, either way
+    )
+
+
+def test_a_try_run_has_no_network_unless_the_person_granted_it(office, listener) -> None:
+    import errno
+    import sys
+
+    from abstractgateway import command_sandbox
+
+    gate = command_sandbox.state()["network_gate"]
+    if gate["allowed_only"] == "none":
+        pytest.skip("this host's sandbox cannot deny the network (its try runs' commands are refused instead)")
+    person = _person()
+    folder = person.try_folder("try-net")
+    _net_probe(folder, listener)
+    cmd = f'"{sys.executable}" -I net.py'
+    shut = _finished(_command(person, "try-net", cmd)["run_id"])
+    assert (shut.vars.get("_runtime") or {}).get("command_network") == "none"
+    out = _result(shut)["output"]
+    text = out["stdout_preview"]
+    assert f"LOOPBACK ERR {errno.EPERM}" in text and f"OUTSIDE ERR {errno.EPERM}" in text, out
+    assert out["sandbox"]["network"] == "none"
+    calls = [{"name": "execute_command", "arguments": {"command": cmd, "timeout": 60}}]
+    granted = _finished(_in_worker(lambda: person.start_try_run(
+        bundle_ref="office-stub@1.0.0", flow_id="try", session_id="try-net", input_data={"tool_calls": calls}, network=True))["run_id"])
+    assert "command_network" not in (granted.vars.get("_runtime") or {})
+    text = _result(granted)["output"]["stdout_preview"]
+    assert "LOOPBACK OK LOOPBACK-SERVICE-REACHED" in text and f"OUTSIDE ERR {errno.EPERM}" not in text, text
+    # only True grants it: a caller's own "open" changes nothing, a truthy word neither
+    other = _finished(_in_worker(lambda: person.start_try_run(
+        bundle_ref="office-stub@1.0.0", flow_id="try", session_id="try-net",
+        input_data={"tool_calls": calls, "_runtime": {"command_network": "open"}}, network="yes"))["run_id"])
+    assert (other.vars.get("_runtime") or {}).get("command_network") == "none"
+
+
+def test_an_automation_target_may_carry_command_network_and_the_state_names_the_gate(office) -> None:
+    from automations_fixtures import HEADERS
+
+    from abstractgateway import command_sandbox
+
+    c, other_ref = office
+    st = command_sandbox.state()
+    assert set(st["network_gate"]) == {"allowed_only", "any_except_denied"}
+    r = c.post("/api/gateway/automations", headers=HEADERS, json={
+        "request_id": "net-1", "title": "seat without network",
+        "target": {"bundle_ref": other_ref, "flow_id": "pwd", "input_data": {"_runtime": {"command_network": "none", "agora_agent": "x"}}},
+        "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+    assert r.status_code == 200, r.text
+    got = c.get(f"/api/gateway/automations/{r.json()['automation_id']}", headers=HEADERS).json()
+    runtime_ns = got["definition"]["target"]["input_data"]["_runtime"]
+    assert runtime_ns.get("command_network") == "none" and "agora_agent" not in runtime_ns, runtime_ns

@@ -127,7 +127,9 @@ def test_other_routes_keep_their_error_shape(client: TestClient) -> None:
 def test_trigger_sources_lists_the_registry(client: TestClient) -> None:
     r = client.get("/api/gateway/trigger-sources", headers=HEADERS)
     assert r.status_code == 200, r.text
-    items = {(i["id"], i["version"]): i for i in r.json()["items"]}
+    # The built-ins, whatever third-party sources the machine has installed (an installed abstractoffice adds its
+    # `office.hub`; an unavailable one is listed without a version).
+    items = {(i["id"], i["version"]): i for i in r.json()["items"] if i.get("available")}
     schedule = items[("schedule", 1)]
     assert schedule["available"] is True
     assert schedule["capabilities"] == {"kind": "time"}

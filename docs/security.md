@@ -1326,9 +1326,33 @@ is never read, and a copy of a workspace carries no tool's caches or credentials
   `pbcopy` and `pbpaste`, `security`, `osascript` and git's keychain credential
   helper fail inside a run's commands.
 
-**Network.** Nothing filters a command's network access, sandboxed or not: a
-command reaches the internet and the machine's local services as the gateway
-can. The sandbox confines files, not connections. The gateway sets this host policy once
+**Network.** By default nothing filters a command's network access, sandboxed or
+not: a command reaches the internet and the machine's local services as the
+gateway can. The sandbox confines files, not connections, unless the run says
+its commands get no network: `_runtime.command_network: "none"` in the run's
+input (`/runs/start`, an automation's target, where it is one of the `_runtime`
+keys a client may set, or the office's runs). Then every command of that run, and
+of its child runs, gets no network: on macOS no TCP or UDP to any address,
+loopback included, no listening port and no name resolution (a unix socket in its
+own folder, pipes and its own processes still work; a program's own test server
+over 127.0.0.1 cannot run); on Linux with bubblewrap a network namespace of its
+own (its own loopback only). Where the host's sandbox cannot deny the network
+(Landlock alone, Windows, no sandbox, `--unsandboxed-commands`) every command of
+such a run is refused with the reason. The value only narrows: a flow, a child
+run or a client can add it, never remove it. `command_sandbox.network_gate` (in
+the state below) names, per posture, the kind that can deny it on this host, else
+`none`. The default stays open for every other run.
+
+**A program a confined command needs** must be installed where the sandbox lets a
+confined command read it, and on the gateway's `PATH` when it starts: a system
+folder (`/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`). The command's `PATH`
+is the gateway's own without the folders a confined command cannot read (user
+data such as `/Users`, the temporary folders, the home folder), so a program
+installed under a home folder (for example `node` through nvm,
+`~/.nvm/versions/node/.../bin`) is not found. No setting adds a folder to a
+confined command's `PATH` or makes a home folder readable to it; listing `PATH`
+in `command_env_allow` keeps the gateway's `PATH` unchanged, but folders under the
+home stay unreadable under "Deny everything, allow listed workspaces". The gateway sets this host policy once
 per process at boot (`command_sandbox.configure_at_boot`, from
 `start_gateway_runner`; AbstractCore's `configure_host`). From then on a
 spawning tool call that does not carry a run's sandbox is refused.
@@ -1347,7 +1371,8 @@ runs in uvicorn's reloader child). It is audited at boot as
 **State, not a control.** `GET /api/gateway/workspace/policy` and `GET
 /api/gateway/discovery/tools` carry `command_sandbox` `{state:
 sandboxed|partial|unsandboxed|refused, kind, line, sentence,
-unsandboxed_commands_allowed, configured, flag}`. The console shows `line`
+unsandboxed_commands_allowed, configured, flag, network_gate}` (`network_gate`:
+per posture, the kind that can deny a run's commands the network, else `none`). The console shows `line`
 under the Accounts head, with `sentence` as its tooltip, and the terminal
 console shows it on its Workspaces page:
 
