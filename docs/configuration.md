@@ -1331,7 +1331,11 @@ and image-to-video are configured separately in the Multimodal Capabilities tab
 through `output.image.image_to_image`, `output.image.image_upscale`, and
 `output.video.image_to_video`. The Sandbox renders generated images, videos,
 voice, sound, and music artifacts inline when the route completes, while keeping artifact
-links available for opening the raw content. In SFX and Music mode a **Length (seconds)** field
+links available for opening the raw content. A request that fails stays in the chat as **Not sent**
+with the gateway's reason and **Retry** (the same words), **Edit** and **Delete**; one with attached files
+goes back in the message box instead, words and files, with the reason under the chat, to send again.
+A request that timed out stays an error in the chat (the gateway may still be generating).
+In SFX and Music mode a **Length (seconds)** field
 sits with the composer: 5 seconds for SFX and 30 for Music by default, and each mode keeps the
 value you type; the request carries it as `seconds`. The same two modes have a **Backend** and a
 **Model** picker, filled from the music catalog routes (every backend the gateway lists, and the

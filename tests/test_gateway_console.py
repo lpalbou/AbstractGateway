@@ -490,7 +490,9 @@ async function fetch(path, options = {{}}) {{
   if (path === "/api/gateway/config/capability-defaults/output/image/image_to_image" && options.method === "PUT") return response(200, {{ routes: [] }});
   if (path === "/api/gateway/config/capability-defaults/output/voice" && options.method === "PUT") return response(200, {{ routes: [] }});
   if (path === "/api/gateway/attachments/upload" && options.method === "POST") {{
-    return response(200, {{ ok: true, artifact: {{ "$artifact": "upload-1", artifact_id: "upload-1", content_type: "image/png", filename: "content.png", modality: "image" }} }});
+    const filename = options.body && typeof options.body.get === "function" ? String(options.body.get("filename") || "content.png") : "content.png";
+    const id = filename === "content.png" ? "upload-1" : `upload-${{filename}}`;
+    return response(200, {{ ok: true, artifact: {{ "$artifact": id, artifact_id: id, content_type: "image/png", filename, modality: "image" }} }});
   }}
   if (path === "/api/gateway/config/provider-endpoint-profiles") return response(200, {{
     authority: "abstractcore.local",
@@ -515,7 +517,13 @@ async function fetch(path, options = {{}}) {{
     if (context.sandboxChatProps().draft !== "") {{
       return response(400, {{ detail: "sandbox draft should clear before the request is sent" }});
     }}
-    if (body.prompt === "force sandbox failure") {{
+    if (body.prompt === "force sandbox timeout") {{
+      // What api() sees when its deadline aborts the request.
+      const aborted = new Error("The operation was aborted.");
+      aborted.name = "AbortError";
+      throw aborted;
+    }}
+    if (String(body.prompt).startsWith("force sandbox failure")) {{
       return response(502, {{ detail: "Audio input is not supported by model, and input.voice is not configured." }});
     }}
     if (body.provider !== "lmstudio" || body.model !== "qwen/qwen3.6-35b-a3b" || body.capability !== "input.text") {{
@@ -1099,15 +1107,47 @@ if (!calls.some((call) => call.path === "/api/gateway/runs/session_memory_gatewa
 if (sandboxProps().messages.length !== beforeSpeak) {{
   throw new Error("speaking a reply should not append a chat message");
 }}
+// A failed send REJECTS with the gateway's reason: the kit chat shows it as
+// "Not sent" with Retry (panel-chat 0.9.17+). The console's own copies of the
+// attempt leave the thread, or the kit would take them for the sent message.
 calls.length = 0;
-await sandboxProps().onSend("force sandbox failure");
-await tick();
-reply = lastChat();
-if (reply.level !== "error" || !String(reply.content).includes("input.voice is not configured") || reply.live) {{
-  throw new Error("a failed sandbox request should turn the pending reply into an error message with the gateway's reason: " + JSON.stringify(reply));
+const beforeFailure = JSON.stringify(sandboxProps().messages);
+let rejected = null;
+try {{ await sandboxProps().onSend("force sandbox failure"); }} catch (err) {{ rejected = err; }}
+if (!rejected || !String(rejected.message).includes("input.voice is not configured")) {{
+  throw new Error("a failed sandbox send should reject with the gateway's reason (the kit's Not sent + Retry): " + String(rejected));
 }}
-if (sandboxProps().messages.some((m) => m.live)) {{
-  throw new Error("a failed sandbox request should not leave a pending reply");
+if (JSON.stringify(sandboxProps().messages) !== beforeFailure || sandboxProps().busy) {{
+  throw new Error("a failed sandbox send should leave the thread as it was (no error message, no pending reply, no user copy): " + JSON.stringify(sandboxProps().messages.slice(-2)));
+}}
+// A TIMEOUT is not "Not sent": the gateway may still be generating, so the
+// send resolves and the reason is an error in the thread (a Retry would start
+// a second generation).
+let timeoutRejected = null;
+try {{ await sandboxProps().onSend("force sandbox timeout"); }} catch (err) {{ timeoutRejected = err; }}
+reply = lastChat();
+if (timeoutRejected || reply.level !== "error" || !/timed out/.test(String(reply.content)) || reply.live) {{
+  throw new Error("a timed-out sandbox send should stay an error in the thread, not reject: " + String(timeoutRejected) + " " + JSON.stringify(reply));
+}}
+if (!sandboxProps().messages.some((m) => m.role === "user" && m.content === "force sandbox timeout")) {{
+  throw new Error("a timed-out sandbox send should keep the person's message in the thread");
+}}
+// An answer that arrived stays, even when its details (stats) fail, and the
+// exchange is in the model's history once.
+const realUsageLabel = context.sandboxUsageLabel;
+context.sandboxUsageLabel = () => {{ throw new Error("stats broke"); }};
+let statsRejected = null;
+try {{ await sandboxProps().onSend("hello stats"); }} catch (err) {{ statsRejected = err; }}
+context.sandboxUsageLabel = realUsageLabel;
+reply = lastChat();
+if (statsRejected || reply.role !== "assistant" || reply.content !== "**sandbox** ok\\n- markdown" || reply.live) {{
+  throw new Error("an answer whose stats fail should stay in the thread, never Not sent: " + String(statsRejected) + " " + JSON.stringify(reply));
+}}
+calls.length = 0;
+await sandboxProps().onSend("hello after");
+const historyBody = JSON.parse(calls.find((call) => call.path === "/api/gateway/sandbox/generate").body);
+if (historyBody.messages.filter((m) => m.content === "hello stats").length !== 1) {{
+  throw new Error("the answered exchange should be in the model's history once: " + JSON.stringify(historyBody.messages));
 }}
 if (typeof File !== "undefined" && typeof FormData !== "undefined") {{
   calls.length = 0;
@@ -1138,6 +1178,42 @@ if (typeof File !== "undefined" && typeof FormData !== "undefined") {{
   if (!sent || !sent.stats || sent.stats[0].label !== "content.png") {{
     throw new Error("the sent message should name its attached file");
   }}
+  // A failed send WITH files does not reject (the kit's Retry would resend
+  // the words only): the words and files go back in the box as they were, the
+  // attempt leaves the thread, and the reason shows under the chat until the
+  // next edit. Anything typed or attached meanwhile is kept (appended).
+  const generateBodies = () => calls.filter((call) => call.path === "/api/gateway/sandbox/generate").map((call) => JSON.parse(call.body));
+  await sandboxProps().onFiles([new File(["png"], "first.png", {{ type: "image/png" }})]);
+  const beforeFiles = JSON.stringify(sandboxProps().messages);
+  sandboxProps().onDraftChange("force sandbox failure one");
+  calls.length = 0;
+  let filesRejected = null;
+  try {{ await sandboxProps().onSend(sandboxProps().draft); }} catch (err) {{ filesRejected = err; }}
+  if (filesRejected) throw new Error("a failed send with files should not reject (no words-only Retry): " + String(filesRejected));
+  if (generateBodies().length !== 1 || generateBodies()[0].attachments.map((a) => a["$artifact"]).join(",") !== "upload-first.png") {{
+    throw new Error("the send with files should have gone with its file: " + JSON.stringify(generateBodies()));
+  }}
+  if (sandboxProps().draft !== "force sandbox failure one" || sandboxProps().attachments.map((a) => a.name).join(",") !== "first.png") {{
+    throw new Error("a failed send with files should put the words and files back in the box: " + JSON.stringify([sandboxProps().draft, sandboxProps().attachments]));
+  }}
+  if (JSON.stringify(sandboxProps().messages) !== beforeFiles) {{
+    throw new Error("a failed send with files should leave the thread as it was: " + JSON.stringify(sandboxProps().messages.slice(-2)));
+  }}
+  const notice = el("sandbox-message");
+  if (!String(notice.textContent).startsWith("Not sent: Audio input is not supported") || !String(notice.textContent).endsWith("Your message and its files are back in the box.") || !String(notice.className).includes("error")) {{
+    throw new Error("the reason should show under the chat: " + notice.textContent);
+  }}
+  sandboxProps().onDraftChange("force sandbox failure one!");
+  if (notice.textContent !== "") throw new Error("an edit should clear the send problem line");
+  // Typed and attached while the send was out: kept, the failed send appended.
+  sandboxProps().onDraftChange("force sandbox failure two");
+  const sending = sandboxProps().onSend(sandboxProps().draft);
+  sandboxProps().onDraftChange("typed meanwhile");
+  await sending;
+  if (sandboxProps().draft !== "typed meanwhile\\nforce sandbox failure two") {{
+    throw new Error("words typed during the send should be kept, the failed words appended: " + JSON.stringify(sandboxProps().draft));
+  }}
+  sandboxProps().onClear();
 }}
 async function sendMode(key, text) {{
   el("sandbox-capability").value = key;
