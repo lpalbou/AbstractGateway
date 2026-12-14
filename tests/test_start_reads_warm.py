@@ -87,8 +87,8 @@ def test_the_start_reads_leave_the_event_loop_free(tmp_path: Path, monkeypatch: 
 
     with TestClient(app) as client:
         client.get("/api/health")
-        client.get(f"/api/gateway/{path}", headers=headers)  # the service is built; the measured read is not the first
-        release.set()
+        release.set()  # the first read goes through at once: the service is built, the measured read is not the first
+        client.get(f"/api/gateway/{path}", headers=headers)
         inside.clear()
         release.clear()
         results: dict = {}
