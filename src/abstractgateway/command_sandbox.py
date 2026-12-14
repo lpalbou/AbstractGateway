@@ -136,6 +136,25 @@ def _matches(name: str, entries: Any) -> bool:
     return False
 
 
+def _matches_exactly(name: str, entries: Any) -> bool:
+    n = _norm(name)
+    return any(_norm(str(e)) == n for e in entries if not str(e).endswith("*"))
+
+
+_SECRET_LOOKING_SUFFIXES = ("_TOKEN", "_KEY", "_PASSWORD", "_PAT", "_CREDENTIALS", "_PASSPHRASE")
+
+
+def looks_like_a_secret(name: str, value: str = "") -> bool:
+    """A name a PREFIX entry never admits (only an exact entry does): `*_SECRET*`, `*_TOKEN`, `*_KEY`, `*_PASSWORD`,
+    `*_PAT`, `*_CREDENTIALS`, `*_PASSPHRASE`, or a URL value carrying a password (`scheme://user:pass@host`)."""
+    import re
+
+    up = str(name).upper()
+    if "_SECRET" in up or up.startswith("SECRET") or up.endswith(_SECRET_LOOKING_SUFFIXES):
+        return True
+    return bool(re.search(r"[A-Za-z][A-Za-z0-9+.-]*://[^/@\s:]*:[^/@\s]+@", str(value or "")))
+
+
 def _rebuilt_path(path: str, source: Dict[str, str]) -> str:
     """PATH without the folders a confined command cannot read (user data, mounted volumes, shared temp, HOME)."""
     import sys
@@ -164,8 +183,12 @@ def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: A
     for name, value in env.items():
         if is_gateway_secret_name(name):
             continue
-        if _matches(name, COMMAND_ENV_BASE) or _matches(name, extra):
+        if _matches(name, COMMAND_ENV_BASE):
             out[name] = value
+        elif _matches_exactly(name, extra):
+            out[name] = value  # named exactly by the administrator: an explicit grant
+        elif _matches(name, extra) and not looks_like_a_secret(name, value):
+            out[name] = value  # through a prefix: never a name or value that looks like a secret
     for name in list(out):
         if _norm(name) == "PATH" and not any(_norm(e) == "PATH" for e in extra):
             out[name] = _rebuilt_path(out[name], env)

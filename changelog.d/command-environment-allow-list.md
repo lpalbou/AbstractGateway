@@ -14,7 +14,9 @@
   administrator adds on purpose: `abstractgateway config set command_env_allow "NAME PREFIX_*"`, or
   `POST /api/gateway/admin/runtime-config {"command_env_allow": [...]}`, read at the gateway's next start; listing
   `PATH` keeps the gateway's `PATH` unchanged. The gateway's own secrets are refused by name and never handed on, even
-  through a prefix: `ABSTRACT*`, `AGORA_API_KEY*`, `*_API_KEY`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`. **If a workflow's
+  through a prefix: `ABSTRACT*`, `AGORA_API_KEY*`, `*_API_KEY`, `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`. A prefix entry (`AWS*`, `GIT*`)
+  never admits a name that looks like a secret (`*_SECRET*`, `*_TOKEN`, `*_KEY`, `*_PASSWORD`, `*_PAT`, `*_CREDENTIALS`,
+  `*_PASSPHRASE`) nor a URL value carrying a password: such a variable reaches a command only when listed exactly. **If a workflow's
   commands relied on an inherited variable** (a proxy, `SSL_CERT_FILE`, a registry or GitHub token), they no longer
   see it: an administrator adds it to `command_env_allow`. The gateway's own children keep their own rules: the apps
   it launches (`apps_manager._scrubbed_child_env`, the name-pattern scrub, which now also drops the bridge's

@@ -61,7 +61,7 @@ def test_no_name_that_reached_a_command_on_0_30_0_reaches_it_now(host: Path, tmp
     assert leaked == [], leaked
     assert "PROBE_GRANTED" not in env
     assert env.get("PATH") and env.get("HOME")
-    assert set(env) <= set(command_sandbox.run_command_environment()) | {"TMPDIR", "TMP", "TEMP", "PWD", "SHLVL", "_", "OLDPWD"}
+    assert set(env) <= set(command_sandbox.run_command_environment()) | {"TMPDIR", "TMP", "TEMP", "PWD", "SHLVL", "_", "OLDPWD", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX env output")
@@ -111,3 +111,17 @@ def test_the_setting_is_listed_with_its_base_and_when_it_applies(host: Path) -> 
     assert row["value"] == ["PROBE_GRANTED", "PROBE_PREFIX_*"] and "PATH" in row["base"] and row["applies"]
     write_runtime_config(host, {"command_env_allow": []}, actor="admin")
     assert read_runtime_config(host)["command_env"]["value"] == []
+
+
+@pytest.mark.parametrize("name, value", [
+    ("AWS_SECRET_ACCESS_KEY", "x"), ("GITHUB_TOKEN", "x"), ("GIT_PAT", "x"), ("NPM_CONFIG_KEY", "x"),
+    ("SVC_PASSWORD", "x"), ("SVC_CREDENTIALS", "x"), ("SVC_PASSPHRASE", "x"), ("APP_SECRET_THING", "x"),
+    ("DB_URL", "postgres://user:pw@host/db"),
+])
+def test_a_prefix_never_admits_a_name_or_value_that_looks_like_a_secret_but_an_exact_entry_does(name: str, value: str) -> None:
+    from abstractgateway.command_sandbox import run_command_environment
+
+    prefix = name.split("_")[0] + "*"
+    env = run_command_environment({"PATH": "/usr/bin", name: value, name.split("_")[0] + "_PLAIN": "ok"}, extra=[prefix])
+    assert name not in env and env.get(name.split("_")[0] + "_PLAIN") == "ok"
+    assert run_command_environment({"PATH": "/usr/bin", name: value}, extra=[name])[name] == value
