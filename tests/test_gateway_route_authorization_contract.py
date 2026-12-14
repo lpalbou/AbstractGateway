@@ -205,6 +205,9 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # The person restores one of the CALLER's own closed rooms: each seat's automation unarchived (back paused), given a
     # new trigger connection and resumed (abstractoffice `bba239d`, room-reads.md 12; `request_plane(request)`).
     ("POST", "/api/gateway/office/rooms/{room}/restore"),
+    # The person ends the assistant's remaining rounds in the CALLER's own room and gets the result's question at once
+    # (409 before a result or on a closed room) (abstractoffice `e777f3b`).
+    ("POST", "/api/gateway/office/rooms/{room}/result/now"),
     # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
     # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
     ("POST", "/api/gateway/office/rooms/{room}/preview"),
@@ -1036,7 +1039,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The office's person-level writes added on 2026-12-14 (the room's look, asking that a question be explained,
-    calling a floor's managers' meeting, setting its schedule, answering a seat's waiting tool calls, marking a program's milestone, requesting a turn's review, naming or deleting a floor, restoring a closed room):
+    calling a floor's managers' meeting, setting its schedule, answering a seat's waiting tool calls, marking a program's milestone, requesting a turn's review, naming or deleting a floor, restoring a closed room, asking for the result now):
     no admin policy row gates them, and the security middleware lets a signed-in non-admin account through to the
     route (here a stand-in answering 200 at the same paths; the room package's handler then acts on the caller's own
     room only, 404 for another account's)."""
@@ -1050,7 +1053,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
               ("POST", "/api/gateway/office/programs/{program}/milestones"),
               ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/turns/{n}/review"),
               ("PUT", "/api/gateway/office/floors/{floor}"), ("DELETE", "/api/gateway/office/floors/{floor}"),
-              ("POST", "/api/gateway/office/rooms/{room}/restore")]
+              ("POST", "/api/gateway/office/rooms/{room}/restore"), ("POST", "/api/gateway/office/rooms/{room}/result/now")]
     for method, path in routes:
         assert (method, path) in USER_LEVEL_WRITES
         assert gateway_route_authorization_requirement(_concrete(path), method) is None, (method, path)
@@ -1064,6 +1067,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
     stand_in.add_api_route("/gateway/office/rooms/{room}/seats/{seat}/turns/{n}/review", lambda room, seat, n: {"ok": True}, methods=["POST"])
     stand_in.add_api_route("/gateway/office/floors/{floor}", lambda floor: {"ok": True}, methods=["PUT", "DELETE"])
     stand_in.add_api_route("/gateway/office/rooms/{room}/restore", lambda room: {"ok": True}, methods=["POST"])
+    stand_in.add_api_route("/gateway/office/rooms/{room}/result/now", lambda room: {"ok": True}, methods=["POST"])
     with _client(tmp_path, monkeypatch) as client:
         client.app.include_router(stand_in, prefix="/api")
         headers = _non_admin_bearer(client)
