@@ -18,7 +18,8 @@
   without its body) and the wake. `RequestPlane`, from
   `request_plane(request)`: the same plus creating, revising, pausing, resuming, stopping (`automation.stop_current`)
   and archiving automations and creating, changing and deleting trigger connections, with the routes' own checks.
-  Both read an automation's occurrences (`list_occurrences`), a run's usage (`run_message_stats`), the plane's
+  Both read an automation's occurrences (`list_occurrences`), a run's usage (`run_message_stats`) and warnings
+  (`run_warnings`, where AbstractRuntime's `#LIMIT:` and `#SEAT:` lines are), the plane's
   `tick_workers` and the administrator's `office.*` settings (`admin_setting`); `workspace_outside_assigned_root`
   tells whether an occurrence's effective workspace is exactly its automation's assigned folder, read the way the
   runtime's tools read it (no folder reached through a link; a seat that may run commands is refused on a gateway

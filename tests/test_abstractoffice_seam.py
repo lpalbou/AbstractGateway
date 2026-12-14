@@ -572,6 +572,10 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         with pytest.raises(seam_api.SeamError) as e_plain_run:
             background.run_message_stats(plain["automation_id"])
         assert e_plain_run.value.status == 404
+        with pytest.raises(seam_api.SeamError) as e_plain_warn:
+            background.run_warnings(plain["automation_id"])
+        assert e_plain_warn.value.status == 404
+        assert background.run_warnings(aid) == [] or all(isinstance(w, str) for w in background.run_warnings(aid))
         stats = background.run_message_stats(aid)
         assert set(stats) >= {"input_tokens", "output_tokens", "tool_calls", "wall_time_seconds"}
         assert person.pause_automation(aid, command_id="p1")
@@ -782,6 +786,13 @@ def test_a_discussion_of_a_seats_occurrence_carries_no_seat_and_a_stored_seat_is
         rows = c.get(f"/api/gateway/automations/{aid}/occurrences", headers=HEADERS).json()["items"]
         shown = c.get(f"/api/gateway/runs/{rows[0]['run_id']}", headers=HEADERS).json()
         assert any(str(w).startswith("#SEAT:") for w in (shown.get("flow_warnings") or [])), shown.get("flow_warnings")
+        from abstractgateway.seam_api import plane_for_service
+        from abstractgateway.security.principal import local_admin_principal
+
+        plane = plane_for_service(get_gateway_service(), local_admin_principal())
+        warnings = plane.run_warnings(rows[0]["run_id"])
+        assert any(w.startswith("#SEAT:") for w in warnings), warnings
+        assert warnings[: len(shown["flow_warnings"])] == [w.strip() for w in shown["flow_warnings"]], "the same lines as GET /runs/{id}"
         d = c.post(f"/api/gateway/automations/{aid}/discuss", headers=HEADERS, json={"request_id": "d1", "occurrence_index": rows[0]["index"], "prompt": "why?"})
         assert d.status_code == 200, d.text
         disc = store.load(d.json()["run_id"])

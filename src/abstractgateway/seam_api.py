@@ -209,6 +209,35 @@ class GatewayPlane:
             run = store.load(parent) if parent else None
         raise SeamError(404, "run_not_found", f"no run {run_id!r} of the office's automations on this plane")
 
+    def run_warnings(self, run_id: str) -> List[str]:
+        """The `flow_warnings` of a run of an office automation and of its sub-runs, as `GET /runs/{id}` shows each
+        (non-empty strings, in order: the run first, then its sub-runs). This is where AbstractRuntime records
+        `#LIMIT:` (a flow tried to raise or lift a host limit) and `#SEAT:` (a stored seat was removed) lines.
+        404 `run_not_found` for any other run."""
+        self._require_office_run(str(run_id))
+        store = self._service.host.run_store
+        list_children = getattr(store, "list_children", None)
+        out: List[str] = []
+        queue, seen = [str(run_id)], set()
+        while queue and len(seen) < 500:
+            rid = queue.pop(0)
+            if rid in seen:
+                continue
+            seen.add(rid)
+            run = store.load(rid)
+            if run is None:
+                continue
+            raw = (run.vars or {}).get("_flow_warnings") if isinstance(getattr(run, "vars", None), dict) else None
+            if isinstance(raw, list):
+                out.extend(w.strip() for w in raw if isinstance(w, str) and w.strip())
+            if callable(list_children):
+                try:
+                    children = list_children(parent_run_id=rid)
+                except TypeError:
+                    children = list_children(rid)
+                queue.extend(str(getattr(c, "run_id", c)) for c in (children or []))
+        return out
+
     def run_message_stats(self, run_id: str) -> Dict[str, Any]:
         """`GET /runs/{run_id}/message-stats` for a run of THIS plane: `{wall_time_seconds, input_tokens,
         output_tokens, tool_calls}` summed over the run and its sub-runs (None where not yet known)."""
