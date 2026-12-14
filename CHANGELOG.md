@@ -10,6 +10,44 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-14
+
+### Changed
+
+- **The conversation list reads each conversation's counts instead of recounting them** (`run_metrics.py`,
+  `stores.py`; needs AbstractRuntime with `JsonlLedgerStore.metrics_many`). `GET /runs?include_metrics=true`
+  totals each listed turn and every run below it. On the file store it loaded each sub-run's whole state file
+  (only to learn its id) and parsed each sub-run's whole ledger, and kept the result in memory only: the first
+  list after every restart, and every list for a conversation still open, did it all again (measured on test
+  data: 24 s for 30 conversations with 5,536 sub-runs; 8 s inside a page load for 12 of them). Sub-runs are now
+  named by the run store's index and each ledger's counters are kept beside it (AbstractRuntime), extended only
+  by what was appended. The gateway's boot brings them up to date in a separate process at a lower priority,
+  after the run indexes (measured on a thread of the gateway's own process, the first page load after the
+  upgrade took 24 s instead of 1.7 s: every request waited its turn for the interpreter lock behind the
+  parsing), so the first list after an update reads them. The first start on this version counts every
+  existing ledger once, in that process; it is ended at shutdown and never delays another account's runner.
+
+- **The reads a client's first page makes pay their one-time costs at boot, and three of them no longer run
+  on the event loop** (`routes/gateway.py` `warm_start_reads`, `service.py`). Measured on the first call after a
+  start: `discovery/tools` 1.2-2.6 s, `discovery/capabilities` 1.3-2.4 s, `bundles` 0.9-1.6 s,
+  `config/capability-defaults` 0.9-1.5 s, `workflow-catalog` 0.9-1.5 s (AbstractCore's tool plugins, the
+  capability registry, the configuration manager and package metadata imported and built on first use), and
+  `bundles`, `workflow-catalog` and `discovery/tools` ran their whole body on the event loop, so every other
+  request, the app proxy's hops among them, waited for them: the seven reads AbstractCode waits for before its
+  first message all answered at the same instant. The boot now runs those one-time costs on a thread of its own
+  (`[INFO] start reads warmed in 0.5s (tools 0.49s, ...)` in the service log; the capabilities' provider probes are
+  not among them: a boot never starts a provider's program), and the three handlers run in the watchers pool. Measured on test data, the seven reads of a first page 6 s after a start: about 0.4 s (before: 0.77 s
+  after 20 s, 1.5-2 s sooner); through the app proxy with every request of the page sent at once, 0.4-0.5 s.
+  No answer is kept: every request computes its own, as before.
+
+### Fixed
+
+- **A slow read is named in the service log at every log level** (`app.py`). A request over
+  `ABSTRACTGATEWAY_SLOW_REQUEST_MS` (default 1000) was logged as a warning, which the default console level
+  (errors only) hides: the log of a gateway that kept a page waiting said nothing. A read (GET, HEAD) is now a
+  `[SLOW] 2026-12-14T19:08:03Z GET /api/gateway/... -> 200 in 21034 ms` line (the time in UTC, the path, never
+  the query); other requests, long by nature, keep the warning.
+
 ## [0.30.1] - 2026-12-14
 
 ### Changed

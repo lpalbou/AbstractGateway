@@ -1727,6 +1727,19 @@ async def list_workflow_catalog(
     include_inactive: bool = Query(default=False),
     include_denied: bool = Query(default=False),
 ) -> Dict[str, Any]:
+    """On the loop this handler's body (no await in it) ran whole, its first call's imports included:
+    every other request, the app proxy's hops among them, waited for it (2026-12-14). The watchers
+    pool, which may wait on the import lock (work_pools.py)."""
+    return await off_loop("watchers", _list_workflow_catalog_sync, request, scope, tenant_id, include_inactive, include_denied)
+
+
+def _list_workflow_catalog_sync(
+    request: Request,
+    scope: str = Query(default=CATALOG_SCOPE_TENANT),
+    tenant_id: Optional[str] = Query(default=None),
+    include_inactive: bool = Query(default=False),
+    include_denied: bool = Query(default=False),
+) -> Dict[str, Any]:
     principal = _principal_from_request(request)
     svc = get_gateway_service()
     scope0 = _require_supported_workflow_catalog_scope(scope)
@@ -8299,6 +8312,25 @@ def _agent_default_marks(defaults: Dict[str, Any], *, registry_scope: str) -> Di
     "AbstractFlow; imported: an uploaded .flow), and actions. `skipped` lists bundles the gateway refused, with the reason.",
 )
 async def list_bundles(
+    request: Request,
+    all_versions: bool = Query(default=False, description="If true, return one item per bundle version."),
+    include_drafts: bool = Query(default=False, description="If true, include draft bundle versions."),
+    include_deprecated: bool = Query(default=False, description="If true, include deprecated entrypoints in discovery."),
+    include_archived: bool = Query(default=False, description="If true, include archived bundles (marked `archived: true`)."),
+    executable_for: Optional[str] = Query(
+        default=None,
+        description="An interface id (e.g. abstractcode.agent.v1): only bundles with an entrypoint declaring it that the "
+        "signed-in principal may run (admin: all; others: available shared + their own; archived never). "
+        "`entrypoints` then lists only the entrypoints that declare it. The app workflow pickers read this.",
+    ),
+) -> Dict[str, Any]:
+    """On the loop this handler's body (no await in it) ran whole, its first call's imports included:
+    every other request, the app proxy's hops among them, waited for it (2026-12-14). The watchers
+    pool, which may wait on the import lock (work_pools.py)."""
+    return await off_loop("watchers", _list_bundles_sync, request, all_versions, include_drafts, include_deprecated, include_archived, executable_for)
+
+
+def _list_bundles_sync(
     request: Request,
     all_versions: bool = Query(default=False, description="If true, return one item per bundle version."),
     include_drafts: bool = Query(default=False, description="If true, include draft bundle versions."),
@@ -16745,6 +16777,13 @@ async def kg_query(req: KGQueryRequest, request: Request) -> KGQueryResponse:
 
 @router.get("/discovery/tools")
 async def discovery_tools() -> Dict[str, Any]:
+    """On the loop this handler's body (no await in it) ran whole, its first call's imports included:
+    every other request, the app proxy's hops among them, waited for it (2026-12-14). The watchers
+    pool, which may wait on the import lock (work_pools.py)."""
+    return await off_loop("watchers", _discovery_tools_sync, current_gateway_principal())
+
+
+def _discovery_tools_sync(principal: Any) -> Dict[str, Any]:
     """List available tool specs for thin clients (best-effort).
 
     Notes:
@@ -16756,7 +16795,7 @@ async def discovery_tools() -> Dict[str, Any]:
     """
     from ..mail.accounts import principal_email_tools
 
-    email_tools, email_off_reason = await _off_the_event_loop(principal_email_tools, current_gateway_principal())
+    email_tools, email_off_reason = principal_email_tools(principal)
     try:
         from abstractruntime.integrations.abstractcore.default_tools import list_default_tool_specs
 
@@ -16814,7 +16853,7 @@ async def discovery_tools() -> Dict[str, Any]:
     try:
         from ..mcp_run_tools import offered_tool_specs
 
-        for spec in await _off_the_event_loop(offered_tool_specs, _mcp_data_dir()):
+        for spec in offered_tool_specs(_mcp_data_dir()):
             items.append({**spec, "enabled": True, "approval_default": "ask"})
     except Exception as e:  # noqa: BLE001 - a broken registry must not hide the other tools
         catalog_warnings.append(f"MCP tools unavailable: {type(e).__name__}: {e}")
@@ -32775,3 +32814,66 @@ async def submit_command(req: SubmitCommandRequest) -> SubmitCommandResponse:
         pass
 
     return SubmitCommandResponse(accepted=bool(res.accepted), duplicate=bool(res.duplicate), seq=int(res.seq))
+
+
+def warm_start_reads(svc: Any, *, should_stop: Any = None) -> Dict[str, float]:
+    """Pay the one-time costs of the reads a client's first page makes, at boot, so the first person's
+    first request does not (2026-12-14: a first load after a restart waited for the first call of each
+    start read, 1.3-2.6 s each on the measuring machine: AbstractCore's tool plugins, the capability
+    registry, the configuration manager, package metadata, the bundle stores, all imported and built
+    on first use). `svc` is the service already built by the boot: nothing here looks a service up,
+    so a warm that outlives a stop can never build one (review 2026-12-14). `should_stop` (the gateway
+    is stopping) ends it between steps. Each step is independent and best effort; returns the seconds
+    each took. The answers are not kept: every request computes its own, as before. The capabilities'
+    provider probes are not made here: a boot must not start a provider's program."""
+    import time as _time
+
+    took: Dict[str, float] = {}
+    root_dir = Path(getattr(svc.config, "root_data_dir", None) or svc.stores.base_dir)
+
+    def step(name: str, fn: Any) -> None:
+        if should_stop is not None and should_stop():
+            return
+        t0 = _time.perf_counter()
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - a warm step that fails only leaves that cost to the first request
+            logger.info("start reads warm: %s skipped: %s: %s", name, type(exc).__name__, exc)
+        took[name] = round(_time.perf_counter() - t0, 3)
+
+    def tools() -> None:
+        from abstractruntime.integrations.abstractcore.default_tools import list_default_tool_specs
+
+        from ..mcp_run_tools import offered_tool_specs
+        from ..tool_catalog import clamp_disabled_approval, disabled_toolset_rows, join_registry_facts, plugin_error_warnings
+        from ..tool_inventory import _annotate_tier_approval
+
+        items = [dict(spec) for spec in list_default_tool_specs(email_enabled=False) if isinstance(spec, dict)]
+        rows, _warnings = disabled_toolset_rows(email_enabled=False, email_off_reason="not_connected")
+        plugin_error_warnings()
+        clamp_disabled_approval(_annotate_tier_approval(join_registry_facts(items + rows)))
+        offered_tool_specs(root_dir)
+
+    def capabilities() -> None:
+        for module, dist in (("abstractgateway", "abstractgateway"), ("abstractruntime", "AbstractRuntime"), ("abstractcore", "abstractcore"),
+                             ("abstractmemory", "AbstractMemory"), ("abstractvoice", "abstractvoice"), ("abstractvision", "abstractvision")):
+            _optional_package_status(module, dist)
+
+    def defaults() -> None:
+        _capability_defaults_payload_for(svc)
+
+    def bundles() -> None:
+        host = _require_bundle_host(svc)
+        for owner in (OWNER_GATEWAY, OWNER_USER):
+            _bundle_archive_store(host, {"kind": owner}).records()
+            _bundle_description_store(host, {"kind": owner}).records()
+        _workflow_catalog_store_for_service(svc)
+
+    def policy() -> None:
+        from ..workspace_policy import gateway_policy
+
+        gateway_policy(gateway_data_dir_from_env())
+
+    for name, fn in (("tools", tools), ("capabilities", capabilities), ("capability defaults", defaults), ("bundles", bundles), ("policy", policy)):
+        step(name, fn)
+    return took

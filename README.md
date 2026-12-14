@@ -168,12 +168,14 @@ The same pages are published at <https://www.lpalbou.info/AbstractGateway/>.
 
 ## What's new
 
-The current release is **0.30.1**. In the console's Sandbox chat a request that fails stays as your
-message marked "Not sent", with Retry, and two round buttons go to the beginning or the latest message
-while you scroll. Since 0.30.0 the lists of an account with many automations load in a fraction of a
+The current release is **0.30.2**. The reads a client's first page makes pay their one-time costs at the
+gateway's start instead of on your first request, three of them no longer hold the event loop, the
+conversation list reads each conversation's step, tool and token counts instead of recounting them from its
+history after every restart, and the gateway's log names every read that took over a second. Since 0.30.1 the console's Sandbox chat keeps a failed request as your
+message marked "Not sent", with Retry. Since 0.30.0 the lists of an account with many automations load in a fraction of a
 second: the automations list reads each card from the automation's own state, the conversation list
 no longer walks automation runs, and `GET /api/gateway/me/waits` answers what is waiting for you in
-one read. See the [changelog](CHANGELOG.md#0301---2026-12-14) for every release.
+one read. See the [changelog](CHANGELOG.md#0302---2026-12-14) for every release.
 
 ## For AI agents
 

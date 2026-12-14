@@ -131,7 +131,7 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(
     title="AbstractGateway",
     description="Durable Run Gateway for AbstractRuntime (commands + ledger replay/stream).",
-    version="0.30.1",  # the package version (tests/test_app_version.py; release.yml validates it)
+    version="0.30.2",  # the package version (tests/test_app_version.py; release.yml validates it)
     lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
@@ -368,7 +368,9 @@ app.include_router(triage_router, prefix="/api")
 # guessing). Every response carries X-Gateway-Duration-Ms = time spent INSIDE
 # the gateway app (through the security/CORS stack down to the handler), so
 # browser devtools show server-vs-network directly. Requests slower than
-# ABSTRACTGATEWAY_SLOW_REQUEST_MS (default 1000) log a warning; set
+# ABSTRACTGATEWAY_SLOW_REQUEST_MS (default 1000): a read (GET, HEAD) writes a
+# `[SLOW]` line to the service log at every log level, anything else logs a
+# warning; set
 # ABSTRACTGATEWAY_REQUEST_TIMING=1 to log EVERY request's duration at INFO
 # for waterfall correlation. Streams (SSE) get the header at response start —
 # it measures time-to-first-byte, not stream lifetime, which is the number
@@ -402,7 +404,20 @@ async def _request_timing(request, call_next):  # noqa: ANN001 - Starlette middl
     except ValueError:
         slow_ms = 1000.0
     logger = logging.getLogger("abstractgateway.timing")
-    if dt_ms >= slow_ms:
+    if dt_ms >= slow_ms and request.method in ("GET", "HEAD"):
+        # A slow READ, written to the service log itself whatever the console log level (the default level
+        # shows errors only): on 2026-12-14 a page waited over 20 s for this gateway and its log said nothing,
+        # because this line was a warning. Reads only (a generation is long by nature), the path only (a
+        # query can carry what the person typed), with the time (a plain log file has none).
+        import sys
+        from datetime import datetime, timezone
+
+        try:
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            print(f"[SLOW] {stamp} {request.method} {request.url.path} -> {response.status_code} in {dt_ms:.0f} ms", file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - a closed or broken stderr must never turn an answered request into an error
+            pass
+    elif dt_ms >= slow_ms:
         logger.warning("SLOW %s %s -> %s in %.1fms", request.method, request.url.path, response.status_code, dt_ms)
     elif (os.getenv("ABSTRACTGATEWAY_REQUEST_TIMING") or "").strip().lower() in {"1", "true", "on", "yes"}:
         logger.info("%s %s -> %s in %.1fms", request.method, request.url.path, response.status_code, dt_ms)
