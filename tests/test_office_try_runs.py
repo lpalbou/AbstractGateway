@@ -91,9 +91,9 @@ def _result(run: Any) -> Dict[str, Any]:
 def test_one_command_is_one_run_of_the_person_in_the_session_s_fresh_copy(office) -> None:
     person = _person()
     folder = person.try_folder("try-1")
-    assert not folder.exists() and folder.parent == person.data_dir / "workspaces" and folder.name.startswith("session-")
-    # the package's fixed code makes the folder and lays the copy (snapshots.copy_into creates its target)
-    folder.mkdir()
+    assert folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir())
+    assert folder.parent == person.data_dir / "workspaces" and folder.name.startswith("session-")
+    # the package's fixed code lays the copy into the real, empty folder
     (folder / "sum_numbers.py").write_text("import sys\nprint(sum(int(a) for a in sys.argv[1:]))\n")
 
     run = _finished(_command(person, "try-1", "python3 sum_numbers.py 1 2 3; echo note > made.txt; echo err >&2; exit 3")["run_id"])
@@ -124,7 +124,6 @@ def test_one_command_is_one_run_of_the_person_in_the_session_s_fresh_copy(office
 def test_its_only_tool_is_the_command_tool_and_it_reaches_nothing_outside_the_copy(office, tmp_path: Path) -> None:
     person = _person()
     folder = person.try_folder("try-2")
-    folder.mkdir()
     outside = tmp_path / "outside-secret.txt"
     outside.write_text("the host's file")
     calls = [{"name": "read_file", "arguments": {"file_path": str(outside)}}]
@@ -150,8 +149,7 @@ def test_refusals(office) -> None:
 
     assert refused(lambda: person.try_folder("../x")) == (400, "invalid_session_id")
     assert refused(lambda: person.try_folder("")) == (400, "invalid_session_id")
-    folder = person.try_folder("try-3")
-    folder.mkdir()
+    person.try_folder("try-3")
     assert refused(lambda: person.try_folder("try-3")) == (409, "try_folder_exists")
     assert refused(lambda: person.start_try_run(bundle_ref=other_ref, flow_id="pwd", session_id="try-3", input_data={})) == (404, "bundle_not_found")
     assert refused(lambda: person.start_try_run(bundle_ref="office-stub", flow_id="try", session_id="try-3", input_data={})) == (404, "bundle_not_found")
@@ -170,7 +168,6 @@ def test_the_folder_is_thrown_away_when_the_session_ends_and_a_link_is_never_fol
 
     person = _person()
     folder = person.try_folder("try-4")
-    folder.mkdir()
     (folder / "a.txt").write_text("x")
     assert person.end_try_folder("try-4") == {"ended": True} and not folder.exists()
     assert person.end_try_folder("try-4") == {"ended": False}
@@ -178,7 +175,8 @@ def test_the_folder_is_thrown_away_when_the_session_ends_and_a_link_is_never_fol
     kept.mkdir()
     (kept / "precious.txt").write_text("keep")
     linked = person.try_folder("try-5")
-    linked.symlink_to(kept, target_is_directory=True)
+    linked.rmdir()
+    linked.symlink_to(kept, target_is_directory=True)  # swapped for a link after it was made
     with pytest.raises(SeamError) as e:
         person.end_try_folder("try-5")
     assert e.value.reason_code == "try_folder_is_a_link" and (kept / "precious.txt").exists()

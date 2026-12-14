@@ -430,13 +430,16 @@ class RequestPlane(GatewayPlane):
 
     def try_folder(self, session_id: str) -> Path:
         """The gateway-owned folder every run of the try session `session_id` works in (the folder `/runs/start`
-        derives from a session id), which does NOT exist yet: the package's fixed code creates it and lays the fresh
-        copy of the result into it (`snapshots.copy_into` creates its target and refuses an existing one). 409
-        `try_folder_exists` when the session already has one: a try session's folder is made once."""
+        derives from a session id), made here, real and EMPTY: the package's fixed code lays the fresh copy of the
+        result into it. 409 `try_folder_exists` when the session already has one: a try session's folder is made once."""
         path = self._try_path(session_id)
         if path.exists() or path.is_symlink():
             raise SeamError(409, "try_folder_exists", f"the try session {session_id!r} already has its folder; start a new session")
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir()  # never exist_ok: a folder someone made in between is not this session's
+        except FileExistsError:
+            raise SeamError(409, "try_folder_exists", f"the try session {session_id!r} already has its folder; start a new session") from None
         return path
 
     def start_try_run(self, *, bundle_ref: str, flow_id: str, session_id: str, input_data: Mapping[str, Any]) -> Dict[str, Any]:
