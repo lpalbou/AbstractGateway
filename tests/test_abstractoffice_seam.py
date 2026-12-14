@@ -1027,3 +1027,53 @@ def test_a_plain_user_reads_the_runs_of_their_own_office_seat_and_nobody_else_do
             for path in ("", "/view", "/ledger", "/input_data"):
                 assert c.get(f"/api/gateway/runs/{rid}{path}", headers=alice).status_code == 200, (rid, path)
                 assert c.get(f"/api/gateway/runs/{rid}{path}", headers=bob).status_code == 404, (rid, path)
+
+
+def test_a_scheduled_office_automation_reaches_the_resolver_and_serves_its_schedule(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A floor's meeting schedule (contract abstractoffice collaboration-between-rooms.md section 4): an automation of the
+    person's account, created through the office's request plane, with a `schedule@2` trigger and a target in the
+    office's own bundles. Its next run and schedule sentence are served as for any scheduled automation; an occurrence
+    reaches the office's resolver (with no seat in its answer, the run simply runs); the person changes and removes it."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env, wait_until
+    from office_seam_stub import write_office_bundle
+
+    from abstractgateway import seam_api
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+
+    seen: list = []
+
+    def meeting(definition, data):
+        seen.append((definition.get("automation_id"), (definition.get("trigger") or {}).get("source_id")))
+        return data  # no seat: a meeting's flow has no agent, tool or network
+
+    stub.RESOLVER["fn"] = meeting
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    from abstractgateway.app import app
+
+    with TestClient(app) as c:
+        person = seam_api.RequestPlane(get_gateway_service(), local_admin_principal())
+        created = person.create_automation({
+            "request_id": "floor-1-meetings", "title": "floor 1 meeting",
+            "target": {"bundle_ref": "office-stub@1.0.0", "flow_id": "echo", "input_data": {
+                "prompt": "meet", "workspace": {"posture": "allowed_only", "default_mode": "rw", "folders": []}}},
+            "trigger": {"source_id": "schedule", "source_version": 2, "config": {"kind": "daily", "at": "08:00"}}})
+        aid = created["automation_id"]
+        summary = person.get_automation(aid)["summary"]
+        assert summary.get("next_run_at") and summary.get("schedule_text"), summary
+        first_next = summary["next_run_at"]
+        # an occurrence (run now, as the schedule would) reaches the office's resolver
+        r = c.post(f"/api/gateway/automations/{aid}/commands", headers=HEADERS, json={"command_id": "now-1", "type": "automation.run_now"})
+        assert r.status_code == 200, r.text
+        row = wait_until(lambda: (lambda rows: rows[0] if rows and rows[0]["status"] in ("completed", "failed") else None)(
+            person.list_occurrences(aid)["items"]), timeout_s=30)
+        assert row["status"] == "completed", row
+        assert (aid, "schedule") in seen, seen
+        # the person changes the time, then removes the schedule
+        person.revise_automation(aid, command_id="at-9", changes={"trigger": {"source_id": "schedule", "source_version": 2, "config": {"kind": "daily", "at": "09:00"}}})
+        wait_until(lambda: person.get_automation(aid)["summary"].get("next_run_at") not in (None, first_next), timeout_s=15)
+        person.archive_automation(aid, command_id="remove-1")
+        wait_until(lambda: person.get_automation(aid)["summary"].get("status") == "archived", timeout_s=15)
