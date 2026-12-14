@@ -1197,11 +1197,48 @@ interpreters are all confined by the kernel:
   express): the command is **refused** with one sentence that says why, and
   the run continues.
 
-Every command starts from the gateway's **scrubbed environment**. This is the
-same scrub the gateway applies to the apps it starts: nothing named
-`ABSTRACTGATEWAY_*` / `ABSTRACTCORE_*`, and no `*_TOKEN`, `*_SECRET`,
-`*_API_KEY`, `*_PASSWORD` or `*_KEY`. Each command also gets a private
-`TMPDIR` inside the run's workspace. The gateway sets this host policy once
+Every command a run starts (the command tool, the shell session, local helpers,
+`execute_python`) receives an **allow-list** of the gateway's environment
+(`command_sandbox.run_command_environment`), never the rest of it. An agent acts
+in a person's name only where that person granted it, and an inherited
+credential is not a grant. The list is what a program needs to run at all:
+`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG` and `LC_*`, `TERM`, `TZ`,
+`TMPDIR` and `__CF_USER_TEXT_ENCODING`, plus `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`,
+`COMSPEC`, `PATHEXT`, `TEMP`, `TMP` and `USERPROFILE` on Windows. `PATH` is
+rebuilt without the folders a confined command cannot read (user folders such as
+`~/.nvm/...`, mounted volumes, the shared temporary folders). Each command also
+gets a private `TMPDIR` inside the run's workspace.
+
+Up to 0.30.0 a command received the gateway's whole environment minus names
+starting `ABSTRACTGATEWAY_` / `ABSTRACTCORE_` or ending `_TOKEN`, `_SECRET`,
+`_API_KEY`, `_PASSWORD`, `_KEY`. The agora bridge's `AGORA_API_KEY__<ALIAS>`
+keys, `GITHUB_PAT`, a `DATABASE_URL` with its password, `*_CREDENTIALS`,
+`SSH_AUTH_SOCK` and a proxy URL with its password all reached it.
+
+**A variable a command needs** is added by an administrator, on purpose:
+`abstractgateway config set command_env_allow "GITHUB_TOKEN NPM_CONFIG_*"` or
+`POST /api/gateway/admin/runtime-config {"command_env_allow": ["GITHUB_TOKEN",
+"NPM_CONFIG_*"]}`. Each entry is an exact name or a prefix ending with `*`. It
+applies from the gateway's next start, and `GET /admin/runtime-config` lists it
+under `command_env` with the base list. Listing `PATH` keeps the gateway's `PATH`
+unchanged. The gateway's own secrets are refused by name and never handed on,
+even through a prefix: its own variables (`ABSTRACT*`), the agora keys
+(`AGORA_API_KEY*`), the model providers' `*_API_KEY`, `HF_TOKEN` and
+`HUGGING_FACE_HUB_TOKEN`. If a workflow relied on an inherited variable (a proxy,
+a certificate bundle such as `SSL_CERT_FILE`, a registry token), its commands
+no longer see it: add the variable to `command_env_allow`.
+
+The gateway's own children keep their own rules, since they run the gateway's
+code or software an administrator installed, not a run's command:
+- the apps it launches: `apps_manager._scrubbed_child_env`, the name-pattern
+  scrub above;
+- the model host, which needs the provider keys;
+- MCP servers, which get exactly the environment their registry entry names;
+- the maintenance runners.
+
+**Network.** Nothing filters a command's network access, sandboxed or not: a
+command reaches the internet and the machine's local services as the gateway
+can. The sandbox confines files, not connections. The gateway sets this host policy once
 per process at boot (`command_sandbox.configure_at_boot`, from
 `start_gateway_runner`; AbstractCore's `configure_host`). From then on a
 spawning tool call that does not carry a run's sandbox is refused.
@@ -1210,7 +1247,7 @@ spawning tool call that does not carry a run's sandbox is refused.
 `abstractgateway runner`) re-enables commands where the host cannot sandbox
 them: a host with **no** sandbox, or a run whose posture the host's sandbox
 cannot express (Linux Landlock expresses one posture).
-They then run with the gateway's own file access, still with the scrubbed
+They then run with the gateway's own file access, still with the allow-listed
 environment. The flag is off by default and has no environment variable. Where
 the sandbox applies it changes nothing. With `--reload` it is ignored (the app
 runs in uvicorn's reloader child). It is audited at boot as

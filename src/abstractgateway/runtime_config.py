@@ -2042,6 +2042,7 @@ def read_runtime_config(
         "stop_kill_switch_s": _stop_kill_switch_seconds_payload(stored),
         # AbstractOffice's ceilings ({name: {key, value, source, default, min, max, meaning}}), written as "office.<name>".
         "office": _office_payload(stored),
+        "command_env": _command_env_payload(stored),
         MODEL_IDLE_UNLOAD_KEY: _model_idle_unload_payload(data_dir, stored, launch),
         KEEP_AWAKE_KEY: _keep_awake_payload(data_dir, stored, launch),
         "allow_engine_install": _allow_engine_install_payload(stored),
@@ -2251,7 +2252,58 @@ def resolve_office_setting(data_dir: Path, name: str) -> int:
     return int(_office_payload(_read_store(Path(data_dir)))[name]["value"])
 
 
+#: The administrator's additions to a run's command environment (`command_sandbox.run_command_environment`): exact
+#: variable names or prefixes ending with `*`; the gateway's own secrets are refused. Read at the gateway's start.
+COMMAND_ENV_ALLOW_KEY = "command_env_allow"
+COMMAND_ENV_ALLOW_MAX = 100
+
+
+def parse_command_env_allow(raw: Any) -> List[str]:
+    """`command_env_allow`: a list of names or `PREFIX*` (ValueError with a sentence otherwise)."""
+    from .command_sandbox import check_command_env_entry
+
+    if isinstance(raw, str):
+        raw = [p for p in raw.replace(",", " ").split() if p]
+    if not isinstance(raw, list):
+        raise ValueError(f"{COMMAND_ENV_ALLOW_KEY} must be a list of variable names, not {raw!r}")
+    if len(raw) > COMMAND_ENV_ALLOW_MAX:
+        raise ValueError(f"{COMMAND_ENV_ALLOW_KEY} holds at most {COMMAND_ENV_ALLOW_MAX} names")
+    out: List[str] = []
+    for entry in raw:
+        name = check_command_env_entry(entry)
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def resolve_command_env_allow(data_dir: Path) -> List[str]:
+    """The stored additions, each re-checked (an entry that no longer passes is left out)."""
+    raw = _read_store(Path(data_dir)).get(COMMAND_ENV_ALLOW_KEY)
+    out: List[str] = []
+    for entry in raw if isinstance(raw, list) else []:
+        try:
+            out.extend(parse_command_env_allow([entry]))
+        except ValueError:
+            continue
+    return out
+
+
+def _command_env_payload(stored: Dict[str, Any]) -> Dict[str, Any]:
+    from .command_sandbox import COMMAND_ENV_BASE
+
+    raw = stored.get(COMMAND_ENV_ALLOW_KEY)
+    return {
+        "key": COMMAND_ENV_ALLOW_KEY,
+        "value": [e for e in (raw if isinstance(raw, list) else [])],
+        "base": list(COMMAND_ENV_BASE),
+        "meaning": ("variables a run's commands receive from the gateway's environment beyond the base list "
+                    "(exact names or PREFIX*); the gateway's own secrets are never given"),
+        "applies": "from the gateway's next start",
+    }
+
+
 _WRITE_KEYS = frozenset({
+    COMMAND_ENV_ALLOW_KEY,
     "process_manager", "backlog_exec_runner", "desktop_tray", "triage_repo_root", "executor", "operator_email", "stop_kill_switch_s",
     "allow_engine_install", "apps", "agents", "skills", "workspace_builtin_deny", MODEL_IDLE_UNLOAD_KEY,
     KEEP_AWAKE_KEY,
@@ -2404,6 +2456,18 @@ def write_runtime_config(
             except ValueError as exc:
                 raise RuntimeConfigError(f"{exc}; nothing was saved")
             applied[_office_key] = stored[_office_key]
+
+    if COMMAND_ENV_ALLOW_KEY in changes:
+        raw_e = changes[COMMAND_ENV_ALLOW_KEY]
+        if raw_e is None or (isinstance(raw_e, (str, list)) and not raw_e):
+            stored.pop(COMMAND_ENV_ALLOW_KEY, None)  # clear = the base list only
+            applied[COMMAND_ENV_ALLOW_KEY] = None
+        else:
+            try:
+                stored[COMMAND_ENV_ALLOW_KEY] = parse_command_env_allow(raw_e)
+            except ValueError as exc:
+                raise RuntimeConfigError(f"{exc}; nothing was saved")
+            applied[COMMAND_ENV_ALLOW_KEY] = stored[COMMAND_ENV_ALLOW_KEY]
 
     if MODEL_IDLE_UNLOAD_KEY in changes:
         raw_m = changes[MODEL_IDLE_UNLOAD_KEY]

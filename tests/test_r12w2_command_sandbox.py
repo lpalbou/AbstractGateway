@@ -93,11 +93,10 @@ def test_never_an_environment_variable() -> None:
     assert "getenv" not in src and "environ.get" not in src and "environ[" not in src
 
 
-def test_boot_configures_the_core_with_the_apps_scrub_and_audits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_boot_configures_the_core_with_the_command_allow_list_and_audits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from abstractruntime.integrations.abstractcore.command_sandbox_host import host_policy
 
     from abstractgateway import command_sandbox
-    from abstractgateway.apps_manager import _scrubbed_child_env
 
     monkeypatch.setenv("R12W2_PROBE_TOKEN", "t0ken")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
@@ -108,11 +107,11 @@ def test_boot_configures_the_core_with_the_apps_scrub_and_audits(monkeypatch: py
     pol = host_policy()
     assert pol["configured"] is True and pol["unsandboxed_commands_allowed"] is False
     keys = set(pol["env_keys"])
-    # The SAME scrub as the apps: byte-identical key set, no secret, no gateway variable.
-    assert keys == set(_scrubbed_child_env(dict(os.environ)))
-    for gone in ("R12W2_PROBE_TOKEN", "OPENAI_API_KEY", "SOME_SECRET", "ABSTRACTGATEWAY_AUTH_TOKEN", "ABSTRACTGATEWAY_DATA_DIR"):
+    # The allow-list (round 1407 review): only the base names, nothing else of the gateway's environment.
+    assert keys == set(command_sandbox.run_command_environment())
+    for gone in ("R12W2_PROBE_TOKEN", "OPENAI_API_KEY", "SOME_SECRET", "ABSTRACTGATEWAY_AUTH_TOKEN", "ABSTRACTGATEWAY_DATA_DIR", "R12W2_PLAIN"):
         assert gone not in keys, gone
-    assert "R12W2_PLAIN" in keys
+    assert "PATH" in keys
     # Audited once; a second boot in the same process changes nothing.
     again = command_sandbox.configure_at_boot()
     assert again["first"] is False

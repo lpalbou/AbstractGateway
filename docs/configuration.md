@@ -1416,6 +1416,15 @@ workspace browser keeps hiding them.
 {value: [paths], enabled, source}`. The file tools honour the deny list; shell
 commands a run is allowed to execute are not confined by it.
 
+**The environment a run's commands receive** is an allow-list
+(`docs/security.md`, "Commands"): `PATH` (rebuilt without the folders a
+confined command cannot read), `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+`LC_*`, `TERM`, `TZ`, `TMPDIR` and the Windows essentials. An administrator adds
+other names on purpose: `abstractgateway config set command_env_allow
+"GITHUB_TOKEN NPM_CONFIG_*"` (exact names, or prefixes ending with `*`; `PATH`
+keeps the gateway's `PATH` as it is), read at the gateway's next start. The
+gateway's own secrets are refused.
+
 A run cannot use a folder inside the gateway's data folder as its
 `workspace_root`, except the conversation folder the gateway made for the same
 user and session (or one of that user's per-run folders). This check applies

@@ -8,9 +8,11 @@ the same flattened keys the file tools read (``run_workspace_guard.apply_workspa
 gateway owns two HOST-level facts, set ONCE per process at boot, never per run and never from an
 environment variable (DESIGN R12.1, "R12 SANDBOX SPEC — FINAL"):
 
-- the base environment of every command: the gateway's SCRUBBED environment, computed by the very
-  function the gateway uses for the apps it starts (``apps_manager._scrubbed_child_env``: no token,
-  secret, password or key, nothing named ABSTRACTGATEWAY_* / ABSTRACTCORE_*);
+- the base environment of every command: an ALLOW-LIST (``run_command_environment``): only the
+  names a program needs to run at all (``COMMAND_ENV_BASE``) and those an administrator added on purpose
+  (the ``command_env_allow`` runtime setting), never one of the gateway's own secrets; PATH rebuilt without
+  the folders a confined command cannot read. The apps the gateway starts are the gateway's own children
+  and keep their own rule (``apps_manager._scrubbed_child_env``);
 - ``unsandboxed_commands_allowed``: off unless ``abstractgateway serve --unsandboxed-commands`` (or
   the split ``runner`` started with the same flag). It only matters where the host cannot sandbox a
   command (no sandbox at all, or a run whose workspace policy the host's sandbox cannot express); it
@@ -66,11 +68,117 @@ def _reset_for_tests() -> None:
     reset_host_for_tests()
 
 
-def scrubbed_environment() -> Dict[str, str]:
-    """The base environment of every command: the apps' scrub, applied to this process's env."""
-    from .apps_manager import _scrubbed_child_env
+#: What a program needs to run at all, the only names a run's command inherits from the gateway (exact names, or a
+#: prefix ending with `*`). Each one, and what breaks without it: PATH (no program found by name; rebuilt, see
+#: `_rebuilt_path`), HOME (git, pip, npm and shells look for their files there), USER / LOGNAME (tools that name the
+#: user: git, ssh, getpass), SHELL (programs that start a sub-shell), LANG and LC_* (text is read as ASCII; non-ASCII
+#: names and output break), TERM (terminal programs refuse or print control codes), TZ (times in the wrong zone),
+#: TMPDIR (temporary files; the sandbox sets its own private one), __CF_USER_TEXT_ENCODING (macOS: the text encoding
+#: CoreFoundation programs use). On Windows: SYSTEMROOT, SYSTEMDRIVE and WINDIR (the system's own libraries; Python
+#: and most programs fail at start without SYSTEMROOT), COMSPEC (the shell), PATHEXT (`git` finds git.exe), TEMP /
+#: TMP (temporary files), USERPROFILE (the Windows HOME).
+COMMAND_ENV_BASE = (
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_*", "TERM", "TZ", "TMPDIR", "__CF_USER_TEXT_ENCODING",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
+)
+#: The gateway's own secrets, never given to a run's command even when an administrator lists them: the framework's
+#: own variables (ABSTRACTGATEWAY_*, ABSTRACTCORE_*, ABSTRACT_TELEGRAM_*, ...), the agora bridge's keys, and the model
+#: providers' credentials the gateway calls models with.
+_SECRET_PREFIXES = ("ABSTRACT", "AGORA_API_KEY")
+_SECRET_SUFFIXES = ("_API_KEY",)
+_SECRET_NAMES = frozenset({"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
+# The folders a sandboxed command cannot read under "Deny everything, allow listed workspaces" (plus HOME): a PATH
+# entry there names a program the command could never start.
+_UNREADABLE_ROOTS = {
+    "darwin": ("/Users", "/Volumes", "/private/var/root", "/private/tmp", "/private/var/folders"),
+    "linux": ("/home", "/root", "/mnt", "/media", "/srv", "/run/user"),
+}
 
-    return _scrubbed_child_env(dict(os.environ))
+
+def _windows() -> bool:
+    return os.name == "nt"
+
+
+def _norm(name: str) -> str:
+    return name.upper() if _windows() else name
+
+
+def is_gateway_secret_name(name: str) -> bool:
+    """True for a variable that is one of the gateway's own secrets (never handed to a run's command)."""
+    up = str(name).upper()
+    return up.startswith(_SECRET_PREFIXES) or up.endswith(_SECRET_SUFFIXES) or up in _SECRET_NAMES
+
+
+def check_command_env_entry(entry: Any) -> str:
+    """One administrator entry of `command_env_allow`: an exact variable name, or a prefix ending with `*`; refused
+    (ValueError with a sentence) when it is malformed or would admit one of the gateway's own secrets."""
+    import re
+
+    text = str(entry or "").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\*?", text):
+        raise ValueError(f"{entry!r} is not a variable name (letters, digits and _, optionally ending with * for a prefix)")
+    if text.endswith("*"):
+        prefix = text[:-1].upper()
+        if any(p.startswith(prefix) or prefix.startswith(p) for p in _SECRET_PREFIXES):
+            raise ValueError(f"{text!r} would admit the gateway's own secrets ({', '.join(p + '*' for p in _SECRET_PREFIXES)})")
+    elif is_gateway_secret_name(text):
+        raise ValueError(f"{text!r} is one of the gateway's own secrets (the framework's variables, the agora keys, the "
+                         "model providers' *_API_KEY and Hugging Face tokens): a command never receives it")
+    return text
+
+
+def _matches(name: str, entries: Any) -> bool:
+    n = _norm(name)
+    for e in entries:
+        e = _norm(str(e))
+        if (e.endswith("*") and n.startswith(e[:-1])) or n == e:
+            return True
+    return False
+
+
+def _rebuilt_path(path: str, source: Dict[str, str]) -> str:
+    """PATH without the folders a confined command cannot read (user data, mounted volumes, shared temp, HOME)."""
+    import sys
+
+    roots = list(_UNREADABLE_ROOTS.get("darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else "", ()))
+    home = source.get("USERPROFILE" if _windows() else "HOME")
+    if home:
+        roots.append(home)
+    real_roots = [os.path.realpath(r) for r in roots if r]
+
+    def unreadable(entry: str) -> bool:
+        real = os.path.realpath(entry)
+        return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in real_roots)
+
+    return os.pathsep.join(e for e in path.split(os.pathsep) if e and not unreadable(e))
+
+
+def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: Any = ()) -> Dict[str, str]:
+    """THE environment a run's command starts from (every process-spawning tool of a run: the command tool, the shell
+    session, local helpers, execute_python): only `COMMAND_ENV_BASE` and the names an administrator added
+    (`extra`, the `command_env_allow` setting), never one of the gateway's own secrets. PATH is rebuilt without the
+    folders a confined command cannot read, unless the administrator listed `PATH` itself (then it is kept as is)."""
+    env = dict(os.environ if source is None else source)
+    extra = tuple(str(e) for e in (extra or ()))
+    out: Dict[str, str] = {}
+    for name, value in env.items():
+        if is_gateway_secret_name(name):
+            continue
+        if _matches(name, COMMAND_ENV_BASE) or _matches(name, extra):
+            out[name] = value
+    for name in list(out):
+        if _norm(name) == "PATH" and not any(_norm(e) == "PATH" for e in extra):
+            out[name] = _rebuilt_path(out[name], env)
+    return out
+
+
+def scrubbed_environment() -> Dict[str, str]:
+    """The base environment of every run's command, as configured now (`run_command_environment` with the
+    administrator's `command_env_allow`)."""
+    from .runtime_config import resolve_command_env_allow
+    from .users import gateway_data_dir_from_env
+
+    return run_command_environment(extra=resolve_command_env_allow(gateway_data_dir_from_env()))
 
 
 def _audit(entry: Dict[str, Any]) -> None:
