@@ -9439,6 +9439,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
         else callerSignal.addEventListener("abort", () => { try { controller.abort(); } catch {} }, { once: true });
       }
       const timedOut = `Request timed out after ${Math.round(budget / 1000)}s (gateway did not answer ${path}).`;
+      // A timeout is marked (`timedOut`): the gateway may still be running the
+      // request, so a caller must not take it for a refusal and send it again.
+      const timeoutError = () => Object.assign(new Error(timedOut), { timedOut: true });
       let timer = null;
       // The deadline spans the body read too: a gateway that sends headers
       // and then stalls mid-body is as stuck as one that never answers.
@@ -9446,7 +9449,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
         ? new Promise((_, reject) => {
             timer = setTimeout(() => {
               if (controller) { try { controller.abort(); } catch {} }
-              reject(new Error(timedOut));
+              reject(timeoutError());
             }, budget);
           })
         : null;
@@ -9469,7 +9472,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
           cancelled.name = "AbortError";
           throw cancelled;
         }
-        if (e && (e.name === "AbortError" || e.message === timedOut)) throw new Error(timedOut);
+        if (e && (e.name === "AbortError" || e.timedOut)) throw timeoutError();
         throw new Error(`Gateway unreachable: ${(e && e.message) || e}`);
       } finally {
         if (timer !== null) clearTimeout(timer);
@@ -15367,7 +15370,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      return {
 	        messages: state.sandboxChat,
 	        draft: state.sandboxDraft,
-	        onDraftChange: (next) => { state.sandboxDraft = String(next || ""); renderSandboxChat(); },
+	        onDraftChange: (next) => { state.sandboxDraft = String(next || ""); sandboxNotice(""); renderSandboxChat(); },
 	        onSend: (draft) => runSandbox(draft),
 	        busy: state.sandboxBusy,
 	        busyLabel: "Generating…",
@@ -15492,27 +15495,47 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      state.sandboxSeconds[mode] = seconds;
 	      return seconds;
 	    }
+	    // A send problem, on the line under the chat (cleared by the next send or edit).
+	    function sandboxNotice(text) {
+	      $("sandbox-message").textContent = text || "";
+	      $("sandbox-message").className = text ? "message error" : "message";
+	    }
 	    async function runSandbox(draftText) {
-	      $("sandbox-message").textContent = "";
-	      $("sandbox-message").className = "message";
-	      const prompt = String(draftText ?? state.sandboxDraft ?? "").trim();
+	      sandboxNotice("");
+	      const words = String(draftText ?? state.sandboxDraft ?? "");
+	      const prompt = words.trim();
 	      const attachments = state.sandboxAttachments.filter((item) => item.status === "attached");
 	      if (!prompt && !attachments.length) return;
+	      // A failed send WITH files is not the kit's "Not sent" (its Retry resends
+	      // words only): the words and the files go back in the box, appended to
+	      // anything typed or attached meanwhile (Send is held while busy, the box
+	      // and Attach are not), and the reason shows under the chat. Without files
+	      // it rejects: "Not sent" with Retry / Edit / Delete.
+	      const notSent = (err) => {
+	        if (!attachments.length) throw err;
+	        const typed = state.sandboxDraft.trim() && state.sandboxDraft !== words ? `${state.sandboxDraft.replace(/\\s+$/, "")}\\n` : "";
+	        state.sandboxDraft = typed + words;
+	        state.sandboxAttachments = [...state.sandboxAttachments.filter((item) => !attachments.includes(item)), ...attachments];
+	        const reason = String((err && err.message) || err || "The gateway did not answer.").replace(/[.\\s]+$/, "");
+	        sandboxNotice(`Not sent: ${reason}. Your message and its files are back in the box.`);
+	      };
 	      const row = selectedSandboxRoute();
 	      const key = defaultRowKey(row);
 	      const mode = sandboxRouteMode(key);
 	      // Music and sound run on the backend picked in the sandbox, even with no Multimodal route.
 	      const pickedBackend = (mode === "music" || mode === "sound") && $("sandbox-music-provider").value;
-	      if (!defaultRowConfigured(row) && !pickedBackend) throw new Error(`${sandboxRouteLabel(row)} is not configured.`);
+	      if (!defaultRowConfigured(row) && !pickedBackend) return notSent(new Error(`${sandboxRouteLabel(row)} is not configured.`));
 	      const promptText = prompt || "Please analyze the attached file(s).";
 	      // The draft and the chips clear BEFORE the request leaves: the
 	      // message is in the thread, the composer is ready for the next one.
 	      state.sandboxDraft = "";
 	      state.sandboxAttachments = state.sandboxAttachments.filter((item) => item.status === "uploading");
-	      sandboxPush({ role: "user", title: "You", content: promptText, stats: attachments.map((item) => ({ label: item.name, title: "Attached file" })) });
+	      const userId = sandboxPush({ role: "user", title: "You", content: promptText, stats: attachments.map((item) => ({ label: item.name, title: "Attached file" })) });
 	      state.sandboxBusy = true;
 	      const started = Date.now();
 	      let pendingId = "";
+	      // Once the answer is in, nothing after it (its stats) makes it a failed send.
+	      let received = false;
 	      try {
 	        if (mode === "text") {
 	          const provider = row.provider;
@@ -15535,14 +15558,11 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          pendingId = sandboxPush({ role: "assistant", title: model, content: "", live: { callId: "sandbox", reasoning: "", label: "generating answer" } });
 	          const res = await api("/api/gateway/sandbox/generate", { slow: true, method: "POST", body: JSON.stringify(payload) });
 	          const text = res.response || "(empty response)";
+	          sandboxPatch(pendingId, { content: text, reasoning: res.reasoning || undefined, live: undefined });
 	          state.sandboxMessages.push({ role: "user", content: promptText }, { role: "assistant", content: text });
+	          received = true;
 	          const usage = sandboxUsageLabel(res.usage, Date.now() - started);
-	          sandboxPatch(pendingId, {
-	            content: text,
-	            reasoning: res.reasoning || undefined,
-	            live: undefined,
-	            stats: [usage, speculationSummary(res)].filter(Boolean).map((label) => ({ label })),
-	          });
+	          sandboxPatch(pendingId, { stats: [usage, speculationSummary(res)].filter(Boolean).map((label) => ({ label })) });
 	        } else {
 	          const runId = sandboxRunId();
 	          let endpoint = "";
@@ -15581,18 +15601,28 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	          // missed when the literal-path siblings were marked.
 	          const res = await api(endpoint, { slow: true, method: "POST", body: JSON.stringify(body) });
 	          if (res.ok === false) throw new Error(res.error || res.code || "Generation failed.");
+	          received = true;
 	          const ref = res.image_artifact || res.audio_artifact || res.music_artifact || res.video_artifact || null;
 	          const kind = mode === "image" ? "image" : mode === "video" ? "video" : "audio";
 	          sandboxPatch(pendingId, { live: undefined, stats: [{ label: formatSandboxDuration(Date.now() - started) || "done" }] });
 	          await sandboxAttachMedia(pendingId, { runId, ref, kind, label: kind === "image" ? "Open image" : kind === "video" ? "Open video" : "Open audio" });
 	        }
 	      } catch (err) {
-	        // The failure replaces the pending reply in the thread, with the
-	        // gateway's reason (never a silent stop).
-	        const message = String(err.message || err);
-	        const failed = { role: "system", level: "error", title: "Error", content: message, live: undefined };
-	        if (pendingId) sandboxPatch(pendingId, failed);
-	        else sandboxPush(failed);
+	        if (received) {
+	          console.warn("AbstractGateway console: the Sandbox answer arrived, its details did not:", err);
+	        } else if (err && err.timedOut) {
+	          // A timeout is not a refusal: the gateway may still be generating, so
+	          // it is an error in the thread with the reason, never "Not sent" (a
+	          // Retry would start a second generation).
+	          const failed = { role: "system", level: "error", title: "Error", content: String(err.message || err), live: undefined };
+	          if (pendingId) sandboxPatch(pendingId, failed);
+	          else sandboxPush(failed);
+	        } else {
+	          // This attempt's own messages leave the thread (left in, the kit would
+	          // take the user message for the sent one and drop its "Not sent" copy).
+	          state.sandboxChat = state.sandboxChat.filter((m) => m.id !== userId && m.id !== pendingId);
+	          notSent(err);
+	        }
 	      } finally {
 	        state.sandboxBusy = false;
 	        renderSandboxChat();
@@ -15604,8 +15634,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      state.sandboxAttachments = [];
 	      state.sandboxChat = [];
 	      state.sandboxDraft = "";
-	      $("sandbox-message").textContent = "";
-	      $("sandbox-message").className = "message";
+	      sandboxNotice("");
 	      renderSandboxChat();
 	    }
 	    function defaultRowTestable(row) {

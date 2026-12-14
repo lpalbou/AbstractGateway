@@ -10,6 +10,21 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-14
+
+### Changed
+
+- **The console's Sandbox chat keeps a failed request as "Not sent", with Retry** (`console.py`; the islands
+  bundle is rebuilt from AbstractUIC ui-kit 0.9.34 with panel-chat 0.9.19, it was ui-kit 0.9.19). A request the
+  gateway refuses or fails is no longer an "Error" message in the thread: the person's message stays as
+  "Not sent" with the gateway's reason and Retry, Edit and Delete. A failed message with attached files is
+  not kept that way (Retry would resend the words only): its words and files go back in the message box, after
+  anything typed or attached meanwhile, the line under the chat says "Not sent: <reason>. Your message and its
+  files are back in the box." until the next edit or send, and Send sends both again. A request that timed out stays an error in the thread,
+  since the gateway may still be generating. An answer that arrived is never shown as "Not sent". While
+  scrolling, two round buttons at the bottom right go to the beginning or the latest message; they show for a
+  moment after a scroll and never cover text. The Docs assistant's send button can turn into Stop.
+
 ## [0.30.0] - 2026-12-13
 
 ### Added

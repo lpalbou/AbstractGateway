@@ -103,6 +103,105 @@ try {
   check(await root.locator(".pc-chat-item--assistant .pc-chat-body strong").count() >= 1, "the reply's markdown is rendered by the kit card");
   check((await textarea.inputValue()) === "", "the draft is cleared after the send");
 
+  // 3b. A send that fails is the kit's "Not sent" message (the reason, Retry / Edit / Delete), not a
+  // console error line; Retry sends the same words once and the reply replaces it.
+  const shots = process.env.ABSTRACTGATEWAY_SANDBOX_SHOTS;
+  if (shots) mkdirSync(shots, { recursive: true });
+  let generate = "fail";
+  await page.route(/\/api\/gateway\/sandbox\/generate$/, (r) => {
+    if (generate === "fail") return r.fulfill({ status: 502, json: { detail: "browser test: the model did not answer" } });
+    if (generate === "long") return r.fulfill({ json: { ok: true, response: Array.from({ length: 80 }, (_, i) => `Line ${i + 1} of a long answer that makes the thread scroll.`).join("\n\n") } });
+    return r.continue();
+  });
+  const words = "Answer me after one failure";
+  await textarea.fill(words);
+  await textarea.press("Enter");
+  const unsent = root.locator(".pc-chat-item--unsent");
+  await unsent.waitFor({ timeout: 30000 }).catch(() => {});
+  check(await unsent.count() === 1, "a failed send stays in the thread as one Not sent message");
+  const unsentText = await unsent.innerText().catch(() => "");
+  check(/Not sent/.test(unsentText) && /the model did not answer/.test(unsentText) && unsentText.includes(words), "the Not sent message shows the words and the gateway's reason", unsentText);
+  check(await unsent.locator('[data-action="retry-send"]').count() === 1 && await unsent.locator('[data-action="edit-unsent"]').count() === 1 && await unsent.locator('[data-action="discard-unsent"]').count() === 1, "Not sent offers Retry, Edit and Delete");
+  check(await root.locator(".pc-chat-item--error, .pc-workflow-chat__error").count() === 0, "no console error message or banner beside it");
+  check(await root.locator(".pc-chat-item--user").filter({ hasText: words }).count() === 1, "the words are in the thread once");
+  check((await textarea.inputValue()) === "", "the message box is empty after the failed send");
+  if (shots) await root.screenshot({ path: path.join(shots, "sandbox-not-sent.png") });
+  generate = "pass";
+  const before = sandboxRequests;
+  await unsent.locator('[data-action="retry-send"]').click();
+  await page.waitForFunction((w) => (document.getElementById("sandbox-chat-root").textContent || "").includes(`Fake reply to: ${w}`), words, { timeout: 60000 }).catch(() => {});
+  check(sandboxRequests === before + 1, "Retry posted the send once", sandboxRequests - before);
+  check(await unsent.count() === 0, "the Not sent message is gone once Retry went");
+  check(await root.locator(".pc-chat-item--user").filter({ hasText: words }).count() === 1, "after Retry the words are in the thread once");
+  check((await root.locator(".pc-chat-thread").innerText()).includes(`Fake reply to: ${words}`), "Retry's reply is in the thread");
+
+  // 3b'. A failed send WITH files is not "Not sent" (Retry would resend the words only): the words and the
+  // file go back in the box, the reason shows under the chat, and Send sends both again.
+  await page.locator("#sandbox-file-input").setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await root.locator(".af-sandbox-chat__chip.is-attached").waitFor({ timeout: 30000 }).catch(() => {});
+  generate = "fail";
+  const withFile = "Read the attached note";
+  await textarea.fill(withFile);
+  await textarea.press("Enter");
+  await page.waitForFunction(() => /^Not sent: /.test(document.getElementById("sandbox-message").textContent || ""), null, { timeout: 30000 }).catch(() => {});
+  check((await page.locator("#sandbox-message").innerText()).includes("the model did not answer") && /back in the box/.test(await page.locator("#sandbox-message").innerText()), "a failed send with files says why under the chat", await page.locator("#sandbox-message").innerText());
+  check((await textarea.inputValue()) === withFile, "its words are back in the message box", await textarea.inputValue());
+  check(await root.locator(".af-sandbox-chat__chip.is-attached").filter({ hasText: "note.txt" }).count() === 1, "its file is back in the composer");
+  check(await root.locator(".pc-chat-item--unsent").count() === 0 && await root.locator(".pc-chat-item--user").filter({ hasText: withFile }).count() === 0, "no Not sent copy and no attempt left in the thread");
+  if (shots) await root.locator("xpath=..").screenshot({ path: path.join(shots, "sandbox-not-sent-files.png") });
+  await textarea.press("End");
+  await textarea.type(" ");
+  check((await page.locator("#sandbox-message").innerText()) === "", "an edit clears the send problem line");
+  generate = "pass";
+  await textarea.press("Enter");
+  await page.waitForFunction((w) => (document.getElementById("sandbox-chat-root").textContent || "").includes(`Fake reply to: ${w}`), withFile, { timeout: 60000 }).catch(() => {});
+  check((await root.locator(".pc-chat-thread").innerText()).includes(`Fake reply to: ${withFile}`), "Send again goes with the same words");
+  check(await root.locator(".af-sandbox-chat__chip").count() === 0, "and its file left the composer with it");
+
+  // 3c. Jump buttons: shown after the person scrolls a long thread, in a gutter that covers no text.
+  generate = "long";
+  await textarea.fill("Give me a long answer");
+  await textarea.press("Enter");
+  await page.waitForFunction(() => /Line 80 of a long answer/.test(document.getElementById("sandbox-chat-root").textContent || ""), null, { timeout: 30000 }).catch(() => {});
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.waitForTimeout(300);
+    const scroller = root.locator(".pc-chat-thread");
+    await scroller.hover();
+    await page.mouse.wheel(0, -1500);
+    await page.waitForTimeout(300);
+    const jump = await root.evaluate((el) => {
+      const rect = (n) => { const b = n.getBoundingClientRect ? n.getBoundingClientRect() : n; return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; };
+      const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const thread = el.querySelector(".pc-chat-thread");
+      const box = el.querySelector(".pc-chat-jump");
+      const view = rect(thread);
+      const buttons = [...el.querySelectorAll(".pc-chat-jump__button")].filter((b) => !b.hidden && b.getBoundingClientRect().width > 0);
+      // Every visible line box of message text (not a bubble's padding; clipped by the thread).
+      const texts = [];
+      for (const body of el.querySelectorAll(".pc-chat-item .pc-chat-body")) {
+        const range = document.createRange();
+        range.selectNodeContents(body);
+        for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0 && hit(rect(r), view)) texts.push(rect(r));
+      }
+      // A wide thread has a gutter: nothing may overlap. A narrow one has a band at its bottom edge,
+      // opaque while it shows: text scrolls under it (hidden, never drawn through the buttons).
+      const band = getComputedStyle(box).width !== "0px";
+      const under = getComputedStyle(box, "::before");
+      const opaque = band && under.opacity === "1" && !/rgba\(.*,\s*0\)$|transparent/.test(under.backgroundColor);
+      const covered = band && opaque ? [] : buttons.flatMap((b) => texts.filter((t) => hit(rect(b), t)).map((t) => ({ button: b.getAttribute("data-action"), text: t })));
+      return { shown: box.getAttribute("data-visible") === "true", band, opaque, buttons: buttons.map((b) => b.getAttribute("data-action")), covered: covered.slice(0, 3) };
+    });
+    check(jump.shown && jump.buttons.length >= 1, `jump buttons show after a scroll at ${viewport.width}px`, jump);
+    check(jump.band === (viewport.width < 480), `jump buttons in a gutter on a wide thread, a band on a narrow one, at ${viewport.width}px`, jump);
+    check(jump.covered.length === 0, `jump buttons cover no message text at ${viewport.width}px`, jump);
+    if (shots) await page.screenshot({ path: path.join(shots, `sandbox-jump-${viewport.width}.png`) });
+    await page.waitForTimeout(1900);
+    check(await root.locator('.pc-chat-jump[data-visible="true"]').count() === 0, `jump buttons hide again after the scroll at ${viewport.width}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.unroute(/\/api\/gateway\/sandbox\/generate$/);
+
   // 4. An unconfigured mode stays choosable and says why it cannot send.
   const unconfigured = modes.buttons.findIndex((b) => b.unconfigured);
   check(unconfigured >= 0, "the fixture has at least one unconfigured mode (so the blocked notice is exercised)", modes.buttons);
@@ -124,7 +223,8 @@ try {
   await docs.waitFor({ state: "visible" });
   check(await docs.locator(".pc-composer--compact").count() === 1, "Docs assistant uses the rounded shared default too");
   check(await docs.locator("textarea").getAttribute("rows") === "2", "Docs assistant does not pin the old single-line layout");
-  check(await docs.locator(".pc-composer__send--compact svg").count() === 1, "Docs assistant retains the shared accessible send icon");
+  // The Docs assistant's send can morph into Stop: its icons are send, stop and loader.
+  check(await docs.locator('.pc-composer__send--compact[aria-label="Send"] svg').count() >= 1, "Docs assistant retains the shared accessible send icon");
   console.log(JSON.stringify({ failures, checks, sandboxRequests }));
 } finally {
   await browser.close();

@@ -168,10 +168,12 @@ The same pages are published at <https://www.lpalbou.info/AbstractGateway/>.
 
 ## What's new
 
-The current release is **0.30.0**. The lists of an account with many automations load in a fraction of a
+The current release is **0.30.1**. In the console's Sandbox chat a request that fails stays as your
+message marked "Not sent", with Retry, and two round buttons go to the beginning or the latest message
+while you scroll. Since 0.30.0 the lists of an account with many automations load in a fraction of a
 second: the automations list reads each card from the automation's own state, the conversation list
 no longer walks automation runs, and `GET /api/gateway/me/waits` answers what is waiting for you in
-one read. See the [changelog](CHANGELOG.md#0300---2026-12-13) for every release.
+one read. See the [changelog](CHANGELOG.md#0301---2026-12-14) for every release.
 
 ## For AI agents
 
