@@ -170,6 +170,11 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # The person switches the CALLER's own room to hands-on or back: what the person's own messages may address in
     # that room (the room package's record), nothing of the gateway's.
     ("PUT", "/api/gateway/office/rooms/{room}/hands-on"),
+    # The person groups two to five of the CALLER's own open rooms into a program: a hub channel among those rooms'
+    # representatives and a record in the office's own folder (the room package's), nothing of the gateway's.
+    ("POST", "/api/gateway/office/programs"),
+    # The person's named act on a task card of the CALLER's own hands-on room (cancel, postpone, queue, pin).
+    ("POST", "/api/gateway/office/rooms/{room}/tasks/act"),
     # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
     # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
     ("POST", "/api/gateway/office/rooms/{room}/preview"),
