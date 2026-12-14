@@ -2220,6 +2220,10 @@ OFFICE_SETTINGS: Dict[str, Tuple[str, int, int, int]] = {
     "brownout_min_failures": ("rate-limited, server-error or timed-out model calls within the window that make a room call its model service too small", 3, 1, 1000),
     "brownout_min_failure_percent": ("the share of a window's model calls, in percent, that failed that way and makes a room call its model service too small", 20, 1, 100),
     "brownout_retry_after_s": ("a wait the model service asked for (Retry-After), in seconds, from which a room calls it too small", 30, 1, 86_400),
+    # The managers' floor meeting (abstractoffice collaboration-between-rooms.md section 4; its `settings.py`).
+    "floor_meeting_deadline_s": ("seconds after which a floor meeting closes with the positions that are in", 1800, 60, 86_400),
+    "floor_meeting_max_seats": ("the most representatives one floor meeting wakes", 8, 2, 20),
+    "floor_meetings_per_day": ("the meetings one floor may hold per day, called or scheduled", 2, 1, 24),
 }
 OFFICE_SETTING_PREFIX = "office."
 
