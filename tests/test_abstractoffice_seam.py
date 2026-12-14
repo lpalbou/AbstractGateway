@@ -508,7 +508,7 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         person = seam_api.RequestPlane(svc, local_admin_principal(), source_ids=("webhook.received",))
         assert background.data_dir.is_dir() and background.user and background.tenant
         for name in ("create_connection", "update_connection", "delete_connection", "create_automation", "revise_automation",
-                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "open_attachment",
+                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "open_attachment", "open_preview",
                      "max_attachment_bytes", "start_run", "runtime", "host"):
             assert not hasattr(background, name), f"the background plane must not offer {name}"
         for name in ("start_run", "runtime", "host"):

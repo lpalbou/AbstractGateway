@@ -955,6 +955,37 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   gateway's own file access: `seam_api.workspace_outside_assigned_root` then answers with that reason
   for any seat that may run commands, and the package refuses to run it. The same check refuses an
   assigned folder reached through a link and any widening a later revision brings.
+- **Trying a room's product: the preview** (`previews.py`). A page a room made runs in the person's
+  browser, on the gateway's own address, without ever reaching the gateway's session:
+  - Only the request plane makes one (`open_preview`), for the signed-in caller, over a fixed copy the
+    package names file by file: each must lie in the package's own storage (`<plane data
+    dir>/abstractoffice/`, which no run can write; a seat's folder under `workspaces/` never can), with
+    no link below it, and match its recorded size and SHA-256 (403 `preview_outside_storage`, 409
+    `preview_copy_changed`; served paths clean and relative, no hidden segment: 400
+    `preview_invalid_path`).
+  - The answer is an address `/previews/<secret>/`: 256 random bits, the only credential (a sandboxed
+    page sends no cookie), kept in memory only, ending 20 minutes after its last use and 4 hours after
+    it was made, at most 8 per account, ended by its owner (`DELETE /api/gateway/previews/{id}`) and
+    refused as soon as the account is disabled or archived. Only the files of the copy are served (404
+    for anything else), opened without following a link, and a file whose size changed is refused.
+  - Every response carries `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals
+    allow-downloads` without `allow-same-origin`: the page has an opaque origin, so it reads nothing of
+    the console's or the Office's pages, and its requests to the gateway carry `Origin: null`, which the
+    middleware refuses before reading any credential (the session cookies, SameSite Lax, are not sent
+    from it either). Also `frame-ancestors 'self'`, `object-src 'none'`, `X-Content-Type-Options:
+    nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Access-Control-Allow-Origin:
+    null` (its module scripts and `fetch` of its own files are cross-origin from an opaque origin), and
+    never a cookie.
+  - **The web is off unless the person allowed it for that preview** (`open_preview(..., web=True)`,
+    the person's own act, recorded by the package): by default the policy names the preview's own
+    address as the only source of everything the page loads, sends or submits (`default-src`,
+    `form-action`, `base-uri`), plus inline code and `data:`/`blob:`. What no browser policy prevents: a
+    page's script can navigate its own frame to another site and carry data in the address (that site
+    then shows in the frame, still without access to anything of the gateway), and WebRTC is not
+    governed by the policy.
+  - The one change made to the product's bytes: each HTML page gets a short script right after its
+    doctype that keeps `localStorage`, `sessionStorage` and `document.cookie` in the page's memory
+    (an opaque origin has none, and reading them throws). A reload starts empty.
 - **Split mode** is not supported yet: the API process never imports the package and answers
   `office_split_mode_unsupported`.
 

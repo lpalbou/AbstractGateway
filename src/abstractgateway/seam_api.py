@@ -10,7 +10,8 @@ routes apply. Two facades:
   the seam's own trigger sources. It can create, revise or retire nothing.
 - `RequestPlane`, from `request_plane(request)` (a signed-in person asked): the same, plus creating, revising,
   pausing, resuming, stopping and archiving automations, creating, changing and deleting trigger connections, and
-  reading an attachment of the caller's own store that the caller handed in (`open_attachment`).
+  reading an attachment of the caller's own store that the caller handed in (`open_attachment`), and making a
+  preview address of a fixed copy in the package's own storage for that caller (`open_preview`).
 
 Neither hands over the host's `start_run`, the runtime, its stores or the runner: a seam schedules nothing itself
 (every turn is an automation occurrence).
@@ -389,6 +390,23 @@ class RequestPlane(GatewayPlane):
         return self._command(automation_id, command_id, "automation.archive", {})
 
     # --- attachments the caller handed in (contract section 3b) ---------------------------------
+
+    def open_preview(self, files: Any, *, entry: str, label: str = "", web: bool = False) -> Dict[str, Any]:
+        """A preview address for the CALLER of a fixed copy in the package's own storage (`<data dir>/abstractoffice`):
+        `files` are `{path, file, bytes, sha256}` (the served path, the stored file's absolute path, its size and
+        checksum), `entry` the served path opened first, `web` True only when the person allowed this preview to reach
+        the web by their own act (off by default: the page then loads and sends nothing outside the copy). Answers
+        `{preview_id, path, entry_path, files, idle_seconds, web, expires_at}`; the page runs sandboxed in an opaque origin (`previews.py`, contract `product-preview.md`).
+        SeamError `preview_invalid_path`, `preview_entry_missing` (400), `preview_outside_storage` (403),
+        `preview_copy_changed` (409), `preview_too_large` (413). Blocking (it hashes the copy): call it from a sync
+        route or a worker thread."""
+        from .previews import PreviewRefused, open_preview
+
+        try:
+            return open_preview(self._principal, data_dir=self.data_dir, files=files, entry=entry, label=label,
+                                web=web is True, max_files=int(self.admin_setting("snapshot_max_files")))
+        except PreviewRefused as exc:
+            raise SeamError(exc.status, exc.reason_code, exc.message) from None
 
     def max_attachment_bytes(self) -> int:
         """The largest attachment `POST /attachments/upload` and `/attachments/ingest` accept, as configured."""

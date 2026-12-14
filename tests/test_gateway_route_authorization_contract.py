@@ -78,6 +78,14 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     # (its own session cookie, minted by the handover above), a signed-out
     # page load goes to the console and anything else is 401; a cross-origin
     # request is 403. Pinned in test_gateway_app_proxy.py.
+    # Previews of a room's product (previews.py, contract abstractoffice product-preview.md): a CAPABILITY URL.
+    # The {secret} (256 bits, memory only, 20 minutes idle, 4 hours at most) is minted for the signed-in caller by
+    # `seam_api.RequestPlane.open_preview` (the room package's user-level route) over a fixed copy in the package's
+    # own storage; only the files of that copy are served, never through a link, and every response sandboxes the
+    # page into an opaque origin (no allow-same-origin), so it can never use the gateway's session. Pinned in
+    # test_product_preview.py.
+    ("GET", "/previews/{secret}/{path:path}"),
+    ("HEAD", "/previews/{secret}/{path:path}"),
     ("GET", "/apps/{app_id}"),  # redirect to /apps/{app_id}/ only
     ("HEAD", "/apps/{app_id}"),
     *{(m, "/apps/{app_id}/{path:path}") for m in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")},
@@ -138,6 +146,16 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     ("PUT", "/api/gateway/office/rooms/{room}/seats/{seat}/profile"),
     ("POST", "/api/gateway/office/rooms/{room}/upgrade"),
     ("POST", "/api/gateway/office/rooms/{room}/close"),
+    # The person's switches (contract floors-and-switches.md): a floor's power, the whole office's, and moving one
+    # room to another floor; each acts only on the caller's own office (its rooms' seats through the request plane).
+    ("PUT", "/api/gateway/office/floors/{floor}/power"),
+    ("PUT", "/api/gateway/office/power"),
+    ("PUT", "/api/gateway/office/rooms/{room}/floor"),
+    # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
+    # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
+    ("POST", "/api/gateway/office/rooms/{room}/preview"),
+    # Ending one of the CALLER's own previews (previews.py): another account's id is 404; it changes nothing else.
+    ("DELETE", "/api/gateway/previews/{preview_id}"),
     # --- session lifecycle -------------------------------------------------
     # login is the ONE public write (`_public_auth_path`); logout needs the
     # session it destroys.

@@ -179,8 +179,20 @@ app.add_middleware(AutomationErrorEnvelopeMiddleware)
 #
 # IMPORTANT: add after GatewaySecurityMiddleware so CORS headers are present even on early security rejections
 # (otherwise browsers surface a generic "NetworkError").
+#
+# Previews (previews.py) are the one exception: a preview's page runs in an opaque origin and its address is its
+# only credential, so its responses carry their own fixed `Access-Control-Allow-Origin: null` and never
+# `Access-Control-Allow-Credentials` (this middleware would reflect any Origin with credentials allowed).
+class _CORSExceptPreviews(CORSMiddleware):
+    async def __call__(self, scope, receive, send):  # noqa: ANN001 - ASGI signature
+        if scope.get("type") == "http" and str(scope.get("path") or "").startswith("/previews/"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 app.add_middleware(
-    CORSMiddleware,
+    _CORSExceptPreviews,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
@@ -276,6 +288,13 @@ app.include_router(apps_handover_router)
 from .app_proxy import router as app_proxy_router  # noqa: E402
 
 app.include_router(app_proxy_router)
+# Previews of a room's product (previews.py): /previews/<secret>/..., outside /api/gateway (the address is the
+# credential; every response sandboxes the page into an opaque origin), and DELETE /api/gateway/previews/{id}.
+from .previews import api_router as previews_api_router  # noqa: E402
+from .previews import router as previews_router  # noqa: E402
+
+app.include_router(previews_router)
+app.include_router(previews_api_router, prefix="/api")
 # Network exposure (localhost / lan / internet) + reachable addresses:
 # routes/network.py, literal /gateway/network... paths (gateway_network_v1).
 from .routes.network import router as network_router  # noqa: E402

@@ -2244,6 +2244,20 @@ one the package ships. Automations whose occurrences the office's resolver refus
 with `occurrence_resolver_overreach` or the office's own reason; see
 [security.md](./security.md#optional-packages-abstractoffice).
 
+**Previews of a room's product.** The package makes one for the signed-in caller (its own route, through
+`seam_api.RequestPlane.open_preview`); the answer is `{preview_id, path, entry_path, files, idle_seconds,
+web, expires_at}`. Two gateway routes serve and end it:
+
+- `GET`, `HEAD /previews/{secret}/{path}` (outside `/api/gateway`: the address is the credential): one file
+  of the copy. An empty path is the entry, a path ending in `/` that folder's `index.html`; byte ranges
+  except for HTML pages. 404 `preview_file_not_found` for a path the copy does not list, 410
+  `preview_ended` for an address that ended (20 minutes unused, 4 hours old, ended by its owner, the account
+  disabled) or never existed, 409 `preview_copy_changed` for a file whose size changed, 400 `invalid_host`.
+  Every answer runs the page sandboxed in an opaque origin, the web off unless allowed for that preview
+  (headers in [security.md](./security.md#optional-packages-abstractoffice)).
+- `DELETE /api/gateway/previews/{preview_id}`: ends one of the caller's own previews at once
+  (`{"ok": true, "preview_id", "ended": true}`); 404 `preview_not_found` otherwise.
+
 ## Discovery endpoints (optional)
 
 These exist to help thin clients adapt to the deployed gateway.
