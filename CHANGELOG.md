@@ -27,6 +27,19 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
   parsing), so the first list after an update reads them. The first start on this version counts every
   existing ledger once, in that process; it is ended at shutdown and never delays another account's runner.
 
+- **The reads a client's first page makes pay their one-time costs at boot, and three of them no longer run
+  on the event loop** (`routes/gateway.py` `warm_start_reads`, `service.py`). Measured on the first call after a
+  start: `discovery/tools` 1.2-2.6 s, `discovery/capabilities` 1.3-2.4 s, `bundles` 0.9-1.6 s,
+  `config/capability-defaults` 0.9-1.5 s, `workflow-catalog` 0.9-1.5 s (AbstractCore's tool plugins, the
+  capability registry, the configuration manager and package metadata imported and built on first use), and
+  `bundles`, `workflow-catalog` and `discovery/tools` ran their whole body on the event loop, so every other
+  request, the app proxy's hops among them, waited for them: the seven reads AbstractCode waits for before its
+  first message all answered at the same instant. The boot now runs those one-time costs on a thread of its own
+  (`[INFO] start reads warmed in 0.74s (tools 0.67s, ...)` in the service log), and the three handlers run in the
+  watchers pool. Measured on test data, the seven reads of a first page 6 s after a start: about 0.4 s (before: 0.77 s
+  after 20 s, 1.5-2 s sooner); through the app proxy with every request of the page sent at once, 0.4-0.5 s.
+  No answer is kept: every request computes its own, as before.
+
 ### Fixed
 
 - **A slow read is named in the service log at every log level** (`app.py`). A request over

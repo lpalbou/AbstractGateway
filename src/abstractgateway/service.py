@@ -2005,6 +2005,7 @@ def start_gateway_runner() -> None:
             )
             _rehydrate_thread.start()
         _restore_kept_models_after_boot()
+        _warm_start_reads_after_boot()
         return
     _boot_checkpoint()
     svc = get_gateway_service()
@@ -2025,6 +2026,30 @@ def start_gateway_runner() -> None:
     if agora_bridge is not None:
         agora_bridge.start()
     _restore_kept_models_after_boot()
+    _warm_start_reads_after_boot()
+
+
+def _warm_start_reads_after_boot() -> None:
+    """The reads a client's first page makes pay their one-time costs now, on a daemon thread, never a
+    boot blocker (routes/gateway.py `warm_start_reads`)."""
+
+    def _run() -> None:
+        import time as _time
+
+        try:
+            from .routes.gateway import warm_start_reads
+
+            t0 = _time.perf_counter()
+            took = warm_start_reads()
+            # A boot fact, in the service log at every log level (like the gc and model host lines).
+            print(
+                f"[INFO] start reads warmed in {_time.perf_counter() - t0:.2f}s ({', '.join(f'{k} {v:.2f}s' for k, v in took.items())})",
+                file=sys.stderr, flush=True,
+            )
+        except Exception:  # noqa: BLE001 - a warm failure leaves the cost to the first request, as before
+            logging.getLogger("abstractgateway.service").warning("start reads: the warm-up failed; the first request pays it", exc_info=True)
+
+    threading.Thread(target=_run, name="start-reads-warm", daemon=True).start()
 
 
 def _restore_kept_models_after_boot() -> None:
