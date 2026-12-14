@@ -251,3 +251,31 @@ def test_approving_one_call_of_a_batch_runs_it_and_refuses_the_other_with_the_re
     assert len(results) == 2, results
     assert results[0]["success"] is True and "FIRST-RAN" in str(results[0]["output"]), results[0]
     assert results[1] == {**results[1], "success": False, "output": None, "error": "only the first"}, results[1]
+
+
+def test_another_accounts_plane_cannot_answer_this_accounts_wait(office, monkeypatch) -> None:
+    """A signed-in person's request plane is built on THEIR account's service (`request_plane` ->
+    `get_gateway_service_for_principal`; with user accounts on, one service and one set of stores per account), so a
+    run of another account is not a run of their office: 404, and nothing is appended to the owner's command store."""
+    from abstractgateway import seam_api
+    from abstractgateway.seam_api import SeamError
+    from abstractgateway.security.principal import GatewayPrincipal
+    from abstractgateway.service import get_gateway_service, get_gateway_service_for_principal
+
+    c, ref = office
+    owner = _person()
+    aid = _asking_automation(c, monkeypatch, ref, "owned-by-admin")
+    wait = _waiting(owner, aid)
+    monkeypatch.setenv("ABSTRACTGATEWAY_USER_AUTH", "1")
+    bob = GatewayPrincipal(user_id="bob", tenant_id="default", roles=("user",), runtime_id="bob")
+    bob_service = get_gateway_service_for_principal(bob)
+    assert bob_service is not get_gateway_service(), "with user accounts on, each account has its own service"
+    other = seam_api.RequestPlane(bob_service, bob)
+    store = get_gateway_service().runner.command_store
+    before = store.get_last_seq()
+    with pytest.raises(SeamError) as e:
+        other.answer_wait(wait["run_id"], wait["wait_key"], command_id="bob-1", approved=True)
+    assert (e.value.status, e.value.reason_code) == (404, "run_not_found")
+    assert store.get_last_seq() == before, "nothing reached the owner's command store"
+    # The owner's own plane answers the same wait.
+    assert owner.answer_wait(wait["run_id"], wait["wait_key"], command_id="owner-1", approved=True)["accepted"] is True
