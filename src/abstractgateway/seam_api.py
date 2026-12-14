@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +175,25 @@ class GatewayPlane:
             return _occurrences(self._service, self._principal, str(automation_id), cursor, max(1, min(int(limit), 200)))
         except Exception as exc:  # noqa: BLE001
             raise _mapped(exc) from None
+
+    def is_paused(self) -> bool:
+        """True while the gateway's execution is paused (the tray's or the console's Pause; `host_control`, process-wide,
+        persisted across a restart). While it is true the runner ticks no run, so a seam package's own fixed code must
+        act on nothing either: it may queue what arrives, and act again on resume (`on_resume`). A cheap read (one
+        boolean): callable on every pass."""
+        from . import host_control
+
+        return bool(host_control.is_paused())
+
+    def on_resume(self, callback: Callable[[], None]) -> None:
+        """Call `callback()` (no arguments, on the resuming thread; it must not block) each time the gateway resumes from
+        a pause. Held weakly, as the runner's own listener is (a bound method disappears with its object); an exception
+        in it is logged and ignored."""
+        from . import host_control
+
+        if not callable(callback):
+            raise SeamError(422, "invalid_request", "on_resume takes a callable")
+        host_control.add_resume_listener(callback)
 
     @property
     def tick_workers(self) -> int:
