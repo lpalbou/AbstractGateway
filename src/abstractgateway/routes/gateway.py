@@ -24757,29 +24757,26 @@ def _backlog_exec_request_promote_sync(request_id: str, req: BacklogExecPromoteR
         # changes that landed in prod after the candidate workspace was created, we compare the
         # current prod file contents to the candidate repo HEAD version. If prod differs from
         # base for any file we plan to copy/delete, we block promotion with 409.
-        def _git_run(*, cwd: Path, args: List[str], timeout_s: float = 8.0) -> Tuple[bool, str]:
+        from ..host_git import host_repo_git_dir, run_host_git, untrusted_git_dir
+
+        def _git_run(*, cwd: Path, args: List[str], candidate: bool, timeout_s: float = 8.0) -> Tuple[bool, str]:
+            # host_git: the git directory named, nothing in the folder able to start a program; a candidate repository
+            # (the executor worked in it) only with a git directory outside the candidate workspace.
             try:
-                proc = subprocess.run(
-                    ["git", *args],
-                    cwd=str(cwd),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    timeout=float(timeout_s),
-                    check=False,
-                )
+                git_dir = untrusted_git_dir(cwd, candidate_root) if candidate else host_repo_git_dir(cwd)
+                proc = run_host_git(args, git_dir=git_dir, work_tree=Path(cwd), timeout_s=timeout_s)
             except Exception:
                 return False, ""
             return proc.returncode == 0, str(proc.stdout or "").strip()
 
         def _base_blob_id(*, repo: Path, rel: str) -> Optional[str]:
-            ok, out = _git_run(cwd=repo, args=["rev-parse", f"HEAD:{rel}"])
+            ok, out = _git_run(cwd=repo, args=["rev-parse", f"HEAD:{rel}"], candidate=True)
             if not ok or not out:
                 return None
             return out.strip()
 
         def _file_blob_id(*, repo: Path, rel: str) -> Optional[str]:
-            ok, out = _git_run(cwd=repo, args=["hash-object", rel])
+            ok, out = _git_run(cwd=repo, args=["hash-object", rel], candidate=False)
             if not ok or not out:
                 return None
             return out.strip()

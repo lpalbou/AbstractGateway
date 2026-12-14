@@ -297,15 +297,13 @@ def _ensure_uat_workspace(*, repo_root: Path, request_id: str) -> Optional[Path]
         dst = (ws / repo.name).resolve()
         if dst.exists():
             return True
+        from ..host_git import host_repo_git_dir, run_host_git
+
         try:
-            subprocess.run(
-                ["git", "-C", str(repo), "worktree", "add", "--detach", str(dst), "HEAD"],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=90.0,
-            )
-            return True
+            # The host's own checkout: its git directory named, nothing in it able to start a program (host_git).
+            proc = run_host_git(["worktree", "add", "--detach", str(dst), "HEAD"], git_dir=host_repo_git_dir(repo),
+                                work_tree=repo, timeout_s=90.0, stdout=subprocess.DEVNULL)
+            return proc.returncode == 0
         except Exception:
             return False
 
@@ -379,17 +377,19 @@ def _write_candidate_git_diff_patch(*, candidate_root: Path, out_path: Path) -> 
         out_path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
         return False
+    from ..host_git import HostGitRefused, run_host_git, untrusted_git_dir
+
     try:
         root = Path(candidate_root).resolve()
         if (root / ".git").exists():
+            # The agent worked in this folder: git runs only with a git directory outside it (host_git).
+            try:
+                git_dir = untrusted_git_dir(root, root)
+            except HostGitRefused:
+                return False
             with open(out_path, "wb") as f:
-                subprocess.run(
-                    ["git", "-C", str(root), "diff", "--binary", "--no-color"],
-                    check=False,
-                    stdout=f,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30.0,
-                )
+                run_host_git(["diff", "--binary", "--no-color"], git_dir=git_dir, work_tree=root, timeout_s=30.0,
+                             stdout=f, text=False)
             return out_path.exists()
 
         repos: List[Path] = []
@@ -408,21 +408,13 @@ def _write_candidate_git_diff_patch(*, candidate_root: Path, out_path: Path) -> 
                 # Prefix the diff paths so the patch is meaningful at the workspace root.
                 src_prefix = f"a/{repo.name}/"
                 dst_prefix = f"b/{repo.name}/"
-                proc = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(repo),
-                        "diff",
-                        "--binary",
-                        "--no-color",
-                        f"--src-prefix={src_prefix}",
-                        f"--dst-prefix={dst_prefix}",
-                    ],
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    timeout=30.0,
+                try:
+                    git_dir = untrusted_git_dir(repo, root)
+                except HostGitRefused:
+                    continue
+                proc = run_host_git(
+                    ["diff", "--binary", "--no-color", f"--src-prefix={src_prefix}", f"--dst-prefix={dst_prefix}"],
+                    git_dir=git_dir, work_tree=repo, timeout_s=30.0, text=False,
                 )
                 if proc.stdout:
                     f.write(proc.stdout)
@@ -542,31 +534,29 @@ _SKIP_UNTRACKED_DIRS = {
 }
 
 
-def _git_stdout(*, cwd: Path, args: List[str], timeout_s: float) -> str:
+def _git_stdout(*, cwd: Path, args: List[str], timeout_s: float, untrusted_root: Path) -> str:
+    """git in a candidate repository the agent worked in: only with a git directory outside `untrusted_root`."""
+    from ..host_git import run_host_git, untrusted_git_dir
+
     try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(Path(cwd).resolve()),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=float(timeout_s),
-            check=False,
-        )
+        work_tree = Path(cwd).resolve()
+        proc = run_host_git(args, git_dir=untrusted_git_dir(work_tree, untrusted_root), work_tree=work_tree,
+                            timeout_s=float(timeout_s))
     except Exception:
         return ""
     return str(proc.stdout or "")
 
 
-def _collect_repo_candidate_manifest(repo_dir: Path) -> Dict[str, Any]:
+def _collect_repo_candidate_manifest(repo_dir: Path, *, untrusted_root: Optional[Path] = None) -> Dict[str, Any]:
     repo = Path(repo_dir).resolve()
+    untrusted = Path(untrusted_root).resolve() if untrusted_root is not None else repo.parent
     name = repo.name
 
     copy_paths: set[str] = set()
     delete_paths: set[str] = set()
     skipped: List[Dict[str, str]] = []
 
-    diff = _git_stdout(cwd=repo, args=["diff", "--name-status"], timeout_s=30.0)
+    diff = _git_stdout(cwd=repo, args=["diff", "--name-status"], timeout_s=30.0, untrusted_root=untrusted)
     for raw in diff.splitlines():
         line = raw.strip("\n").rstrip("\r")
         if not line:
@@ -609,7 +599,7 @@ def _collect_repo_candidate_manifest(repo_dir: Path) -> Dict[str, Any]:
             # Unknown / ignored.
             continue
 
-    untracked = _git_stdout(cwd=repo, args=["ls-files", "--others", "--exclude-standard"], timeout_s=30.0)
+    untracked = _git_stdout(cwd=repo, args=["ls-files", "--others", "--exclude-standard"], timeout_s=30.0, untrusted_root=untrusted)
     for raw in untracked.splitlines():
         p = str(raw or "").strip()
         if not p:
@@ -659,7 +649,7 @@ def _write_candidate_manifest(*, candidate_root: Path, run_dir: Path, request_id
     repoman: List[Dict[str, Any]] = []
     for repo in repos:
         try:
-            repoman.append(_collect_repo_candidate_manifest(repo))
+            repoman.append(_collect_repo_candidate_manifest(repo, untrusted_root=root))
         except Exception:
             continue
 
