@@ -2029,18 +2029,34 @@ def start_gateway_runner() -> None:
     _warm_start_reads_after_boot()
 
 
+_start_reads_warm_thread: Optional[threading.Thread] = None
+# Set by the stop: a warm-up under way ends between its steps (its own event: the rehydration sweep's
+# `_rehydrate_shutdown` is cleared by the multi-user boot only).
+_start_reads_stop = threading.Event()
+START_READS_WARM_STOP_WAIT_S = 5.0
+
+
 def _warm_start_reads_after_boot() -> None:
     """The reads a client's first page makes pay their one-time costs now, on a daemon thread, never a
-    boot blocker (routes/gateway.py `warm_start_reads`)."""
+    boot blocker (routes/gateway.py `warm_start_reads`). The service is taken once, as the gateway's own
+    build (`system_build`), and never after a stop; the stop ends and joins the thread (`_start_reads_stop`)."""
+    global _start_reads_warm_thread
+    _start_reads_stop.clear()
 
     def _run() -> None:
         import time as _time
 
         try:
+            if _start_reads_stop.is_set():
+                return
             from .routes.gateway import warm_start_reads
 
+            with system_build():
+                svc = get_gateway_service()
             t0 = _time.perf_counter()
-            took = warm_start_reads()
+            took = warm_start_reads(svc, should_stop=_start_reads_stop.is_set)
+            if _start_reads_stop.is_set():
+                return
             # A boot fact, in the service log at every log level (like the gc and model host lines).
             print(
                 f"[INFO] start reads warmed in {_time.perf_counter() - t0:.2f}s ({', '.join(f'{k} {v:.2f}s' for k, v in took.items())})",
@@ -2049,7 +2065,9 @@ def _warm_start_reads_after_boot() -> None:
         except Exception:  # noqa: BLE001 - a warm failure leaves the cost to the first request, as before
             logging.getLogger("abstractgateway.service").warning("start reads: the warm-up failed; the first request pays it", exc_info=True)
 
-    threading.Thread(target=_run, name="start-reads-warm", daemon=True).start()
+    t = threading.Thread(target=_run, name="start-reads-warm", daemon=True)
+    _start_reads_warm_thread = t
+    t.start()
 
 
 def _restore_kept_models_after_boot() -> None:
@@ -2172,12 +2190,16 @@ def stop_gateway_runner() -> None:
     # the next is skipped), so none of its services lands after the snapshot.
     with _service_lock:
         _rehydrate_shutdown.set()
+        _start_reads_stop.set()
         from .stores import stop_ledger_metrics_preparation
 
         stop_ledger_metrics_preparation()
         sweep = _rehydrate_thread
     if sweep is not None and sweep is not threading.current_thread() and sweep.is_alive():
         sweep.join(timeout=REHYDRATE_STOP_WAIT_S)
+    warm = _start_reads_warm_thread
+    if warm is not None and warm is not threading.current_thread() and warm.is_alive():
+        warm.join(timeout=START_READS_WARM_STOP_WAIT_S)
     try:
         from .hosts.bundle_host import share_flow_json
 

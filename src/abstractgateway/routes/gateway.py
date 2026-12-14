@@ -32816,19 +32816,24 @@ async def submit_command(req: SubmitCommandRequest) -> SubmitCommandResponse:
     return SubmitCommandResponse(accepted=bool(res.accepted), duplicate=bool(res.duplicate), seq=int(res.seq))
 
 
-def warm_start_reads() -> Dict[str, float]:
+def warm_start_reads(svc: Any, *, should_stop: Any = None) -> Dict[str, float]:
     """Pay the one-time costs of the reads a client's first page makes, at boot, so the first person's
     first request does not (2026-12-14: a first load after a restart waited for the first call of each
     start read, 1.3-2.6 s each on the measuring machine: AbstractCore's tool plugins, the capability
     registry, the configuration manager, package metadata, the bundle stores, all imported and built
-    on first use). Each step is independent and best effort; returns the seconds each took. The
-    answers are not kept: every request computes its own, as before."""
+    on first use). `svc` is the service already built by the boot: nothing here looks a service up,
+    so a warm that outlives a stop can never build one (review 2026-12-14). `should_stop` (the gateway
+    is stopping) ends it between steps. Each step is independent and best effort; returns the seconds
+    each took. The answers are not kept: every request computes its own, as before. The capabilities'
+    provider probes are not made here: a boot must not start a provider's program."""
     import time as _time
 
-    svc = get_gateway_service()
     took: Dict[str, float] = {}
+    root_dir = Path(getattr(svc.config, "root_data_dir", None) or svc.stores.base_dir)
 
     def step(name: str, fn: Any) -> None:
+        if should_stop is not None and should_stop():
+            return
         t0 = _time.perf_counter()
         try:
             fn()
@@ -32839,6 +32844,7 @@ def warm_start_reads() -> Dict[str, float]:
     def tools() -> None:
         from abstractruntime.integrations.abstractcore.default_tools import list_default_tool_specs
 
+        from ..mcp_run_tools import offered_tool_specs
         from ..tool_catalog import clamp_disabled_approval, disabled_toolset_rows, join_registry_facts, plugin_error_warnings
         from ..tool_inventory import _annotate_tier_approval
 
@@ -32846,19 +32852,12 @@ def warm_start_reads() -> Dict[str, float]:
         rows, _warnings = disabled_toolset_rows(email_enabled=False, email_off_reason="not_connected")
         plugin_error_warnings()
         clamp_disabled_approval(_annotate_tier_approval(join_registry_facts(items + rows)))
-        from ..mcp_run_tools import offered_tool_specs
-
-        offered_tool_specs(_mcp_data_dir())
+        offered_tool_specs(root_dir)
 
     def capabilities() -> None:
-        # The payload's one-time costs only (package metadata, the AbstractCore facades): never the
-        # provider probes the full payload makes (a boot must not start a provider's program).
         for module, dist in (("abstractgateway", "abstractgateway"), ("abstractruntime", "AbstractRuntime"), ("abstractcore", "abstractcore"),
                              ("abstractmemory", "AbstractMemory"), ("abstractvoice", "abstractvoice"), ("abstractvision", "abstractvision")):
             _optional_package_status(module, dist)
-        _gateway_abstractcore_host_facade()
-        _gateway_abstractcore_discovery_facade()
-        _gateway_abstractcore_run_facade()
 
     def defaults() -> None:
         _capability_defaults_payload_for(svc)
@@ -32878,4 +32877,3 @@ def warm_start_reads() -> Dict[str, float]:
     for name, fn in (("tools", tools), ("capabilities", capabilities), ("capability defaults", defaults), ("bundles", bundles), ("policy", policy)):
         step(name, fn)
     return took
-

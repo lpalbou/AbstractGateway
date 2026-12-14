@@ -895,10 +895,12 @@ def _join_gateway_boot_threads(timeout_s: float = 120.0) -> None:
 
     deadline = time.monotonic() + timeout_s
     for t in threading.enumerate():
-        if t.name == "gateway-boot" and t is not threading.current_thread():
+        # "start-reads-warm" (the boot's warm-up of a first page's reads, 2026-12-14) is joined for the
+        # same reason: it holds the service it was given and must be done before the next test's environment.
+        if t.name in ("gateway-boot", "start-reads-warm") and t is not threading.current_thread():
             t.join(timeout=max(0.0, deadline - time.monotonic()))
             if t.is_alive():
-                pytest.fail(f"a gateway boot thread is still running after {timeout_s:.0f}s")
+                pytest.fail(f"a {t.name} thread is still running after {timeout_s:.0f}s")
 
 
 def _join_gc_tuning_threads(timeout_s: float = 30.0) -> None:

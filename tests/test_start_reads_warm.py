@@ -41,25 +41,28 @@ def test_every_warm_step_runs_and_none_is_skipped(tmp_path: Path, monkeypatch: p
     from abstractgateway.app import app
     from abstractgateway.routes.gateway import warm_start_reads
 
+    from abstractgateway.service import get_gateway_service
+
     with TestClient(app):
         with caplog.at_level("INFO", logger="abstractgateway.routes.gateway"):
-            took = warm_start_reads()
+            took = warm_start_reads(get_gateway_service())
     assert sorted(took) == ["bundles", "capabilities", "capability defaults", "policy", "tools"]
     assert all(seconds >= 0 for seconds in took.values())
     assert "skipped" not in caplog.text, caplog.text
 
 
-def test_the_boot_starts_the_warm_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_boot_starts_the_warm_up_and_the_stop_joins_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _serve_env(tmp_path, monkeypatch)
     from abstractgateway import service as gateway_service
 
     ran = threading.Event()
-    monkeypatch.setattr("abstractgateway.routes.gateway.warm_start_reads", lambda: ran.set() or {"tools": 0.0})
+    monkeypatch.setattr("abstractgateway.routes.gateway.warm_start_reads", lambda svc, should_stop=None: ran.set() or {"tools": 0.0})
     from abstractgateway.app import app
 
     with TestClient(app):
         assert ran.wait(20), "the boot did not start the start-reads warm-up"
-    assert gateway_service._warm_start_reads_after_boot is not None
+    warm = gateway_service._start_reads_warm_thread
+    assert warm is not None and not warm.is_alive(), "the stop did not wait for the warm-up"
 
 
 @pytest.mark.parametrize("path", ["bundles?all_versions=true&include_drafts=false", "workflow-catalog?scope=tenant", "discovery/tools"])
@@ -72,8 +75,11 @@ def test_the_start_reads_leave_the_event_loop_free(tmp_path: Path, monkeypatch: 
     name = {"bundles?all_versions=true&include_drafts=false": "_list_bundles_sync", "workflow-catalog?scope=tenant": "_list_workflow_catalog_sync", "discovery/tools": "_discovery_tools_sync"}[path]
     real = getattr(routes, name)
 
+    inside, release = threading.Event(), threading.Event()
+
     def slow(*args, **kwargs):
-        time.sleep(1.5)
+        inside.set()  # the body has started: on the loop, nothing else would run now
+        release.wait(10)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(routes, name, slow)
@@ -81,6 +87,10 @@ def test_the_start_reads_leave_the_event_loop_free(tmp_path: Path, monkeypatch: 
 
     with TestClient(app) as client:
         client.get("/api/health")
+        client.get(f"/api/gateway/{path}", headers=headers)  # the service is built; the measured read is not the first
+        release.set()
+        inside.clear()
+        release.clear()
         results: dict = {}
 
         def read() -> None:
@@ -88,10 +98,11 @@ def test_the_start_reads_leave_the_event_loop_free(tmp_path: Path, monkeypatch: 
 
         t = threading.Thread(target=read)
         t.start()
-        time.sleep(0.3)  # the slow read is inside its body now
+        assert inside.wait(15)
         t0 = time.perf_counter()
         health = client.get("/api/health")
         waited = time.perf_counter() - t0
+        release.set()
         t.join(15)
     assert health.status_code == 200 and results["read"] == 200
     assert waited < 0.75, f"/api/health waited {waited:.2f}s behind {path}: its body runs on the event loop"
