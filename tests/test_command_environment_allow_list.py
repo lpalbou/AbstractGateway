@@ -117,11 +117,15 @@ def test_the_setting_is_listed_with_its_base_and_when_it_applies(host: Path) -> 
     ("AWS_SECRET_ACCESS_KEY", "x"), ("GITHUB_TOKEN", "x"), ("GIT_PAT", "x"), ("NPM_CONFIG_KEY", "x"),
     ("SVC_PASSWORD", "x"), ("SVC_CREDENTIALS", "x"), ("SVC_PASSPHRASE", "x"), ("APP_SECRET_THING", "x"),
     ("DB_URL", "postgres://user:pw@host/db"),
+    ("PGPASSWORD", "x"), ("PGPASSWD", "x"), ("APPTOKEN", "x"), ("APP_CREDENTIAL_FILE", "x"), ("SSHPRIVATE", "x"),
+    ("APPKEY", "x"), ("GHPAT", "x"), ("pgpassword", "x"),
 ])
 def test_a_prefix_never_admits_a_name_or_value_that_looks_like_a_secret_but_an_exact_entry_does(name: str, value: str) -> None:
     from abstractgateway.command_sandbox import run_command_environment
 
-    prefix = name.split("_")[0] + "*"
-    env = run_command_environment({"PATH": "/usr/bin", name: value, name.split("_")[0] + "_PLAIN": "ok"}, extra=[prefix])
-    assert name not in env and env.get(name.split("_")[0] + "_PLAIN") == "ok"
+    stem = name.split("_")[0][:2]
+    prefix = stem + "*"
+    plain = stem + "_PLAIN_NAME"
+    env = run_command_environment({"PATH": "/usr/bin", name: value, plain: "ok"}, extra=[prefix])
+    assert name not in env and env.get(plain) == "ok"
     assert run_command_environment({"PATH": "/usr/bin", name: value}, extra=[name])[name] == value

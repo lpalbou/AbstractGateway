@@ -141,16 +141,17 @@ def _matches_exactly(name: str, entries: Any) -> bool:
     return any(_norm(str(e)) == n for e in entries if not str(e).endswith("*"))
 
 
-_SECRET_LOOKING_SUFFIXES = ("_TOKEN", "_KEY", "_PASSWORD", "_PAT", "_CREDENTIALS", "_PASSPHRASE")
+_SECRET_WORDS = ("PASSWORD", "PASSWD", "SECRET", "TOKEN", "CREDENTIAL", "PASSPHRASE", "PRIVATE")
 
 
 def looks_like_a_secret(name: str, value: str = "") -> bool:
-    """A name a PREFIX entry never admits (only an exact entry does): `*_SECRET*`, `*_TOKEN`, `*_KEY`, `*_PASSWORD`,
-    `*_PAT`, `*_CREDENTIALS`, `*_PASSPHRASE`, or a URL value carrying a password (`scheme://user:pass@host`)."""
+    """A name a PREFIX entry never admits (only an exact entry does): one CONTAINING `PASSWORD`, `PASSWD`, `SECRET`,
+    `TOKEN`, `CREDENTIAL`, `PASSPHRASE` or `PRIVATE` anywhere (`PGPASSWORD` too), or ending in `KEY` or `PAT`, in any
+    case; or a value that is a URL carrying a password (`scheme://user:pass@host`)."""
     import re
 
     up = str(name).upper()
-    if "_SECRET" in up or up.startswith("SECRET") or up.endswith(_SECRET_LOOKING_SUFFIXES):
+    if any(word in up for word in _SECRET_WORDS) or up.endswith(("KEY", "PAT")):
         return True
     return bool(re.search(r"[A-Za-z][A-Za-z0-9+.-]*://[^/@\s:]*:[^/@\s]+@", str(value or "")))
 

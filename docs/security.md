@@ -1263,9 +1263,10 @@ code or software an administrator installed, not a run's command:
 - MCP servers, which get exactly the environment their registry entry names;
 - the maintenance runners.
 
-A variable that looks like a secret (`*_SECRET*`, `*_TOKEN`, `*_KEY`,
-`*_PASSWORD`, `*_PAT`, `*_CREDENTIALS`, `*_PASSPHRASE`, or a URL value carrying
-a password) is never admitted through a prefix entry. It reaches a command only
+A variable whose name contains `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`,
+`CREDENTIAL`, `PASSPHRASE` or `PRIVATE` (`PGPASSWORD` too), or ends in `KEY` or
+`PAT`, in any case, or whose value is a URL carrying a password, is never
+admitted through a prefix entry. It reaches a command only
 when listed exactly.
 
 **A command's home and temporary folder** are its own, outside every workspace

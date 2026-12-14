@@ -259,3 +259,35 @@ def test_a_real_sandboxed_command_uses_its_own_home_and_never_the_workspaces_dot
         assert (root / "repo" / ".git").is_dir()
     finally:
         owner_secret.unlink()
+
+
+def test_under_allow_everything_a_run_never_reads_another_runs_or_accounts_command_home(tmp_path: Path) -> None:
+    """The sandbox folders lie in the data folder, which the built-in refusals cover whatever the posture."""
+    from abstractruntime.integrations.abstractcore.workspace_scoped_tools import (
+        WorkspaceScope, rewrite_tool_arguments, sandbox_stamp)
+    from abstractcore.tools.common_tools import execute_command
+
+    from abstractgateway.command_folders import assign_command_folders
+    from abstractgateway.run_workspace_guard import apply_builtin_tool_deny
+
+    data = tmp_path / "gw"
+    mine = data / "workspaces" / "session-mine"
+    mine.mkdir(parents=True)
+    other_home = data / "sandbox" / "home" / "session-other"
+    other_home.mkdir(parents=True)
+    (other_home / ".git-credentials").write_text("https://u:token@example.org\n")
+    bob_home = data / "users" / "default" / "bob" / "sandbox" / "home" / "session-b"
+    bob_home.mkdir(parents=True)
+    (bob_home / ".netrc").write_text("machine x login y password z\n")
+    v = {"workspace_root": str(mine), "workspace_access_mode": "all_except_ignored", "workspace_allowed_paths": []}
+    apply_builtin_tool_deny(v, root_data_dir=data)
+    assign_command_folders(v, data_dir=data, session_id="mine")
+    scope = WorkspaceScope.from_input_data({k: x for k, x in v.items() if k not in (HOME_KEY, TMP_KEY)})
+    for secret in (other_home / ".git-credentials", bob_home / ".netrc"):
+        with pytest.raises(Exception):
+            rewrite_tool_arguments(tool_name="read_file", args={"file_path": str(secret)}, scope=scope)
+    out = execute_command(command=f"cat '{other_home}/.git-credentials' '{bob_home}/.netrc' 2>&1; echo done",
+                          working_directory=str(mine), _sandbox=sandbox_stamp(scope))
+    if (out.get("sandbox") or {}).get("kind") in (None, "none", "unsandboxed"):
+        pytest.skip("no command sandbox on this host")
+    assert "token@" not in str(out.get("stdout")) and "password z" not in str(out.get("stdout")), out
