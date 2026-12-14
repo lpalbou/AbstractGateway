@@ -942,6 +942,12 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   declaration) and wakes the bound automations. Creating, revising, pausing, resuming, stopping and
   archiving automations and changing connections exist only on the plane of a signed-in request
   (`request_plane`), through the routes' own checks. Neither hands over the host's `start_run`.
+- **A project handed to a room is an uploaded attachment, never a path.** Only the request plane reads
+  one (`open_attachment`): the reference must be an uploaded attachment's (the same allow-list as a
+  run's media; a `file_path`, `path`, `url` or `content` beside the id is refused with 400
+  `media_not_an_attachment`), only its id selects the bytes, and the attachment must be in the caller's
+  own store and visible to the session given, the rule every run start applies. Anything else reads as
+  404 `attachment_not_found`. The size is known before the bytes, which are streamed from the store.
 - **What a room's confinement rests on.** A seat works in the folder the gateway assigns to its
   automation, with "Deny everything, allow listed workspaces" and no listed folder. File tools are held
   to it by the runtime's workspace scope; commands only by the host's command sandbox. On a gateway

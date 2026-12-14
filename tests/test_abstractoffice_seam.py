@@ -495,7 +495,7 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
     from abstractgateway.service import get_gateway_service
     from automations_fixtures import gateway_env, wait_until, write_echo_bundle
 
-    assert sorted(seam_api.__all__) == ["GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
+    assert sorted(seam_api.__all__) == ["AttachmentReader", "GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
     stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
     gateway_env(monkeypatch, tmp_path, runner=True)
     other_ref = write_echo_bundle(tmp_path / "bundles")
@@ -508,7 +508,8 @@ def test_the_plane_facades_split_reads_and_feeds_from_writes_with_the_routes_che
         person = seam_api.RequestPlane(svc, local_admin_principal(), source_ids=("webhook.received",))
         assert background.data_dir.is_dir() and background.user and background.tenant
         for name in ("create_connection", "update_connection", "delete_connection", "create_automation", "revise_automation",
-                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "start_run", "runtime", "host"):
+                     "pause_automation", "resume_automation", "stop_current", "archive_automation", "open_attachment",
+                     "max_attachment_bytes", "start_run", "runtime", "host"):
             assert not hasattr(background, name), f"the background plane must not offer {name}"
         for name in ("start_run", "runtime", "host"):
             assert not hasattr(person, name)

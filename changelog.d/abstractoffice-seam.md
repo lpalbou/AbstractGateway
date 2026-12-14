@@ -20,7 +20,11 @@
   and archiving automations and creating, changing and deleting trigger connections, with the routes' own checks.
   Both read an automation's occurrences (`list_occurrences`), a run's usage (`run_message_stats`) and warnings
   (`run_warnings`, where AbstractRuntime's `#LIMIT:` and `#SEAT:` lines are), the plane's
-  `tick_workers` and the administrator's `office.*` settings (`admin_setting`); `workspace_outside_assigned_root`
+  `tick_workers` and the administrator's `office.*` settings (`admin_setting`). Only `RequestPlane` reads an
+  attachment the caller handed in (`open_attachment`, a project archive given to a room): the reference goes through
+  the media allow-list, the attachment must be in the caller's own store and visible to the session given (404
+  `attachment_not_found` otherwise), its size is known before its bytes and the bytes are streamed;
+  `max_attachment_bytes()` is the upload limit the package states; `workspace_outside_assigned_root`
   tells whether an occurrence's effective workspace is exactly its automation's assigned folder, read the way the
   runtime's tools read it (no folder reached through a link; a seat that may run commands is refused on a gateway
   whose commands are not sandboxed). Neither hands over the host's `start_run`.

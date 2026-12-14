@@ -9,7 +9,8 @@ routes apply. Two facades:
   of its connections and automations, the append to a trigger stream and the wake, both limited to connections of
   the seam's own trigger sources. It can create, revise or retire nothing.
 - `RequestPlane`, from `request_plane(request)` (a signed-in person asked): the same, plus creating, revising,
-  pausing, resuming, stopping and archiving automations and creating, changing and deleting trigger connections.
+  pausing, resuming, stopping and archiving automations, creating, changing and deleting trigger connections, and
+  reading an attachment of the caller's own store that the caller handed in (`open_attachment`).
 
 Neither hands over the host's `start_run`, the runtime, its stores or the runner: a seam schedules nothing itself
 (every turn is an automation occurrence).
@@ -370,6 +371,118 @@ class RequestPlane(GatewayPlane):
         automation keeps its history and can be unarchived)."""
         return self._command(automation_id, command_id, "automation.archive", {})
 
+    # --- attachments the caller handed in (contract section 3b) ---------------------------------
+
+    def max_attachment_bytes(self) -> int:
+        """The largest attachment `POST /attachments/upload` and `/attachments/ingest` accept, as configured."""
+        from .routes.gateway import _max_attachment_bytes
+
+        return int(_max_attachment_bytes())
+
+    def open_attachment(self, reference: Mapping[str, Any], *, session_id: str) -> "AttachmentReader":
+        """An attachment of the CALLER's own store, by its reference, with the checks a run start applies: the
+        reference is an uploaded attachment's (the media allow-list) and is rebuilt from its id and descriptive keys,
+        the attachment exists and is visible to `session_id`; 404 `attachment_not_found` otherwise. The size is
+        known before any byte is read. Blocking file I/O: call it off the event loop."""
+        from fastapi import HTTPException
+
+        from .client_media import MEDIA_REFUSAL, _is_attachment_ref, rebuild_attachment_ref
+        from .routes.gateway import _artifact_store_or_500, _artifact_visible_to_session, _record_artifact_access_best_effort
+
+        if not _is_attachment_ref(reference):
+            raise SeamError(400, "media_not_an_attachment", MEDIA_REFUSAL)
+        ref = rebuild_attachment_ref(reference)
+        artifact_id = ref["$artifact"]
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise SeamError(400, "session_required", "session_id is required: the session the attachment was uploaded in")
+        try:
+            store = _artifact_store_or_500(self._service)
+        except HTTPException as exc:
+            raise _seam_error(exc) from None
+        try:
+            meta = store.get_metadata(artifact_id)
+        except Exception as exc:  # noqa: BLE001 - the store refuses an id it cannot parse
+            raise SeamError(400, "invalid_artifact_id", f"Invalid artifact id: {exc}") from None
+        not_found = SeamError(404, "attachment_not_found", f"Artifact '{artifact_id}' not found")
+        if meta is None:
+            raise not_found
+        ref_run_id = str(ref.get("run_id") or ref.get("artifact_run_id") or "").strip()
+        meta_run_id = str(getattr(meta, "run_id", "") or "").strip()
+        if ref_run_id and meta_run_id and ref_run_id != meta_run_id:
+            raise SeamError(400, "artifact_ref_mismatch", "Artifact ref has mismatched run_id")
+        if not _artifact_visible_to_session(meta, sid, run_store=self._service.host.run_store):
+            raise not_found
+        path = None
+        content_path = getattr(store, "content_path", None)
+        if callable(content_path):
+            try:
+                path = content_path(artifact_id)
+            except Exception:  # noqa: BLE001 - a store without a file falls back to its load
+                path = None
+        if path is not None:
+            path = Path(path)
+            if not path.is_file():
+                raise not_found
+            size = int(path.stat().st_size)
+        else:
+            size = int(getattr(meta, "size_bytes", -1) or 0)
+        tags = getattr(meta, "tags", None) or {}
+        _record_artifact_access_best_effort(store, artifact_id, action="read", run_id=meta_run_id, session_id=sid)
+        return AttachmentReader(
+            artifact_id=artifact_id, filename=str(tags.get("filename") or getattr(meta, "filename", "") or ""),
+            content_type=str(getattr(meta, "content_type", "") or "application/octet-stream"), size=size,
+            sha256=str(tags.get("sha256") or ""), session_id=sid, _path=path, _store=store)
+
+
+class AttachmentReader:
+    """An attachment `RequestPlane.open_attachment` checked: its descriptive values, its size before its bytes, and
+    its content as a stream (`open()`, `chunks()`, or `with reader as fh:`)."""
+
+    def __init__(self, *, artifact_id: str, filename: str, content_type: str, size: int, sha256: str, session_id: str,
+                 _path: Optional[Path], _store: Any) -> None:
+        self.artifact_id = artifact_id
+        self.filename = filename
+        self.content_type = content_type
+        self.size = int(size)
+        self.sha256 = sha256
+        self.session_id = session_id
+        self._path = _path
+        self._store = _store
+        self._fh: Any = None
+
+    def __repr__(self) -> str:
+        return f"AttachmentReader(artifact_id={self.artifact_id!r}, filename={self.filename!r}, size={self.size})"
+
+    def open(self) -> Any:
+        """A binary file on the stored content: a stream on a file-backed store (the gateway's), the loaded bytes
+        otherwise."""
+        import io
+
+        if self._path is not None:
+            return open(self._path, "rb")
+        artifact = self._store.load(self.artifact_id)
+        if artifact is None:
+            raise SeamError(404, "attachment_not_found", f"Artifact '{self.artifact_id}' not found")
+        return io.BytesIO(bytes(getattr(artifact, "content", b"") or b""))
+
+    def chunks(self, size: int = 1024 * 1024) -> Any:
+        with self.open() as fh:
+            while True:
+                chunk = fh.read(int(size))
+                if not chunk:
+                    return
+                yield chunk
+
+    def __enter__(self) -> Any:
+        self._fh = self.open()
+        return self._fh
+
+    def __exit__(self, *exc: Any) -> None:
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+
 
 
 
@@ -484,4 +597,4 @@ def request_plane(request: Any) -> RequestPlane:
     return RequestPlane(get_gateway_service_for_principal(principal), principal, source_ids=office_source_ids())
 
 
-__all__ = ["GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
+__all__ = ["AttachmentReader", "GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]
