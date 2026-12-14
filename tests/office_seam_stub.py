@@ -115,6 +115,22 @@ def write_office_bundle(root: Path, *, bundle_id: str = "office-stub", version: 
         {"source": "start", "sourceHandle": "exec-out", "target": "sub", "targetHandle": "exec-in"},
         {"source": "sub", "sourceHandle": "exec-out", "target": "end", "targetHandle": "exec-in"},
     ]}
+    # `try`: a person's one command (contract product-preview.md 6b): the start's `tool_calls` straight into one
+    # tool_calls node, its results the flow's output.
+    try_flow = {"id": "try", "name": "try", "entryNode": "start", "nodes": [
+        {"id": "start", "type": "on_flow_start", "data": {"nodeType": "on_flow_start", "outputs": [
+            x_out, {"id": "tool_calls", "label": "tool_calls", "type": "array"}]}},
+        {"id": "tools", "type": "tool_calls", "data": {"nodeType": "tool_calls", "inputs": [
+            x_in, {"id": "tool_calls", "label": "tool_calls", "type": "array"}],
+            "outputs": [x_out, {"id": "results", "label": "results", "type": "array"}]}},
+        {"id": "end", "type": "on_flow_end", "data": {"nodeType": "on_flow_end", "inputs": [
+            x_in, {"id": "results", "label": "results", "type": "array"}]}},
+    ], "edges": [
+        {"source": "start", "sourceHandle": "exec-out", "target": "tools", "targetHandle": "exec-in"},
+        {"source": "start", "sourceHandle": "tool_calls", "target": "tools", "targetHandle": "tool_calls"},
+        {"source": "tools", "sourceHandle": "exec-out", "target": "end", "targetHandle": "exec-in"},
+        {"source": "tools", "sourceHandle": "results", "target": "end", "targetHandle": "results"},
+    ]}
     path = root / f"{bundle_id}@{version}.flow"
     root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
@@ -122,10 +138,12 @@ def write_office_bundle(root: Path, *, bundle_id: str = "office-stub", version: 
             "bundle_format_version": "1", "bundle_id": bundle_id, "bundle_version": version,
             "created_at": "2026-12-13T00:00:00+00:00",
             "entrypoints": [{"flow_id": "echo", "name": "echo", "description": "", "interfaces": []},
-                            {"flow_id": "turn", "name": "turn", "description": "", "interfaces": []}],
-            "flows": {"echo": "flows/echo.json", "turn": "flows/turn.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+                            {"flow_id": "turn", "name": "turn", "description": "", "interfaces": []},
+                            {"flow_id": "try", "name": "try", "description": "", "interfaces": []}],
+            "flows": {"echo": "flows/echo.json", "turn": "flows/turn.json", "try": "flows/try.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
         zf.writestr("flows/echo.json", json.dumps(echo_flow()))
         zf.writestr("flows/turn.json", json.dumps(turn))
+        zf.writestr("flows/try.json", json.dumps(try_flow))
     return path
 
 

@@ -301,6 +301,10 @@ class RequestPlane(GatewayPlane):
     """The plane of a signed-in caller (`request_plane`): the reads and feeder members, plus the writes the
     gateway's routes would let that caller make, with their checks."""
 
+    def __init__(self, service: Any, principal: Any, *, source_ids: Any = (), request: Any = None) -> None:
+        super().__init__(service, principal, source_ids=source_ids)
+        self._request = request  # the caller's own request (start_try_run starts a run through /runs/start with it)
+
     def _command(self, automation_id: str, command_id: str, type_: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         from .routes.automations import _command
 
@@ -407,6 +411,113 @@ class RequestPlane(GatewayPlane):
                                 web=web is True, max_files=int(self.admin_setting("snapshot_max_files")))
         except PreviewRefused as exc:
             raise SeamError(exc.status, exc.reason_code, exc.message) from None
+
+    # --- a person's try of a room's result (contract product-preview.md section 6b) ----------------------------
+    #
+    # The seam still schedules nothing by itself. A command the person typed is not a scheduled turn: it is what
+    # `POST /runs/start` already lets that person do in their own name, so only the request plane offers it.
+
+    def _try_path(self, session_id: str) -> Path:
+        import re
+
+        from .run_retention import session_workspace_dirname
+
+        sid = str(session_id or "")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid):
+            raise SeamError(400, "invalid_session_id", "a try session id is 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit")
+        name = session_workspace_dirname(sid, tenant_id=str(self._principal.tenant_id or ""), user_id=str(self._principal.user_id or ""))
+        return Path(self.data_dir) / "workspaces" / str(name)
+
+    def try_folder(self, session_id: str) -> Path:
+        """The gateway-owned folder every run of the try session `session_id` works in (the folder `/runs/start`
+        derives from a session id), which does NOT exist yet: the package's fixed code creates it and lays the fresh
+        copy of the result into it (`snapshots.copy_into` creates its target and refuses an existing one). 409
+        `try_folder_exists` when the session already has one: a try session's folder is made once."""
+        path = self._try_path(session_id)
+        if path.exists() or path.is_symlink():
+            raise SeamError(409, "try_folder_exists", f"the try session {session_id!r} already has its folder; start a new session")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def start_try_run(self, *, bundle_ref: str, flow_id: str, session_id: str, input_data: Mapping[str, Any]) -> Dict[str, Any]:
+        """One command the person typed, as one run of the CALLER's own account: `POST /runs/start` itself, with every
+        check that route applies, for `bundle_ref` (`id@version`), which must be one of the office's own bundles (404
+        `bundle_not_found` otherwise), in the session's folder (`try_folder`, which must exist and not be a link),
+        with posture "Deny everything, allow listed workspaces" and no listed folder, `execute_command` as the run's
+        only tool (`_runtime.allowed_tools`), the session kept out of the person's conversations (`kind: process`).
+        Refused like a seat (409 `commands_not_confined`) where the host's sandbox cannot confine that posture. The
+        person typing the command is its approval, written as the session's own tool policy
+        (`PUT /sessions/{id}/tool-policy`: approve `execute_command` only, clamped to the caller's authorized tools;
+        403 `command_tool_not_allowed` when the account may not run commands). Answers `{run_id}`; the output is the run's own record
+        (`GET /runs/{run_id}`). Blocking: call it from a sync route or a worker thread of the request."""
+        from .routes.gateway import StartRunRequest, start_run
+
+        if self._request is None:
+            raise SeamError(500, "no_request", "start_try_run needs the plane of a request (request_plane(request))")
+        ref = str(bundle_ref or "")
+        bundle_id, _, version = ref.partition("@")
+        if not bundle_id or not version or not self.is_office_target({"bundle_ref": ref}):
+            raise SeamError(404, "bundle_not_found", f"{ref!r} is not one of the office's own bundles on this plane")
+        folder = self._try_path(session_id)
+        if folder.is_symlink() or not folder.is_dir():
+            raise SeamError(409, "try_folder_missing", f"the try session {session_id!r} has no folder: lay the copy with try_folder first")
+        data = dict(input_data or {})
+        for key in ("workspace_root", "workspace", "workspace_allowed_paths", "workspace_access_mode"):
+            data.pop(key, None)  # the folder and the posture are the gateway's, never the caller's
+        data["workspace"] = {"posture": "allowed_only", "default_mode": "rw", "folders": []}
+        runtime_ns = dict(data.get("_runtime") or {}) if isinstance(data.get("_runtime"), Mapping) else {}
+        runtime_ns["allowed_tools"] = ["execute_command"]
+        data["_runtime"] = runtime_ns
+        problem = workspace_outside_assigned_root({"workspace_root": str(folder)}, {
+            "workspace_root": str(folder), "workspace_access_mode": "workspace_or_allowed", "workspace_allowed_paths": [],
+            "_runtime": {"allowed_tools": ["execute_command"]}})
+        if problem:
+            raise SeamError(409, "commands_not_confined", problem)
+        req = StartRunRequest(bundle_id=bundle_id, bundle_version=version, flow_id=str(flow_id), session_id=str(session_id),
+                              input_data=data, kind="process")
+        principal = self._principal
+
+        async def _start() -> Any:
+            from .security.principal import reset_current_gateway_principal, set_current_gateway_principal
+
+            from .routes.session_tool_policy import _write as write_session_tool_policy
+
+            token = set_current_gateway_principal(principal)
+            try:
+                # The person typing the command is its approval, expressed with the framework's own per-session
+                # decision: this session approves `execute_command` and nothing else, clamped to the tools the
+                # gateway authorizes for the caller (`PUT /sessions/{id}/tool-policy`).
+                written = await write_session_tool_policy(
+                    self._request, str(session_id), {"approve": {"tools": ["execute_command"]}, "client": "abstractoffice-try"},
+                    merge=False)
+                if "execute_command" not in ((written.get("policy") or {}).get("approve") or {}):
+                    raise SeamError(403, "command_tool_not_allowed",
+                                    "this account may not run commands (execute_command is not one of its tools)")
+                return await start_run(req, self._request)
+            finally:
+                reset_current_gateway_principal(token)
+
+        import anyio.from_thread
+        from fastapi import HTTPException
+
+        try:
+            answer = anyio.from_thread.run(_start)
+        except HTTPException as exc:
+            raise _seam_error(exc) from None
+        return {"run_id": str(answer.run_id)}
+
+    def end_try_folder(self, session_id: str) -> Dict[str, Any]:
+        """Throw the try session's folder away (its runs and their records stay). `{"ended": bool}`: False when there
+        was no folder. A folder that is a link is refused (409), never followed."""
+        import shutil
+
+        path = self._try_path(session_id)
+        if path.is_symlink():
+            raise SeamError(409, "try_folder_is_a_link", f"the try session's folder {str(path)!r} is a link: nothing is removed through a link")
+        if not path.exists():
+            return {"ended": False}
+        shutil.rmtree(path)
+        return {"ended": True}
 
     def max_attachment_bytes(self) -> int:
         """The largest attachment `POST /attachments/upload` and `/attachments/ingest` accept, as configured."""
@@ -641,7 +752,7 @@ def request_plane(request: Any) -> RequestPlane:
     from .service import get_gateway_service_for_principal
 
     principal = _principal_from_request(request)
-    return RequestPlane(get_gateway_service_for_principal(principal), principal, source_ids=office_source_ids())
+    return RequestPlane(get_gateway_service_for_principal(principal), principal, source_ids=office_source_ids(), request=request)
 
 
 __all__ = ["AttachmentReader", "GatewayPlane", "MAX_EVENT_DATA_BYTES", "RequestPlane", "SeamError", "process_role", "request_plane", "workspace_outside_assigned_root"]

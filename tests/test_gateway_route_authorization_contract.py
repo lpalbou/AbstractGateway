@@ -154,6 +154,13 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # Stopping one seat's turn in flight in the CALLER's own room (room package room-reads.md section 8): the seam's
     # `stop_current` on that seat's automation, as the person's act; another account's room is 404.
     ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/stop"),
+    # A person's try of the CALLER's own room's result (contract product-preview.md 6b): open a try session (a fresh
+    # copy of the result in the session's gateway-owned folder), run one typed command as one run of the caller's own
+    # account through `RequestPlane.start_try_run` (/runs/start's own checks, the office's bundles only, the command
+    # tool only), end it (the folder thrown away). Another account's room is 404.
+    ("POST", "/api/gateway/office/rooms/{room}/try"),
+    ("POST", "/api/gateway/office/rooms/{room}/try/{session}/commands"),
+    ("POST", "/api/gateway/office/rooms/{room}/try/{session}/end"),
     # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
     # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
     ("POST", "/api/gateway/office/rooms/{room}/preview"),

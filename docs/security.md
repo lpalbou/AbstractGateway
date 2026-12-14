@@ -986,6 +986,18 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   - The one change made to the product's bytes: each HTML page gets a short script right after its
     doctype that keeps `localStorage`, `sessionStorage` and `document.cookie` in the page's memory
     (an opaque origin has none, and reading them throws). A reload starts empty.
+- **Trying a room's program: one command, one run of the person.** The seam schedules nothing by itself;
+  a command the person types is what `POST /runs/start` already lets that person do in their own name, so
+  only the request plane offers it (`try_folder`, `start_try_run`, `end_try_folder`). Each command is one
+  run of the caller's own account through `/runs/start` itself (all its checks), of one of the office's own
+  bundles only (404 `bundle_not_found` otherwise), in the try session's gateway-owned folder (a fresh copy
+  of the result laid there by the package; a folder that is a link is refused), with posture "Deny
+  everything, allow listed workspaces" and no listed folder, `execute_command` as the run's only tool
+  (`_runtime.allowed_tools`; any other tool call is refused), and the session's own tool policy approving
+  `execute_command` only, clamped to the tools the caller may use (403 `command_tool_not_allowed`
+  otherwise): the person typing the command is its approval. Refused (409 `commands_not_confined`) where
+  the host's command sandbox cannot confine that posture. The session is a `process`, outside the person's
+  conversations. Nothing filters a command's network access (above, "Network").
 - **Split mode** is not supported yet: the API process never imports the package and answers
   `office_split_mode_unsupported`.
 
