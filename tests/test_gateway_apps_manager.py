@@ -326,6 +326,23 @@ def test_install_offline_is_a_plain_message(manager: am.AppsManager) -> None:
     assert row["install_available"] is False and "not reachable" in row["install_blocked_reason"]
 
 
+def test_an_app_not_published_yet_says_so_instead_of_offering_an_install_that_fails(manager: am.AppsManager) -> None:
+    """The Office is not on the npm registry yet: the registry answers 404 for it. The card says so in one sentence
+    (and how it runs meanwhile), offers no Install, and the registry still reads as reachable; an install asked
+    anyway fails with the same sentence."""
+    _publish(manager, am.APP_BY_ID["code"], "1.2.3")
+    office = am.APP_BY_ID["office"]
+    ov = manager.overview()
+    row = next(a for a in ov["apps"] if a["id"] == "office")
+    assert row["install_available"] is False and "install" not in row["actions"]
+    assert row["install_blocked_reason"] == am.not_published_sentence(office)
+    assert "not published on the npm registry yet" in row["install_blocked_reason"] and "port 3010" in row["install_blocked_reason"]
+    assert ov["registry"]["reachable"] is True and ov["registry"]["error"] is None
+    job, _ = manager.start_install("office", run_inline=True)
+    d = job.to_dict()
+    assert d["state"] == "failed" and d["message"].startswith(am.not_published_sentence(office))
+
+
 def test_installs_refused_when_host_installs_are_off(tmp_path: Path) -> None:
     m = am.AppsManager(tmp_path / "d", urlopen=FakeNet(), install_allowed=lambda: False)
     with pytest.raises(am.InstallsNotAllowed):

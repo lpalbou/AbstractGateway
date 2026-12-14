@@ -57,6 +57,7 @@ WEB_APPS: Tuple[Tuple[str, str, str, str, int, str], ...] = (
     ("flow", "Flow", "@abstractframework/flow", "abstractflow-editor", STACK_PORT["flow"], "ABSTRACTFLOW_GATEWAY_URL"),
     ("note", "Note", "@abstractframework/note", "abstractnote-web", STACK_PORT["note"], "ABSTRACTNOTE_GATEWAY_URL"),
     ("assistant-web", "Assistant (web)", "@abstractframework/assistant", "abstractassistant-web", STACK_PORT["assistant-web"], "ABSTRACTASSISTANT_GATEWAY_URL"),
+    ("office", "Office", "@abstractframework/office", "abstractoffice-web", STACK_PORT["office"], "ABSTRACTOFFICE_GATEWAY_URL"),
 )
 ASSISTANT_ID = "assistant"
 ASSISTANT_NAME = "Assistant"

@@ -1,7 +1,7 @@
 # Apps
 
-The seven browser apps (Observer, Continuum, Code, Entity, Flow Editor, Note and Assistant web) can be
-installed, started, stopped and updated from the gateway: from the console's
+The eight browser apps (Observer, Continuum, Code, Entity, Flow Editor, Note, Assistant web and Office) can be
+installed, started, stopped and updated from the gateway (the Office once it is published, see below): from the console's
 Apps page, from the HTTP API below, or with `abstractgateway apps`. Nobody has
 to open a terminal or install Node.js by hand. The Apps page also lists the
 desktop app, the **Assistant** (see [The Assistant](#the-assistant-a-desktop-app)).
@@ -29,6 +29,20 @@ older version packed in this data folder before (`<data dir>/extensions/abstract
 AbstractNote upgrade does not unload the version a run or an automation points at. Without the package the app can still
 be installed and started, but every `/api/gateway/note/` request answers 404 and the
 `abstractnote` workflows are absent: install the package, then restart the gateway.
+
+**Office** (`@abstractframework/office`, catalog id `office`, port 3010) is AbstractOffice's
+web app: rooms of agents working on a project together. It is not published on the npm
+registry yet, so its card offers no **Install**: it says "Office is not published on the
+npm registry yet (@abstractframework/office), so it cannot be installed from here. Start it
+on this computer on port 3010 with this gateway's address (--gateway-url): the gateway then
+lists it as running and opens it signed in." (the same sentence answers an install asked
+anyway, reason `not_published`; the registry still reads as reachable). Started that way
+(`node web/bin/cli.js --gateway-url <gateway> --port 3010` in an `abstractoffice` checkout,
+or `ABSTRACTOFFICE_GATEWAY_URL`), it is found by its title (`AbstractOffice`), listed as
+running, served at `/apps/office/` and opened signed in, like any app
+[started outside the gateway](#apps-started-outside-the-gateway). Its server side is the
+`abstractoffice` Python package (the gateway's `/api/gateway/office/` routes). The card has
+no illustration: it shows its mark (`Of`).
 
 A card shows the app's illustration, its mark, name and status badge, its
 description (two lines at most) and one row of launchers. Each launcher says
@@ -243,7 +257,7 @@ in its `details` field (`<data dir>/apps/jobs/<job>.log`).
   (next section), never directly. Ports: the app's usual port when it is
   free, else the first free port in 3100-3199. The usual ports are the
   framework's stack port map (`scripts/start-local.sh`): Observer 3001,
-  Continuum 3002, Code 3003, Entity 3004, Flow 3005, Note 3006, Assistant web 3008.
+  Continuum 3002, Code 3003, Entity 3004, Flow 3005, Note 3006, Assistant web 3008, Office 3010.
 
 ## Apps are served through the gateway
 
@@ -303,10 +317,10 @@ paths, the identity header) is the app-server kit's contract:
 An app can also run without the gateway having started it: the framework's
 development stack (`scripts/start-local.sh`), `npx @abstractframework/observer`,
 a global npm install, a service. The gateway finds such an app by asking the
-usual ports on this machine (3001-3006 and 3008, then 3000 and 3007) for their start
+usual ports on this machine (3001-3006, 3008 and 3010, then 3000 and 3007) for their start
 page and reading its title
 ("AbstractObserver", "AbstractContinuum", "AbstractCode", "AbstractEntity",
-"AbstractFlow", "AbstractNote", "AbstractAssistant"). None of the apps has an address that says who it is without
+"AbstractFlow", "AbstractNote", "AbstractAssistant", "AbstractOffice"). None of the apps has an address that says who it is without
 a gateway sign-in, and the start page is plain HTML, so this costs one short
 local request per port (half a second at most, all ports at once, remembered
 for 5 seconds). The version is read from the `package.json` of the program
@@ -785,7 +799,8 @@ The apps themselves, outside `/api/gateway`:
 | any `/apps/<id>/…` (HTTP, SSE, WebSocket) | the app's gateway session | The app, relayed (see [Apps are served through the gateway](#apps-are-served-through-the-gateway)). Without a session: `303` to `/console#apps?open=<id>&path=…` for a page load, else 401 `app_sign_in_required`. 400 `invalid_host`, 404 `unknown_app`, 403 `cross_origin`, 409 `not_running` / `not_mountable`, 502 `app_not_answering`. `/apps/<id>` redirects to `/apps/<id>/`. |
 
 Errors are `{"ok": false, "reason", "message", "hint"?, "details"?}` with
-404 (`unknown_app`, also for a terminal route on a browser-only app), 409
+404 (`unknown_app`, also for a terminal route on a browser-only app; `not_published` for an app
+whose package is not on the npm registry yet), 409
 (`not_installed`, `node_missing`, `not_running`, `app_loopback_only`,
 `toolchain_required`, `foreign_binary`, `not_on_gateway_machine`, `no_terminal`,
 `started_outside_gateway`), 403

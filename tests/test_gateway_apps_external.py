@@ -34,6 +34,7 @@ PAGES: Dict[str, str] = {
     "code": '<html><head><meta name="apple-mobile-web-app-title" content="AbstractCode" />\n    <title>AbstractCode</title></head></html>',
     "entity": "<html><head><title>AbstractEntity — memory &amp; visits</title></head></html>",
     "flow": "<html><head><title>AbstractFlow Visual Editor</title></head></html>",
+    "office": '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>AbstractOffice</title></head></html>',
 }
 
 
@@ -50,10 +51,11 @@ def test_each_app_page_is_recognised_by_its_title_and_nothing_else_is() -> None:
 
 
 def test_one_port_table_is_the_stack_map_for_launch_probe_and_tray() -> None:
-    expected = {"observer": 3001, "continuum": 3002, "code": 3003, "entity": 3004, "flow": 3005, "note": 3006, "assistant-web": 3008}
+    expected = {"observer": 3001, "continuum": 3002, "code": 3003, "entity": 3004, "flow": 3005, "note": 3006, "assistant-web": 3008,
+                "office": 3010}
     assert dict(am.STACK_PORTS) == expected
     assert {a.id: a.default_port for a in am.APPS} == expected
-    assert [a.id for a in am.APPS] == ["observer", "continuum", "code", "entity", "flow", "note", "assistant-web"]  # stack order
+    assert [a.id for a in am.APPS] == ["observer", "continuum", "code", "entity", "flow", "note", "assistant-web", "office"]  # stack order
     from abstractgateway.tray import apps as tray_apps
 
     assert {w[0]: w[4] for w in tray_apps.WEB_APPS} == expected
@@ -67,9 +69,14 @@ def test_the_port_table_matches_the_start_local_header_when_the_framework_checko
     import re
 
     header = script.read_text(encoding="utf-8").split("set -euo pipefail", 1)[0]
-    found = {m.group(1): int(m.group(2)) for m in re.finditer(r"^#\s+(observer|continuum|code/web|entity|flow|note|assistant-web)\s+(\d+)", header, re.M)}
+    found = {m.group(1): int(m.group(2)) for m in re.finditer(r"^#\s+(observer|continuum|code/web|entity|flow|note|assistant-web|office)\s+(\d+)", header, re.M)}
     found["code"] = found.pop("code/web")
-    assert found == dict(am.STACK_PORTS)
+    # The Office (not published yet) is not in the dev stack's header yet: its port is its own default (3010,
+    # abstractoffice/web/bin/cli.js). Once the header lists it, it must say the same port.
+    expected = dict(am.STACK_PORTS)
+    if "office" not in found:
+        expected.pop("office")
+    assert found == expected
 
 
 # ---------------------------------------------------------------------------

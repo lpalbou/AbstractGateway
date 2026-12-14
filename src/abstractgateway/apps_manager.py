@@ -120,6 +120,8 @@ STACK_PORTS: Tuple[Tuple[str, int], ...] = (
     ("flow", 3005),
     ("note", 3006),
     ("assistant-web", 3008),
+    # AbstractOffice's web app (abstractoffice/web): its own default port (`bin/cli.js`, `defaultPort: 3010`).
+    ("office", 3010),
 )
 STACK_PORT: Dict[str, int] = dict(STACK_PORTS)
 # Older launcher defaults (root backlog 0859: scripts/lib/apps_common.sh ran
@@ -178,6 +180,10 @@ APPS: Tuple[AppSpec, ...] = (
             mark="No", illustration="note.webp"),
     AppSpec("assistant-web", "Assistant (web)", "@abstractframework/assistant", "Chat or talk with the Assistant, in the browser or on this Mac, with voice and approvals.", STACK_PORT["assistant-web"], "abstractassistant", "ABSTRACTASSISTANT_GATEWAY_URL", "AbstractAssistant",
             mark="As", illustration="assistant.webp", family="assistant"),
+    # Not published on npm yet: started outside the gateway it is found, listed and opened signed in like the
+    # others; its card says why Install is not offered (`NOT_PUBLISHED`). No illustration: the card shows its mark.
+    AppSpec("office", "Office", "@abstractframework/office", "Rooms of agents working on your project together: follow them, step in, take the result.", STACK_PORT["office"], "office", "ABSTRACTOFFICE_GATEWAY_URL", "AbstractOffice",
+            mark="Of"),
 )
 APP_BY_ID: Dict[str, AppSpec] = {a.id: a for a in APPS}
 
@@ -303,7 +309,7 @@ def app_cards(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # parser; Continuum since 0.3.1, Flow since its own parser). Flags beat the
 # environment and any settings file an app keeps (Continuum's
 # ~/.abstractcontinuum/settings.json), so the gateway passes flags.
-FLAG_CONFIGURED_APPS = frozenset({"observer", "continuum", "code", "entity", "flow", "note", "assistant-web"})
+FLAG_CONFIGURED_APPS = frozenset({"observer", "continuum", "code", "entity", "flow", "note", "assistant-web", "office"})
 # The last released version of an app that IGNORES those flags (it reads
 # PORT / HOST / <APP>_GATEWAY_URL only; an unknown flag is skipped, so it
 # would bind its own default port and host). Such an install, or one whose
@@ -392,6 +398,21 @@ class InstallsNotAllowed(AppsError):
 class NetworkUnavailable(AppsError):
     status_code = 503
     reason = "network_unavailable"
+
+
+class NotPublished(AppsError):
+    """The npm registry answered that the app's package does not exist (it is not published yet)."""
+
+    status_code = 404
+    reason = "not_published"
+
+
+def not_published_sentence(spec: "AppSpec") -> str:
+    """The one sentence a card shows for an app whose package is not on the npm registry: why Install is not
+    offered, and how the app runs meanwhile (started outside the gateway, it is found and opened signed in)."""
+    return (f"{spec.name} is not published on the npm registry yet ({spec.package}), so it cannot be installed "
+            f"from here. Start it on this computer on port {spec.default_port + instance_app_offset()} with this gateway's address "
+            f"(--gateway-url): the gateway then lists it as running and opens it signed in.")
 
 
 class IntegrityMismatch(AppsError):
@@ -2651,11 +2672,19 @@ class AppsManager:
 
     def registry_metadata(self, spec: AppSpec, *, timeout: float = REGISTRY_TIMEOUT_S, use_cache: bool = True) -> Dict[str, Any]:
         url = f"{self.registry_url}/{urllib.parse.quote(spec.package, safe='@')}"
-        return self._registry_cached(
-            spec.package,
-            lambda: self._get_json(url, timeout=timeout, accept="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8"),
-            use_cache=use_cache,
-        )
+
+        def fetch() -> Dict[str, Any]:
+            try:
+                return self._get_json(url, timeout=timeout, accept="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8")
+            except NetworkUnavailable:
+                raise
+            except AppsError as exc:
+                if str(exc.message).startswith("Not found:"):
+                    # The registry answered: there is no such package (yet). Said as what it is, never "not reachable".
+                    raise NotPublished(not_published_sentence(spec), details=exc.message) from exc
+                raise
+
+        return self._registry_cached(spec.package, fetch, use_cache=use_cache)
 
     def pypi_metadata(self, package: str, *, timeout: float = REGISTRY_TIMEOUT_S, use_cache: bool = True) -> Dict[str, Any]:
         """`<pypi_url>/<package>/json` (PyPI's JSON API), through the same cache."""
@@ -4639,7 +4668,7 @@ class AppsManager:
         if not installed and not allowed:
             blocked = INSTALLS_OFF_MESSAGE
         elif not installed and registry_error:
-            blocked = f"The npm registry is not reachable: {registry_error}"
+            blocked = registry_error if registry_error == not_published_sentence(spec) else f"The npm registry is not reachable: {registry_error}"
         job = self.jobs.active_for(f"app:{spec.id}")
         upd_label, upd_tip = update_offer(spec.name, latest) if update_available else (None, None)
         older_than_pin = app_older_than_pin(spec.id, spec.name, installed, release_version=release_version)
@@ -4747,8 +4776,10 @@ class AppsManager:
                     release = release_fut.result(timeout=REGISTRY_TIMEOUT_S + 2)
                 except Exception as exc:  # noqa: BLE001
                     release = dict(release, error=f"{type(exc).__name__}: {exc}")
-        errors = [e for (_, e) in latest.values() if e]
-        reachable: Optional[bool] = None if not check_latest else (not errors or len(errors) < len(APPS))
+        # A package the registry says does not exist (not published yet) is an answer, not an unreachable registry.
+        unpublished = {app_id for app_id, (_, e) in latest.items() if e and e == not_published_sentence(APP_BY_ID[app_id])}
+        errors = [e for app_id, (_, e) in latest.items() if e and app_id not in unpublished]
+        reachable: Optional[bool] = None if not check_latest else (not errors or len(errors) < len(APPS) - len(unpublished))
         rows = [
             self.app_row(
                 spec,
