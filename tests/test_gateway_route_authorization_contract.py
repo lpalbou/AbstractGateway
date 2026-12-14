@@ -161,6 +161,12 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     ("POST", "/api/gateway/office/rooms/{room}/try"),
     ("POST", "/api/gateway/office/rooms/{room}/try/{session}/commands"),
     ("POST", "/api/gateway/office/rooms/{room}/try/{session}/end"),
+    # The person grants or withdraws the network for the commands of the CALLER's own room (contract
+    # command-network-gate.md section 6: the seats' targets get or lose `_runtime.command_network: "none"`).
+    ("PUT", "/api/gateway/office/rooms/{room}/network"),
+    # The person switches one seat of the CALLER's own room off or on: that seat's automation paused or resumed
+    # through the seam, as the room's switch does for all of them.
+    ("PUT", "/api/gateway/office/rooms/{room}/seats/{seat}/power"),
     # The room package's preview of a room's own product (contract product-preview.md section 4): mints a read-only
     # address of a fixed copy of the CALLER's own room through `request_plane(request).open_preview`.
     ("POST", "/api/gateway/office/rooms/{room}/preview"),
