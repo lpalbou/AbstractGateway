@@ -114,6 +114,83 @@ def apply_builtin_tool_deny(
         vars0["workspace_builtin_allow"] = allow
 
 
+def gateway_install_folders() -> List[str]:
+    """The programs that run the gateway, as installed: the interpreter's prefix, base prefix and exec prefix, its
+    scripts and site-packages folders (the user site too), and the folder of every framework package loaded in this
+    process (`abstract*`; for an editable install, its source folder in the checkout). Real paths, deduplicated."""
+    import site
+    import sys
+    import sysconfig
+
+    raw: List[str] = [sys.prefix, sys.base_prefix, sys.exec_prefix, getattr(sys, "base_exec_prefix", sys.exec_prefix)]
+    for key in ("scripts", "purelib", "platlib", "stdlib", "platstdlib"):
+        try:
+            raw.append(sysconfig.get_path(key))
+        except (KeyError, ValueError):
+            pass
+    try:
+        raw.extend(site.getsitepackages())
+    except AttributeError:
+        pass
+    try:
+        user_site = site.getusersitepackages()
+        if user_site and os.path.isdir(user_site):
+            raw.append(user_site)
+    except AttributeError:
+        pass
+    for name, module in list(sys.modules.items()):
+        if "." in name or not name.lower().startswith("abstract"):
+            continue
+        for location in list(getattr(module, "__path__", None) or [])[:4] or [getattr(module, "__file__", None)]:
+            if location:
+                raw.append(str(location) if os.path.isdir(str(location)) else os.path.dirname(str(location)))
+    out: List[str] = []
+    for item in raw:
+        if not item:
+            continue
+        real = os.path.realpath(str(item))
+        if real not in ("/", "") and real not in out:
+            out.append(real)
+    return out
+
+
+def apply_install_protection(vars0: Dict[str, Any], *, install: Optional[Sequence[str]] = None) -> None:
+    """A run never writes the programs that run it (abstractoffice review of AbstractCore's sandbox, finding 1: a run
+    whose workspace held the gateway's virtual environment overwrote the linter's program with `write_file`). Every
+    install folder a run can reach (inside its root or an allowed folder, or anywhere under "Allow everything") is
+    added to its read-only paths, so the file tools refuse to write there and the command sandbox mounts it read-only;
+    a writable exception inside one is dropped. Reading stays as the workspace policy says. Not switched off by
+    `workspace_builtin_deny`: it holds in every case."""
+    from abstractruntime.utils.workspace_paths import WRITABLE_PATHS_KEY
+
+    folders = [os.path.realpath(str(p)) for p in (gateway_install_folders() if install is None else install)]
+    raw_root = vars0.get("workspace_root")
+    if not (isinstance(raw_root, str) and raw_root.strip()):
+        return
+    root = Path(os.path.realpath(str(Path(raw_root).expanduser())))
+    mode = str(vars0.get("workspace_access_mode") or "").strip().lower()
+    reach = [root] + ([] if mode == "workspace_only" else
+                      [Path(os.path.realpath(str(p))) for p in _path_list(vars0.get("workspace_allowed_paths"))])
+    anywhere = mode == "all_except_ignored"
+    protect: List[str] = []
+    for folder in folders:
+        f = Path(folder)
+        # inside something the run reaches, or containing it (a root inside the install is read-only as a whole)
+        if anywhere or any(_under(f, r) or _under(r, f) for r in reach):
+            protect.append(folder)
+    # the outermost folders only (site-packages under the prefix, the stdlib under the base prefix are covered)
+    protect = [p for p in protect if not any(q != p and _under(Path(p), Path(q)) for q in protect)]
+    if not protect:
+        return
+    existing = _path_list(vars0.get("workspace_read_only_paths"))
+    vars0["workspace_read_only_paths"] = list(dict.fromkeys(existing + protect))
+    writable = _path_list(vars0.get(WRITABLE_PATHS_KEY))
+    if writable:
+        # A writable exception inside (or equal to) an install folder would win over it: dropped. One that contains
+        # an install folder stays; the more specific read-only folder wins inside it.
+        vars0[WRITABLE_PATHS_KEY] = [w for w in writable if not any(_under(Path(os.path.realpath(w)), Path(p)) for p in protect)]
+
+
 def _path_list(raw: Any) -> List[str]:
     """A list, a JSON array or newline-separated text of paths -> list of non-empty strings."""
     if raw is None:
@@ -280,3 +357,4 @@ def guard_run_vars(
         vars0, root_data_dir=root_data_dir, tenant_id=tenant_id, user_id=user_id, plane_dir=data_dir, session_id=session_id
     )
     apply_builtin_tool_deny(vars0, root_data_dir=root_data_dir, read_only_mounts=read_only_mounts, policy_allow=plane_allow)
+    apply_install_protection(vars0)

@@ -1153,6 +1153,32 @@ folders `AppData\Roaming\Microsoft\Credentials` and
   side off with the `workspace_builtin_deny` setting; the browser keeps hiding
   the folders.
 
+**The gateway's own install is read-only to every run that can reach it**
+(`run_workspace_guard.apply_install_protection`): the interpreter's prefix, base
+prefix and exec prefix, its scripts and site-packages folders, the user site, and
+the folder of every framework package loaded (for an editable install, its source
+folder in the checkout). Where one of them lies inside a run's workspace or an
+allowed folder, or anywhere for a run set to "Allow everything", it is added to
+the run's read-only paths. The file tools refuse to write there and the command
+sandbox mounts it read-only, so a run cannot replace a program the host runs
+later. Reading is unchanged. The admin switch above does not turn this off.
+
+**Git on a folder a run wrote** (`host_git.py`). The gateway runs git itself in
+two places: the backlog runner, on the candidate folders its executor agent
+worked in, and the promotion route (`POST /backlog/exec/requests/{id}/promote`).
+A repository's own configuration can name programs git runs (`core.fsmonitor`,
+hooks, filters and textconv chosen by `.gitattributes`, a submodule's own
+configuration). So every git the gateway runs goes through one function:
+- the git directory is named explicitly, and a folder a run could write must be a
+  worktree whose git directory, back-link and repository lie outside it;
+  otherwise git is not run;
+- every program-running setting is switched off on the command line;
+- the folder's `.gitattributes` are not read (git 2.40 and later);
+- no global or system configuration, a minimal environment and a timeout.
+
+Up to 0.30.0, a `.git` folder planted in a candidate made the runner, or an
+admin's promotion, run its command on the host.
+
 Evidence:
 - Policy model (three levels), effective set, migrations: `src/abstractgateway/workspace_policy.py`; the session level: `src/abstractgateway/session_workspaces.py`; entity accounts: `src/abstractgateway/entity_accounts.py`
 - Every run start: `src/abstractgateway/run_workspace_guard.py` (called from `WorkflowBundleGatewayHost.start_run`)

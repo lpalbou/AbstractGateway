@@ -76,7 +76,12 @@ def test_discussion_gets_its_own_folder_and_the_mount(live: TestClient) -> None:
     second = _finished(r.json()["run_id"])
     assert (automation_ws / "note.txt").read_text() == before
     assert second.vars["workspace_root"] == str(own)
-    assert second.vars["_runtime"]["workspace_read_only_paths"] == [os.path.realpath(str(automation_ws))]
+    from abstractgateway.run_workspace_guard import gateway_install_folders
+
+    install = set(gateway_install_folders())
+    ro = second.vars["_runtime"]["workspace_read_only_paths"]
+    assert ro[0] == os.path.realpath(str(automation_ws))
+    assert set(ro[1:]) <= install  # the gateway's own install, read-only for every run that can reach it
     output = second.output or {}
     assert second.status.value == "failed" or output.get("success") is False, (second.status, output)
 
@@ -157,7 +162,10 @@ def test_entry_restamp_and_strip_units(live: TestClient) -> None:
     assert forged["workspace_root"] == out["workspace_root"]
     assert forged["workspace_access_mode"] == "workspace_or_allowed"
     assert os.path.realpath(str(automation_ws)) in [os.path.realpath(p) for p in forged["workspace_allowed_paths"]]
-    assert mounts == [os.path.realpath(str(automation_ws))] == forged["_runtime"]["workspace_read_only_paths"]
+    from abstractgateway.run_workspace_guard import gateway_install_folders
+
+    install = set(gateway_install_folders())  # the gateway's own install, read-only wherever the run reaches it
+    assert [p for p in mounts if p not in install] == [os.path.realpath(str(automation_ws))] == [p for p in forged["_runtime"]["workspace_read_only_paths"] if p not in install]
     # A client may ADD a read-only mount (the runtime unions them); the host
     # guard still opens nothing for it.
     added = {"_runtime": {"workspace_read_only_paths": [str(automation_ws.parent)]}}
