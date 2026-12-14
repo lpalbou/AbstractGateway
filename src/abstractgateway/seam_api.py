@@ -655,12 +655,15 @@ class RequestPlane(GatewayPlane):
     # --- answering a wait of an office run (contract approve-one-tool-call.md) ----------------------------------
 
     def answer_wait(self, run_id: str, wait_key: str, *, command_id: str, approved: Optional[bool] = None,
-                    response: Optional[str] = None) -> Dict[str, Any]:
+                    response: Optional[str] = None, tool_ids: Optional[List[str]] = None,
+                    reason: Optional[str] = None) -> Dict[str, Any]:
         """The CALLER's answer to one open wait of a run of one of the office's automations: `approved` (True or
         False) for a tool approval, `response` (text) for a question, exactly one of them. It is the gateway's own
         `POST /commands` `resume`, with that route's checks (`_refuse_run_command_on_automation_root`,
         `_check_automation_wait_answer`), appended to the plane's command store as the caller's, idempotent on
-        `command_id`. A tool approval answers its whole batch (the runtime has no per-call answer). Refusals: 404
+        `command_id`. A tool approval answers its whole batch, unless `tool_ids` names the calls it approves (the ids
+        `summary.attention.waits[*].details[*].id`; the calls that did not ask run too, the other asking calls are
+        refused with `reason`). Refusals: 404
         `run_not_found` (not a run of the office's automations), 409 `wait_not_open` (the run does not wait on
         `wait_key` now), 409 `not_answerable` (a wait no person answers: an event, a signal), 422 `invalid_request`
         (the answer does not fit the wait). Answers `{accepted, duplicate, seq}`."""
@@ -688,7 +691,13 @@ class RequestPlane(GatewayPlane):
         kind = wait_kind(run)
         if kind not in ("tool_approval", "ask_user"):
             raise SeamError(409, "not_answerable", f"run {rid!r} waits on {kind or 'something'} no person answers")
-        answer = {"approved": approved} if approved is not None else {"response": response}
+        if (tool_ids is not None or reason is not None) and approved is None:
+            raise SeamError(422, "invalid_request", "tool_ids and reason belong to a tool approval (approved=)")
+        answer: Dict[str, Any] = {"approved": approved} if approved is not None else {"response": response}
+        if tool_ids is not None:
+            answer["tool_ids"] = list(tool_ids) if isinstance(tool_ids, (list, tuple)) else tool_ids
+        if reason is not None:
+            answer["reason"] = reason
         command_payload = {"wait_key": key, "payload": answer}
         try:
             _refuse_run_command_on_automation_root(self._service, run_id=rid, typ="resume")

@@ -47,7 +47,7 @@ def _person() -> Any:
     return seam_api.RequestPlane(get_gateway_service(), local_admin_principal())
 
 
-def _asking_automation(c, monkeypatch, ref: str, request_id: str) -> str:
+def _asking_automation(c, monkeypatch, ref: str, request_id: str, flow: str = "pwd") -> str:
     """An automation whose occurrence runs `pwd -P` through execute_command and asks first. An office automation's
     occurrence needs a seat from the room package's resolver, which the stub does not give; so the gateway's test of
     "is this run the office's" is answered yes for this one (the refusal for any other run is the last test)."""
@@ -56,7 +56,7 @@ def _asking_automation(c, monkeypatch, ref: str, request_id: str) -> str:
     from abstractgateway import seam_api
 
     r = c.post("/api/gateway/automations", headers=HEADERS, json={
-        "request_id": request_id, "title": "a seat that asks", "target": {"bundle_ref": ref, "flow_id": "pwd", "input_data": {}},
+        "request_id": request_id, "title": "a seat that asks", "target": {"bundle_ref": ref, "flow_id": flow, "input_data": {}},
         "trigger": {"source_id": "manual", "source_version": 1, "config": {}}, "policy": {"tool_approval": "ask"}})
     assert r.status_code == 200, r.text
     aid = r.json()["automation_id"]
@@ -174,3 +174,80 @@ def test_a_run_that_is_not_the_offices_is_not_found(office) -> None:
     with pytest.raises(SeamError) as e:
         person.answer_wait(wait["run_id"], wait["wait_key"], command_id="x1", approved=True)
     assert e.value.status == 404 and e.value.reason_code == "run_not_found"
+
+
+# --- approving some calls of a waiting batch (approve-one-call-of-a-batch.md) -----------------------------------------
+
+
+def _two_calls_bundle(root: Path) -> str:
+    import json
+    import zipfile
+
+    x_in, x_out = {"id": "exec-in", "label": "", "type": "execution"}, {"id": "exec-out", "label": "", "type": "execution"}
+    flow = {"id": "two", "name": "two", "entryNode": "start", "nodes": [
+        {"id": "start", "type": "on_flow_start", "data": {"nodeType": "on_flow_start", "outputs": [x_out]}},
+        {"id": "tools", "type": "tool_calls", "data": {"nodeType": "tool_calls", "inputs": [x_in, {"id": "tool_calls", "label": "tool_calls", "type": "array"}],
+                                                       "outputs": [x_out, {"id": "results", "label": "results", "type": "array"}],
+                                                       "pinDefaults": {"tool_calls": [
+                                                           {"name": "execute_command", "arguments": {"command": "echo FIRST-RAN"}, "call_id": "a"},
+                                                           {"name": "execute_command", "arguments": {"command": "echo SECOND-RAN"}, "call_id": "b"}]}}},
+        {"id": "end", "type": "on_flow_end", "data": {"nodeType": "on_flow_end", "inputs": [x_in, {"id": "results", "label": "results", "type": "array"}]}},
+    ], "edges": [
+        {"source": "start", "sourceHandle": "exec-out", "target": "tools", "targetHandle": "exec-in"},
+        {"source": "tools", "sourceHandle": "exec-out", "target": "end", "targetHandle": "exec-in"},
+        {"source": "tools", "sourceHandle": "results", "target": "end", "targetHandle": "results"},
+    ]}
+    root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(root / "two-calls.flow", "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "bundle_format_version": "1", "bundle_id": "two-calls", "bundle_version": "1.0.0", "created_at": "2026-12-14T00:00:00+00:00",
+            "entrypoints": [{"flow_id": "two", "name": "two", "description": "", "interfaces": []}],
+            "flows": {"two": "flows/two.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+        zf.writestr("flows/two.json", json.dumps(flow))
+    return "two-calls@1.0.0"
+
+
+def test_approving_one_call_of_a_batch_runs_it_and_refuses_the_other_with_the_reason(office, monkeypatch, tmp_path) -> None:
+    from automations_fixtures import HEADERS, wait_until
+
+    from abstractgateway.seam_api import SeamError
+
+    c, _ = office
+    ref = _two_calls_bundle(tmp_path / "bundles")
+    r = c.post("/api/gateway/bundles/reload", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    aid = _asking_automation(c, monkeypatch, ref, "seat-batch", flow="two")
+    person = _person()
+
+    def batch_wait():
+        waits = person.get_automation(aid)["summary"]["attention"]["waits"]
+        return waits[0] if waits else None
+
+    wait = wait_until(batch_wait, timeout_s=30)
+    calls = wait["details"]
+    assert [c2["asks"] for c2 in calls] == [True, True] and all(c2["id"] for c2 in calls), calls
+    first, second = calls[0]["id"], calls[1]["id"]
+
+    def refused(**kw):
+        with pytest.raises(SeamError) as e:
+            person.answer_wait(wait["run_id"], wait["wait_key"], **kw)
+        return e.value.status, e.value.reason_code, e.value.message
+
+    status, code, msg = refused(command_id="x", approved=True, tool_ids=["not-a-call"])
+    assert (status, code) == (422, "invalid_request") and "not in this waiting batch" in msg
+    assert refused(command_id="x", approved=False, tool_ids=[first])[:2] == (422, "invalid_request")
+    assert refused(command_id="x", response="ok", tool_ids=[first])[:2] == (422, "invalid_request")
+    out = person.answer_wait(wait["run_id"], wait["wait_key"], command_id="one", approved=True, tool_ids=[first], reason="only the first")
+    assert out["accepted"] is True
+
+    def finished():
+        rows = person.list_occurrences(aid)["items"]
+        return rows[0] if rows and rows[0]["status"] in ("completed", "failed") else None
+
+    row = wait_until(finished, timeout_s=30)
+    ledger = c.get(f"/api/gateway/runs/{row['run_id']}/ledger?after=0&limit=500", headers=HEADERS).json()["items"]
+    results = [x for i in ledger if (i.get("effect") or {}).get("type") == "tool_calls" and i.get("status") == "completed"
+               for x in ((i.get("result") or {}).get("results") or [])]
+    assert len(results) == 2, results
+    assert results[0]["success"] is True and "FIRST-RAN" in str(results[0]["output"]), results[0]
+    assert results[1] == {**results[1], "success": False, "output": None, "error": "only the first"}, results[1]

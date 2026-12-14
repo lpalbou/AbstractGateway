@@ -32664,7 +32664,8 @@ def _check_automation_wait_answer(svc: Any, *, run_id: str, command_payload: Dic
 
     Scoped to AUTOMATION runs (occurrences and their descendants), whose waits
     the runtime types (`wait_kind`): a `tool_approval` wait takes
-    `{approved: true|false}` (optional `tool_ids`), an `ask_user` wait takes
+    `{approved: true|false}` (optional `tool_ids`: the calls an approval runs, checked against the waiting batch by
+    the runtime's own `tool_ids_answer_problem`; optional `reason`: the sentence a refused call gets), an `ask_user` wait takes
     `{response}`, an `event` wait takes its event payload. A mismatched shape
     used to pass through and be recorded as the tool result
     (`{response: "approve"}` approved nothing). Ordinary chats are unchanged.
@@ -32685,12 +32686,20 @@ def _check_automation_wait_answer(svc: Any, *, run_id: str, command_payload: Dic
     ok = True
     if kind == "tool_approval":
         tool_ids = answer.get("tool_ids") if isinstance(answer, dict) else None
+        reason = answer.get("reason") if isinstance(answer, dict) else None
         ok = (
             isinstance(answer, dict)
             and isinstance(answer.get("approved"), bool)
-            and set(answer) <= {"approved", "tool_ids"}
+            and set(answer) <= {"approved", "tool_ids", "reason"}
             and (tool_ids is None or (isinstance(tool_ids, list) and all(isinstance(t, str) for t in tool_ids)))
+            and (reason is None or (isinstance(reason, str) and reason.strip() and len(reason) <= 500))
         )
+        if ok and tool_ids is not None:
+            from abstractruntime.core.event_keys import tool_ids_answer_problem
+
+            problem = tool_ids_answer_problem(run.waiting.details if run.waiting is not None else None, answer)
+            if problem is not None:
+                raise HTTPException(status_code=422, detail={"reason_code": "invalid_request", "message": problem, "field": "payload.tool_ids"})
     elif kind == "ask_user":
         ok = isinstance(answer, dict) and "response" in answer and "approved" not in answer
     else:  # event: {payload: <object>} (the runtime's ANSWER_PAYLOADS shape)

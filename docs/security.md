@@ -1002,7 +1002,9 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   office's automations on the caller's own plane (404 otherwise), only an open tool approval (`approved`) or
   question (`response`) of that run (409 for a wait that is not open or no person answers), through the same
   command store and checks as `POST /commands` `resume`, recorded as the caller's (`client_id
-  person:<user>`). A tool approval answers its whole batch: the runtime has no per-call answer yet.
+  person:<user>`). A tool approval answers its whole batch, unless it names the calls it approves
+  (`tool_ids`, each call's `id` in `summary.attention.waits`): those run with every call that did not ask, the
+  other asking calls are refused with `reason`; an id outside the batch is refused at the door.
 - **Split mode** is not supported yet: the API process never imports the package and answers
   `office_split_mode_unsupported`.
 
