@@ -683,6 +683,22 @@ class LiveDeltaHub:
             self._tails.release(key)
 
     # -- introspection (tests, health) --------------------------------------
+    def open_call_tail(self, scope: str, root_run_id: str, run_id: str, *, max_chars: int) -> Optional[Dict[str, Any]]:
+        """The text so far of the most recently opened call still open in `run_id`'s tree (the run or a run below it),
+        from memory only: `{call_id, run_id, channel, text_tail}`, the channel of its latest fragment and the last
+        `max_chars` characters of that channel's text. None when no call of that tree is open."""
+        with self._lock:
+            st = self._roots.get((scope, root_run_id))
+            calls = [c for c in st.calls.values() if run_id in c.chain] if st is not None else []
+            if not calls:
+                return None
+            call = calls[-1]  # insertion order: the last call opened
+            frames = [f for f in call.frames if f.get("kind") == "llm.delta"]
+        channel = str(frames[-1].get("channel") or "content") if frames else "content"
+        text = "".join(str(f.get("text") or "") for f in frames if str(f.get("channel") or "content") == channel)
+        return {"call_id": call.call_id, "run_id": call.run_id, "channel": channel,
+                "text_tail": text[-max_chars:] if max_chars > 0 else ""}
+
     def open_calls(self, scope: str, root_run_id: str) -> List[str]:
         with self._lock:
             st = self._roots.get((scope, root_run_id))

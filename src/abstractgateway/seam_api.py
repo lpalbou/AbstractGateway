@@ -211,6 +211,32 @@ class GatewayPlane:
             run = store.load(parent) if parent else None
         raise SeamError(404, "run_not_found", f"no run {run_id!r} of the office's automations on this plane")
 
+    def run_live_text(self, run_id: str, *, max_chars: int = 600) -> Dict[str, Any]:
+        """The text a model call of a run of one of the office's automations is writing NOW (contract `gateway-seam.md`
+        section 3): the most recently opened call still open in `run_id`'s tree (the run or a run below it), from the
+        gateway's in-memory live stream only (no ledger read): `{call_id, run_id, channel, text_tail, ended}`,
+        `text_tail` the last `max_chars` (1 to 4,000) characters of its latest channel (`content` or `reasoning`).
+        No call open: `{call_id: None, run_id: None, channel: None, text_tail: "", ended: True}` (the durable answer is
+        in the run's record). 404 `run_not_found` for any other run. Cheap: meant for at most a few reads a second per
+        seat while a page watches."""
+        from .live_deltas import get_hub, resolve_chain_in_store, scope_key
+
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            raise SeamError(422, "invalid_request", "max_chars must be a whole number") from None
+        if not 1 <= limit <= 4000:
+            raise SeamError(422, "invalid_request", "max_chars must be from 1 to 4000")
+        rid = str(run_id or "")
+        self._require_office_run(rid)
+        store = self._service.host.run_store
+        run = store.load(rid)
+        chain = resolve_chain_in_store(store, run, run_id=rid)
+        tail = get_hub().open_call_tail(scope_key(self._service.host.data_dir), chain[-1], rid, max_chars=limit)
+        if tail is None:
+            return {"call_id": None, "run_id": None, "channel": None, "text_tail": "", "ended": True}
+        return {**tail, "ended": False}
+
     def model_services(self) -> List[Dict[str, Any]]:
         """The model endpoints this plane's office runs are parked on because they did not answer (contract
         `model-service-health.md`): one row per endpoint, `{wait_key, provider, base_url, models, reachable: False,
