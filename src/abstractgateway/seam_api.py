@@ -571,6 +571,60 @@ class RequestPlane(GatewayPlane):
         shutil.rmtree(path)
         return {"ended": True}
 
+    # --- answering a wait of an office run (contract approve-one-tool-call.md) ----------------------------------
+
+    def answer_wait(self, run_id: str, wait_key: str, *, command_id: str, approved: Optional[bool] = None,
+                    response: Optional[str] = None) -> Dict[str, Any]:
+        """The CALLER's answer to one open wait of a run of one of the office's automations: `approved` (True or
+        False) for a tool approval, `response` (text) for a question, exactly one of them. It is the gateway's own
+        `POST /commands` `resume`, with that route's checks (`_refuse_run_command_on_automation_root`,
+        `_check_automation_wait_answer`), appended to the plane's command store as the caller's, idempotent on
+        `command_id`. A tool approval answers its whole batch (the runtime has no per-call answer). Refusals: 404
+        `run_not_found` (not a run of the office's automations), 409 `wait_not_open` (the run does not wait on
+        `wait_key` now), 409 `not_answerable` (a wait no person answers: an event, a signal), 422 `invalid_request`
+        (the answer does not fit the wait). Answers `{accepted, duplicate, seq}`."""
+        from fastapi import HTTPException
+
+        from abstractruntime.automations.attention import wait_kind
+        from abstractruntime.core.models import RunStatus
+        from abstractruntime.storage.commands import CommandRecord
+
+        from .routes.gateway import _check_automation_wait_answer, _refuse_run_command_on_automation_root
+
+        rid, key, cid = str(run_id or ""), str(wait_key or ""), str(command_id or "")
+        if not cid.strip():
+            raise SeamError(422, "invalid_request", "command_id is required (the same id again answers once)")
+        if (approved is None) == (response is None):
+            raise SeamError(422, "invalid_request", "give exactly one of approved (a tool approval) or response (a question)")
+        if approved is not None and not isinstance(approved, bool):
+            raise SeamError(422, "invalid_request", "approved must be true or false")
+        if response is not None and (not isinstance(response, str) or not response.strip()):
+            raise SeamError(422, "invalid_request", "response must be non-empty text")
+        self._require_office_run(rid)
+        run = self._service.host.run_store.load(rid)
+        if run is None or run.status != RunStatus.WAITING or run.waiting is None or str(run.waiting.wait_key or "") != key:
+            raise SeamError(409, "wait_not_open", f"run {rid!r} does not wait on {key!r} now")
+        kind = wait_kind(run)
+        if kind not in ("tool_approval", "ask_user"):
+            raise SeamError(409, "not_answerable", f"run {rid!r} waits on {kind or 'something'} no person answers")
+        answer = {"approved": approved} if approved is not None else {"response": response}
+        command_payload = {"wait_key": key, "payload": answer}
+        try:
+            _refuse_run_command_on_automation_root(self._service, run_id=rid, typ="resume")
+            _check_automation_wait_answer(self._service, run_id=rid, command_payload=command_payload)
+        except HTTPException as exc:
+            raise _seam_error(exc) from None
+        from datetime import datetime, timezone
+
+        record = CommandRecord(command_id=cid, run_id=rid, type="resume", payload=command_payload,
+                               ts=datetime.now(timezone.utc).isoformat(), client_id=f"person:{self._principal.user_id}", seq=0)
+        res = self._service.runner.command_store.append(record)
+        try:
+            self._service.runner.nudge(rid)
+        except Exception:  # noqa: BLE001 - the next pass applies it anyway
+            pass
+        return {"accepted": bool(res.accepted), "duplicate": bool(res.duplicate), "seq": int(res.seq)}
+
     def max_attachment_bytes(self) -> int:
         """The largest attachment `POST /attachments/upload` and `/attachments/ingest` accept, as configured."""
         from .routes.gateway import _max_attachment_bytes

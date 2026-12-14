@@ -998,6 +998,11 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   otherwise): the person typing the command is its approval. Refused (409 `commands_not_confined`) where
   the host's command sandbox cannot confine that posture. The session is a `process`, outside the person's
   conversations. Nothing filters a command's network access (above, "Network").
+- **A person answers a wait of a room's run** (`RequestPlane.answer_wait`): only for a run of one of the
+  office's automations on the caller's own plane (404 otherwise), only an open tool approval (`approved`) or
+  question (`response`) of that run (409 for a wait that is not open or no person answers), through the same
+  command store and checks as `POST /commands` `resume`, recorded as the caller's (`client_id
+  person:<user>`). A tool approval answers its whole batch: the runtime has no per-call answer yet.
 - **Split mode** is not supported yet: the API process never imports the package and answers
   `office_split_mode_unsupported`.
 
