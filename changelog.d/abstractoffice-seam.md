@@ -20,7 +20,8 @@
   and archiving automations and creating, changing and deleting trigger connections, with the routes' own checks.
   Both read an automation's occurrences (`list_occurrences`), a run's usage (`run_message_stats`) and warnings
   (`run_warnings`, where AbstractRuntime's `#LIMIT:` and `#SEAT:` lines are), the plane's
-  `tick_workers` and the administrator's `office.*` settings (`admin_setting`). Only `RequestPlane` reads an
+  `tick_workers` and the administrator's `office.*` settings (`admin_setting`); `run_view` is the body of
+  `GET /runs/{id}/view` for an office run (the run tree, every run named with its parent). Only `RequestPlane` reads an
   attachment the caller handed in (`open_attachment`, a project archive given to a room): the reference goes through
   the media allow-list, the attachment must be in the caller's own store and visible to the session given (404
   `attachment_not_found` otherwise), its size is known before its bytes and the bytes are streamed;

@@ -916,3 +916,105 @@ import sys
 print(json.dumps({"imported": sorted(m for m in sys.modules if m == "abstractoffice" or m.startswith("abstractoffice."))}))
 """, env={}, tmp_path=tmp_path, stub_root=write_stub(tmp_path))
     assert out["imported"] == [], "the API process never imports the office package (nor opens its hub)"
+
+
+def _seat_resolver(definition, data):
+    """The stub adapter's per-occurrence answer: the seat of the occurrence (an office occurrence without one is
+    refused at admission)."""
+    rt = dict(data.get("_runtime") or {})
+    rt["agora_agent"] = "office:seat-a"
+    return {**data, "_runtime": rt}
+
+
+def _office_turn_tree(c, aid: str, headers: dict) -> list:
+    """Run one occurrence of an office automation now; its run and every sub-run, root first."""
+    from automations_fixtures import wait_until
+
+    r = c.post(f"/api/gateway/automations/{aid}/commands", headers=headers, json={"command_id": f"turn-{aid[:8]}", "type": "automation.run_now"})
+    assert r.status_code == 200, r.text
+    rows = wait_until(lambda: [o for o in c.get(f"/api/gateway/automations/{aid}/occurrences", headers=headers).json()["items"]
+                               if o.get("run_id") and o["status"] in ("completed", "failed")] or None, timeout_s=30)
+    root = rows[0]["run_id"]
+    tree, queue = [], [root]
+    while queue:
+        rid = queue.pop(0)
+        tree.append(rid)
+        queue += [k["run_id"] for k in c.get("/api/gateway/runs", headers=headers, params={"parent_run_id": rid}).json()["items"]]
+    return tree
+
+
+def test_run_view_answers_the_view_of_an_office_run_tree_and_refuses_any_other_run(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env, write_echo_bundle
+    from office_seam_stub import write_office_bundle
+
+    from abstractgateway import seam_api
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+
+    stub.RESOLVER["fn"] = _seat_resolver
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    other_ref = write_echo_bundle(tmp_path / "bundles")
+    from abstractgateway.app import app
+
+    with TestClient(app) as c:
+        def create(rid, ref, flow):
+            r = c.post("/api/gateway/automations", headers=HEADERS, json={"request_id": rid, "title": rid,
+                       "target": {"bundle_ref": ref, "flow_id": flow, "input_data": {"prompt": "x"}},
+                       "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+            assert r.status_code == 200, r.text
+            return r.json()["automation_id"]
+
+        office_aid = create("seat-turn", "office-stub@1.0.0", "turn")
+        other_aid = create("plain-turn", other_ref, "echo")
+        tree = _office_turn_tree(c, office_aid, HEADERS)
+        assert len(tree) >= 2, (tree, c.get(f"/api/gateway/runs/{tree[0]}", headers=HEADERS).json())  # the turn's run and its sub-run
+        plane = seam_api.plane_for_service(get_gateway_service(), local_admin_principal())
+        view = plane.run_view(tree[0])
+        assert view == c.get(f"/api/gateway/runs/{tree[0]}/view", headers=HEADERS).json()  # the route's own body
+        rows = {r["run_id"]: r for r in view["runs"]}
+        assert set(tree) == set(rows), (tree, view["runs"])  # every run of the turn, named with its parent
+        assert rows[tree[0]]["parent_run_id"] is None and rows[tree[1]]["parent_run_id"] == tree[0]
+        assert plane.run_view(tree[1])["root_run_id"] == tree[1]  # a sub-run of the turn is the office's too
+        other_run = _office_turn_tree(c, other_aid, HEADERS)[0]
+        for refused in (other_run, "no-such-run"):
+            with pytest.raises(seam_api.SeamError) as e:
+                plane.run_view(refused)
+            assert e.value.status == 404 and e.value.reason_code == "run_not_found"
+
+
+def test_a_plain_user_reads_the_runs_of_their_own_office_seat_and_nobody_else_does(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the app's workstation reads (`gateway-run-reads.md`): a plain account reads `/runs/{id}`, `/view`,
+    `/ledger` and `/input_data` for every run of its own office seat's turn, sub-runs included; another account gets
+    404 on each (its plane does not hold them)."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import gateway_env
+    from office_seam_stub import write_office_bundle
+
+    stub.RESOLVER["fn"] = _seat_resolver
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    monkeypatch.setenv("ABSTRACTGATEWAY_USER_AUTH", "1")
+    admin = {"Authorization": "Bearer t"}
+    from abstractgateway.app import app
+
+    with TestClient(app) as c:
+        def user(uid):
+            r = c.post("/api/gateway/admin/users", headers=admin, json={"user_id": uid, "roles": ["user"], "runtime_id": uid})
+            assert r.status_code == 200, r.text
+            return {"Authorization": "Bearer " + r.json()["token"]}
+
+        alice, bob = user("alice"), user("bob")
+        r = c.post("/api/gateway/automations", headers=alice, json={"request_id": "seat", "title": "seat",
+                   "target": {"bundle_ref": "office-stub@1.0.0", "flow_id": "turn", "input_data": {"prompt": "x"}},
+                   "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+        assert r.status_code == 200, r.text
+        tree = _office_turn_tree(c, r.json()["automation_id"], alice)
+        assert len(tree) >= 2, tree
+        for rid in tree:
+            for path in ("", "/view", "/ledger", "/input_data"):
+                assert c.get(f"/api/gateway/runs/{rid}{path}", headers=alice).status_code == 200, (rid, path)
+                assert c.get(f"/api/gateway/runs/{rid}{path}", headers=bob).status_code == 404, (rid, path)

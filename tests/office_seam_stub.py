@@ -99,21 +99,33 @@ def stop(plane):
 
 
 def write_office_bundle(root: Path, *, bundle_id: str = "office-stub", version: str = "1.0.0") -> Path:
-    """A bundle shipped by the stub adapter (its `bundle_paths`): the echo flow under the office's own bundle id."""
+    """A bundle shipped by the stub adapter (its `bundle_paths`): the echo flow under the office's own bundle id, and
+    `turn`, a flow that runs `echo` as a sub-run (a seat's turn is a tree of runs)."""
     import json
     import zipfile
 
     from automations_fixtures import echo_flow
 
+    x_in, x_out = {"id": "exec-in", "label": "", "type": "execution"}, {"id": "exec-out", "label": "", "type": "execution"}
+    turn = {"id": "turn", "name": "turn", "entryNode": "start", "nodes": [
+        {"id": "start", "type": "on_flow_start", "data": {"nodeType": "on_flow_start", "outputs": [x_out]}},
+        {"id": "sub", "type": "subflow", "data": {"nodeType": "subflow", "subflowId": "echo", "inputs": [x_in], "outputs": [x_out]}},
+        {"id": "end", "type": "on_flow_end", "data": {"nodeType": "on_flow_end", "inputs": [x_in]}},
+    ], "edges": [
+        {"source": "start", "sourceHandle": "exec-out", "target": "sub", "targetHandle": "exec-in"},
+        {"source": "sub", "sourceHandle": "exec-out", "target": "end", "targetHandle": "exec-in"},
+    ]}
     path = root / f"{bundle_id}@{version}.flow"
     root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("manifest.json", json.dumps({
             "bundle_format_version": "1", "bundle_id": bundle_id, "bundle_version": version,
             "created_at": "2026-12-13T00:00:00+00:00",
-            "entrypoints": [{"flow_id": "echo", "name": "echo", "description": "", "interfaces": []}],
-            "flows": {"echo": "flows/echo.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
+            "entrypoints": [{"flow_id": "echo", "name": "echo", "description": "", "interfaces": []},
+                            {"flow_id": "turn", "name": "turn", "description": "", "interfaces": []}],
+            "flows": {"echo": "flows/echo.json", "turn": "flows/turn.json"}, "artifacts": {}, "assets": {}, "metadata": {}}))
         zf.writestr("flows/echo.json", json.dumps(echo_flow()))
+        zf.writestr("flows/turn.json", json.dumps(turn))
     return path
 
 

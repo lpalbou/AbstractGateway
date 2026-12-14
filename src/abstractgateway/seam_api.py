@@ -252,6 +252,23 @@ class GatewayPlane:
         except ValueError as e:
             raise SeamError(503, "stats_unavailable", str(e)) from None
 
+    def run_view(self, run_id: str) -> Dict[str, Any]:
+        """The body `GET /runs/{run_id}/view` serves for a run of an office automation of this plane (404
+        `run_not_found` for any other run): AbstractRuntime's replay view of the run TREE (`replay_view_v1`:
+        `version, root_run_id, session_id, workflow, status, display_status, interaction, open_waits, runs,
+        messages, activities, artifacts, usage, warnings, cursor`). `runs` names every run of the tree with its
+        parent, workflow and status, so a seat's turn (the flow's run, the seat flow's run, the agent's run) is
+        known without listing children. Read as the route reads it: the cached fold of this plane's stores."""
+        import json as _json
+
+        from .replay_view import get_view_hub, read_view
+
+        self._require_office_run(str(run_id))
+        host = self._service.host
+        entry = get_view_hub().entry(ledger_store=host.ledger_store, run_store=host.run_store, root_run_id=str(run_id))
+        _token, body, _delta = read_view(entry)
+        return _json.loads(body)
+
     def is_office_target(self, definition_or_target: Mapping[str, Any]) -> bool:
         """Is this automation's target one of the office's own bundles on this plane, by origin: a bundle ref this
         plane's registry serves from a file the package's `bundle_paths` returned? The same test the gateway applies
