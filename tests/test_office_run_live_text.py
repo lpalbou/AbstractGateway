@@ -69,3 +69,48 @@ def test_the_tail_of_the_open_call_then_ended(monkeypatch, tmp_path: Path):
         for bad in (0, 4001, "x"):
             with pytest.raises(seam_api.SeamError):
                 plane.run_live_text("occ-1", max_chars=bad)
+
+
+def test_run_limits_reads_how_full_each_model_calling_run_is(monkeypatch, tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import gateway_env
+
+    from abstractgateway import seam_api
+    from abstractgateway.security.principal import local_admin_principal
+    from abstractgateway.service import get_gateway_service
+    from abstractruntime.core.models import RunState, StepRecord, StepStatus
+
+    gateway_env(monkeypatch, tmp_path)
+    from abstractgateway.app import app
+
+    with TestClient(app):
+        svc = get_gateway_service()
+        store, ledger = svc.host.run_store, svc.host.ledger_store
+        root = RunState.new(workflow_id="occurrence", entry_node="n", vars={})
+        root.run_id = "occ-2"
+        store.save(root)
+        agent = RunState.new(workflow_id="agent", entry_node="n", parent_run_id="occ-2",
+                             vars={"_limits": {"estimated_tokens_used": 96000, "current_iteration": 7, "max_iterations": 25}})
+        agent.run_id = "agent-2"
+        store.save(agent)
+        unknown = RunState.new(workflow_id="agent", entry_node="n", parent_run_id="occ-2",
+                               vars={"_limits": {"estimated_tokens_used": 3000, "max_input_tokens": 12000}})
+        unknown.run_id = "agent-3"
+        store.save(unknown)
+        for rid, model in (("agent-2", "gpt-4o"), ("agent-3", "a-model-nobody-knows")):
+            ledger.append(StepRecord(run_id=rid, step_id=f"{rid}-1", node_id="llm", status=StepStatus.COMPLETED,
+                                     effect={"type": "llm_call", "payload": {"provider": "openai", "model": model}}))
+        monkeypatch.setattr(seam_api.GatewayPlane, "_require_office_run",
+                            lambda self, rid: None if rid.startswith(("occ-", "agent-")) else (_ for _ in ()).throw(seam_api.SeamError(404, "run_not_found", "x")))
+        plane = seam_api.plane_for_service(svc, local_admin_principal())
+        rows = {r["run_id"]: r for r in plane.run_limits("occ-2")["runs"]}
+        assert set(rows) == {"agent-2", "agent-3"}, "the occurrence itself made no model call and counts nothing"
+        a = rows["agent-2"]
+        assert (a["model"], a["estimated_used"], a["context_window"], a["context_pct"]) == ("gpt-4o", 96000, 128000, 0.75), a
+        assert (a["current_iteration"], a["max_iterations"], a["budget_pct"]) == (7, 25, None)
+        u = rows["agent-3"]
+        assert u["context_window"] is None and u["context_pct"] is None, "a model the registry does not know: no guessed window"
+        assert u["budget_pct"] == 0.25
+        with pytest.raises(seam_api.SeamError):
+            plane.run_limits("not-office")

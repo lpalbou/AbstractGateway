@@ -390,6 +390,67 @@ class GatewayPlane:
                 queue.extend(str(getattr(c, "run_id", c)) for c in (children or []))
         return out
 
+    def run_limits(self, run_id: str) -> Dict[str, Any]:
+        """How full each model-calling run of an office run's tree is (contract `gateway-seam.md` section 3): `{runs:
+        [{run_id, parent_run_id, provider, model, estimated_used, context_window, context_pct, max_input_tokens,
+        max_tokens, budget_pct, current_iteration, max_iterations, warn_tokens_pct}]}`, the run first, then its sub-runs
+        (at most 50), only runs that made a model call or carry a token count. `estimated_used` is the agent loop's own
+        estimate of the context it sends (`_limits.estimated_tokens_used`); `context_window` is the model's window as
+        AbstractCore's registry knows it (`lookup_registry_model_capabilities(model)["max_tokens"]`), null for a model
+        the registry does not know (never a guessed default); `provider`/`model` are those of the run's latest model
+        call. `budget_pct` is against the run's own input budget when one is set. 404 `run_not_found` for any other run."""
+        self._require_office_run(str(run_id))
+        from abstractcore.architectures.detection import lookup_registry_model_capabilities
+
+        store = self._service.host.run_store
+        ledger = self._service.host.ledger_store
+        list_children = getattr(store, "list_children", None)
+
+        def number(value: Any) -> Optional[int]:
+            return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+        rows: List[Dict[str, Any]] = []
+        queue, seen = [str(run_id)], set()
+        while queue and len(seen) < 50:
+            rid = queue.pop(0)
+            if rid in seen:
+                continue
+            seen.add(rid)
+            run = store.load(rid)
+            if run is None:
+                continue
+            limits = (run.vars or {}).get("_limits") if isinstance(getattr(run, "vars", None), dict) else None
+            limits = limits if isinstance(limits, dict) else {}
+            provider = model = None
+            for rec in reversed((ledger.list(rid) or [])[-200:]):
+                effect = rec.get("effect") if isinstance(rec, dict) else None
+                if isinstance(effect, dict) and effect.get("type") == "llm_call":
+                    payload = effect.get("payload") if isinstance(effect.get("payload"), dict) else {}
+                    provider, model = payload.get("provider"), payload.get("model")
+                    break
+            used = number(limits.get("estimated_tokens_used"))
+            if model is not None or used is not None:
+                caps = lookup_registry_model_capabilities(str(model)) if model else None
+                window = number((caps or {}).get("max_tokens"))
+                budget = number(limits.get("max_input_tokens")) or number(limits.get("max_tokens"))
+                rows.append({
+                    "run_id": rid, "parent_run_id": getattr(run, "parent_run_id", None), "provider": provider, "model": model,
+                    "estimated_used": used, "context_window": window,
+                    "context_pct": round(used / window, 4) if used is not None and window else None,
+                    "max_input_tokens": number(limits.get("max_input_tokens")), "max_tokens": number(limits.get("max_tokens")),
+                    "budget_pct": round(used / budget, 4) if used is not None and budget else None,
+                    "current_iteration": number(limits.get("current_iteration")),
+                    "max_iterations": number(limits.get("max_iterations")),
+                    "warn_tokens_pct": limits.get("warn_tokens_pct"),
+                })
+            if callable(list_children):
+                try:
+                    children = list_children(parent_run_id=rid)
+                except TypeError:
+                    children = list_children(rid)
+                queue.extend(str(getattr(c, "run_id", c)) for c in (children or []))
+        return {"runs": rows}
+
     def run_message_stats(self, run_id: str) -> Dict[str, Any]:
         """`GET /runs/{run_id}/message-stats` for a run of THIS plane: `{wall_time_seconds, input_tokens,
         output_tokens, tool_calls}` summed over the run and its sub-runs (None where not yet known)."""
