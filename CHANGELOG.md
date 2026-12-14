@@ -10,6 +10,30 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-14
+
+### Changed
+
+- **The conversation list reads each conversation's counts instead of recounting them** (`run_metrics.py`,
+  `stores.py`; needs AbstractRuntime with `JsonlLedgerStore.metrics_many`). `GET /runs?include_metrics=true`
+  totals each listed turn and every run below it. On the file store it loaded each sub-run's whole state file
+  (only to learn its id) and parsed each sub-run's whole ledger, and kept the result in memory only: the first
+  list after every restart, and every list for a conversation still open, did it all again (measured on test
+  data: 24 s for 30 conversations with 5,536 sub-runs; 8 s inside a page load for 12 of them). Sub-runs are now
+  named by the run store's index and each ledger's counters are kept beside it (AbstractRuntime), extended only
+  by what was appended. The gateway's boot brings them up to date on a background thread of its own, after
+  the run indexes (it never delays another account's runner and ends at shutdown), so the first list after an
+  update reads them (the same 12 conversations: 0.3 s). The first start on this version counts every existing
+  ledger once, in the background.
+
+### Fixed
+
+- **A slow read is named in the service log at every log level** (`app.py`). A request over
+  `ABSTRACTGATEWAY_SLOW_REQUEST_MS` (default 1000) was logged as a warning, which the default console level
+  (errors only) hides: the log of a gateway that kept a page waiting said nothing. A read (GET, HEAD) is now a
+  `[SLOW] 2026-12-14T19:08:03Z GET /api/gateway/... -> 200 in 21034 ms` line (the time in UTC, the path, never
+  the query); other requests, long by nature, keep the warning.
+
 ## [0.30.1] - 2026-12-14
 
 ### Changed

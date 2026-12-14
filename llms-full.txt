@@ -1955,7 +1955,7 @@ Optional extras (see `pyproject.toml`):
 - `abstractgateway[dev]`: local dev/test deps
 
 AbstractFramework dependencies are exact pins (`==`) of the versions this release was validated with, in the base install and in every extra (see `pyproject.toml`); third-party dependencies keep floors. The notes say what each version brought:
-- `AbstractRuntime==0.26.0` (automation cards from the controller's own state, the event inbox appends without rewriting its index; 0.25.0: run listings skip what they do not return, one folder pass at start; 0.24.2: a listing never waits 300 s behind a run-store warm that ended without an index; 0.24.1: a copied, restored or moved run folder is parsed again once, not at every start; 0.24.0: what a request's names select, `resolve_capability_selection`; music listings with every declared model, its download state and size, and a typed failure; an unload refusal reported as such; artifact tags naming what ran; 0.23.0: a refused music request is typed on the failed run and never retried, music discovery lists every registered backend and every declared model, the node types that need the AbstractCore handlers are exported; 0.22.1: runs of the same workflow keep their own values: a run's node outputs and variables live with the run, and a workflow's fixed values are copied when read; a failed step records its failure; a failing `shell_exec` is a failed tool result; 0.22.0: a failure never turns an automation off: an automation that stopped on an error comes back by itself; 0.21.0: the command-sandbox facade names the drives the Windows sandbox cannot protect; 0.20.0: an own-time loop freezes while its host is paused; on Windows a read-only default holds, own time runs and local helper commands keep their paths; 0.19.7: Windows: file saves while the file is read elsewhere and local image and video generation; 0.19.6: cancellation-safe state publication and resolution replay; 0.19.3: own time withdrawn: the turn in flight finishes, then nothing runs; 0.19.2: the visit ledger's activity fields and the membership-only topic read; 0.19.1: the self-knowledge brief served at `/entities/{name}/self-brief`; 0.19.0: the Stop fence every entity state write carries, the five-state life cycle's seams: the home state lock, the lifecycle generation, the job queue; the cognition profile and its sleep thresholds; who spoke on every turn; the one iteration default, 50; registered skill roots; authored titles and summaries and the authoring drain; tool results kept as artifacts of the entity's home; the digital identity record of each entity and the identity reference on the replay view's public updates; the idle unload setting and Keep loaded across restarts, `set_model_idle_unload` / `set_model_residency_locks`; a gateway stop interrupts a run instead of failing it, `update_kind` in replay, the slot-pool listing fields, the discovery facade's model errors; decisions through `run_facade.decide`, the history bundle's voice transport rule, the AbstractMemory facade and ledger rows by address for `/api/gateway/memory/*`, the session tool policy, the voice library and per-account voice stores, publishing to a channel, trigger connections for feeds and webhooks, the CloudEvents trigger envelope, run origin, `schedule_run` wakes, several mailboxes per user, and the run stores' mailbox index; per-user email, live replies and the built-in tool deny rules)
+- `AbstractRuntime==0.27.0` (the conversation list reads each conversation's counts, kept beside each ledger file, instead of recounting them; 0.26.0: automation cards from the controller's own state, the event inbox appends without rewriting its index; 0.25.0: run listings skip what they do not return, one folder pass at start; 0.24.2: a listing never waits 300 s behind a run-store warm that ended without an index; 0.24.1: a copied, restored or moved run folder is parsed again once, not at every start; 0.24.0: what a request's names select, `resolve_capability_selection`; music listings with every declared model, its download state and size, and a typed failure; an unload refusal reported as such; artifact tags naming what ran; 0.23.0: a refused music request is typed on the failed run and never retried, music discovery lists every registered backend and every declared model, the node types that need the AbstractCore handlers are exported; 0.22.1: runs of the same workflow keep their own values: a run's node outputs and variables live with the run, and a workflow's fixed values are copied when read; a failed step records its failure; a failing `shell_exec` is a failed tool result; 0.22.0: a failure never turns an automation off: an automation that stopped on an error comes back by itself; 0.21.0: the command-sandbox facade names the drives the Windows sandbox cannot protect; 0.20.0: an own-time loop freezes while its host is paused; on Windows a read-only default holds, own time runs and local helper commands keep their paths; 0.19.7: Windows: file saves while the file is read elsewhere and local image and video generation; 0.19.6: cancellation-safe state publication and resolution replay; 0.19.3: own time withdrawn: the turn in flight finishes, then nothing runs; 0.19.2: the visit ledger's activity fields and the membership-only topic read; 0.19.1: the self-knowledge brief served at `/entities/{name}/self-brief`; 0.19.0: the Stop fence every entity state write carries, the five-state life cycle's seams: the home state lock, the lifecycle generation, the job queue; the cognition profile and its sleep thresholds; who spoke on every turn; the one iteration default, 50; registered skill roots; authored titles and summaries and the authoring drain; tool results kept as artifacts of the entity's home; the digital identity record of each entity and the identity reference on the replay view's public updates; the idle unload setting and Keep loaded across restarts, `set_model_idle_unload` / `set_model_residency_locks`; a gateway stop interrupts a run instead of failing it, `update_kind` in replay, the slot-pool listing fields, the discovery facade's model errors; decisions through `run_facade.decide`, the history bundle's voice transport rule, the AbstractMemory facade and ledger rows by address for `/api/gateway/memory/*`, the session tool policy, the voice library and per-account voice stores, publishing to a channel, trigger connections for feeds and webhooks, the CloudEvents trigger envelope, run origin, `schedule_run` wakes, several mailboxes per user, and the run stores' mailbox index; per-user email, live replies and the built-in tool deny rules)
 - `abstractcore==2.43.2` (importing the tools no longer imports pandas; 2.43.1: Python starts in the macOS sandbox through linked paths, web_search leaves out unusable results; 2.43.0: a plugin's model declaration carries its explicit download, and deleting a declared model resolves through it; music residency forwarded to the plugin; a saved route's annotations never reach a request; 2.42.0: a music backend is selected by its registered id, its short name or the model named alone, what a request names wins over a stored route, a refusal says so and who named the refused value; 2.41.0: `shell_exec` and `shell_write_stdin` return a result with `success` and `rendered`, a failing stage of a pipeline fails `execute_command` and `shell_exec`, a shell session is kept after a timed-out command that ended on its own, AbstractVision 0.3.39 is the floor; 2.40.0: `memory_mode` and `quantize` on the image and video routes, the soundtrack fields on video, the memory modes in vision discovery; 2.39.0: the Windows command sandbox for every workspace setting, and the drives it cannot protect; 2.38.0: the Windows command sandbox: agents' commands run on Windows; 2.37.0: streamed native tool calls arrive once and complete; 2.36.0: the recommended embeddings route and the NVIDIA text recommendation by total GPU memory; 2.35.2: bounded cached Hugging Face discovery; AbstractRuntime 0.19.0's original floor added: an unreachable model endpoint parks a run, `EndpointUnreachableError`; a settings file that cannot be parsed is never replaced by defaults, `ConfigParseError`; the idle unload of unused models and its log line; the key probe for endpoints whose model list is public, `ModelNotDownloadedError`, the `decision` output modality, mail, media capabilities, request-scoped authentication for the managed OpenAI-compatible endpoint, and the voice library: languages, cloned voices, voice design, the capability catalog)
 - `abstractvoice==0.21.1` (AbstractCore 2.43.0's own floor; 0.20.0: segment offsets on streamed speech for the exact read-aloud resume; the voice listings import `abstractvoice.engine_runtime`; languages, voice design and cloned-voice management for the voice library; personal voices per account need AbstractVoice 0.19.0 or later)
 - `abstractagent==0.7.0` (a repeated failed call is refused with a reply saying what happened the first time, and the model is warned before a turn ends for repeating, except during an entity visit; 0.6.1: the default iteration budget read from AbstractRuntime, a delegated child never wider than its parent, and an empty reply taken as the answer when the message is addressed to entities; public updates typed `progress` or `finding`; ReAct honours `_runtime.conversation`: public conversation updates and questions on entity visits and task starts; the `schedule_run` tool for ReAct agents, and Python execution inside the run's command sandbox)
@@ -3620,7 +3620,7 @@ abstractgateway serve --model-host in-process # everything in one process (devel
   never unloads", "In use now" or "Stays loaded: unloading unused models is off". Applies to the models
   loaded in the gateway's own process (MLX, HuggingFace, embeddings); an external engine (Ollama,
   LM Studio, llama.cpp server) keeps its own rule. The underlying idle-unload API needs
-  AbstractRuntime 0.18 or later; this Gateway requires 0.26.0 or later.
+  AbstractRuntime 0.18 or later; this Gateway requires 0.27.0 or later.
 - **Supervision**: the child reports ready within 60 s; the gateway pings it every 5 s and kills it
   after three unanswered pings; it restarts it after 0.5, 1, 2, 4, 8, 16 then 30 s, at most 5 times in
   10 minutes, then stops restarting (`model_host.state: failed`, `status: degraded`) until the gateway
@@ -15093,7 +15093,7 @@ docker compose --env-file docker/abstractgateway-server/.env \
   -f docker/abstractgateway-server/compose.yml up -d
 ```
 
-The Compose files default to Gateway 0.30.1 for both the image tag and PyPI build version.
+The Compose files default to Gateway 0.30.2 for both the image tag and PyPI build version.
 To pin another release, set both `ABSTRACTGATEWAY_IMAGE_TAG` and `ABSTRACTGATEWAY_VERSION`
 in the env file; for the experimental NVIDIA overlay also set `ABSTRACTGATEWAY_NVIDIA_IMAGE_TAG`.
 
@@ -15371,7 +15371,7 @@ Before a version is published to PyPI, build from the checkout:
 
 ```bash
 ABSTRACTGATEWAY_INSTALL_MODE=local \
-ABSTRACTGATEWAY_IMAGE_TAG=0.30.1-local \
+ABSTRACTGATEWAY_IMAGE_TAG=0.30.2-local \
 docker compose -f docker/abstractgateway-server/compose.yml up -d --build
 ```
 
@@ -15552,12 +15552,13 @@ The same pages are published at <https://www.lpalbou.info/AbstractGateway/>.
 
 ## What's new
 
-The current release is **0.30.1**. In the console's Sandbox chat a request that fails stays as your
-message marked "Not sent", with Retry, and two round buttons go to the beginning or the latest message
-while you scroll. Since 0.30.0 the lists of an account with many automations load in a fraction of a
+The current release is **0.30.2**. The conversation list reads each conversation's step, tool and token
+counts instead of recounting them from its history after every restart, and the gateway's log names every
+read that took over a second. Since 0.30.1 the console's Sandbox chat keeps a failed request as your
+message marked "Not sent", with Retry. Since 0.30.0 the lists of an account with many automations load in a fraction of a
 second: the automations list reads each card from the automation's own state, the conversation list
 no longer walks automation runs, and `GET /api/gateway/me/waits` answers what is waiting for you in
-one read. See the [changelog](CHANGELOG.md#0301---2026-12-14) for every release.
+one read. See the [changelog](CHANGELOG.md#0302---2026-12-14) for every release.
 
 ## For AI agents
 
@@ -16034,7 +16035,7 @@ deny rules the gateway relies on; the message names what is missing. Upgrade
 it in the gateway's Python, then start again:
 
 ```bash
-pip install "abstractruntime==0.26.0"   # the version this gateway pins
+pip install "abstractruntime==0.27.0"   # the version this gateway pins
 ```
 
 ### The one-time sign-in link does not work
@@ -16074,7 +16075,7 @@ from the console's **Accounts** tab (**Rotate** on the account's row).
 
 `serve` or `runner` stops with `No module named 'abstractruntime.automation_queries'`
 (or `abstractruntime.automations`): the installed AbstractRuntime predates
-automations. Install AbstractRuntime 0.26.0 or later in the gateway's Python, then start again. See
+automations. Install AbstractRuntime 0.27.0 or later in the gateway's Python, then start again. See
 [automations.md](docs/automations.md#before-you-start).
 
 ### The log shows `[FATAL] gateway watchdog` and the gateway restarted (exit code 75)
@@ -16535,7 +16536,7 @@ the build's error: the next request answers that error once, then the build is t
 The run store remembers each run file's fields in `<data dir>/.runs_scan_cache.json`, keyed by the file's
 modification time, inode and size. A copied, restored or moved folder has new inodes: the first start after
 the copy reads every run file once (seconds for tens of thousands of runs) and saves what it read; later
-starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.26.0). If every start stays slow,
+starts do not read them again (AbstractRuntime 0.24.1 or later; this gateway pins 0.27.0). If every start stays slow,
 check `pip show abstractruntime` in the gateway's Python: an older AbstractRuntime reads the whole folder
 again at every start.
 
@@ -16755,6 +16756,30 @@ Unreleased changes live in [`changelog.d/`](changelog.d/README.md), one file per
 `python scripts/changelog.py assemble X.Y.Z` writes them here at release.
 
 ## [Unreleased]
+
+## [0.30.2] - 2026-12-14
+
+### Changed
+
+- **The conversation list reads each conversation's counts instead of recounting them** (`run_metrics.py`,
+  `stores.py`; needs AbstractRuntime with `JsonlLedgerStore.metrics_many`). `GET /runs?include_metrics=true`
+  totals each listed turn and every run below it. On the file store it loaded each sub-run's whole state file
+  (only to learn its id) and parsed each sub-run's whole ledger, and kept the result in memory only: the first
+  list after every restart, and every list for a conversation still open, did it all again (measured on test
+  data: 24 s for 30 conversations with 5,536 sub-runs; 8 s inside a page load for 12 of them). Sub-runs are now
+  named by the run store's index and each ledger's counters are kept beside it (AbstractRuntime), extended only
+  by what was appended. The gateway's boot brings them up to date on a background thread of its own, after
+  the run indexes (it never delays another account's runner and ends at shutdown), so the first list after an
+  update reads them (the same 12 conversations: 0.3 s). The first start on this version counts every existing
+  ledger once, in the background.
+
+### Fixed
+
+- **A slow read is named in the service log at every log level** (`app.py`). A request over
+  `ABSTRACTGATEWAY_SLOW_REQUEST_MS` (default 1000) was logged as a warning, which the default console level
+  (errors only) hides: the log of a gateway that kept a page waiting said nothing. A read (GET, HEAD) is now a
+  `[SLOW] 2026-12-14T19:08:03Z GET /api/gateway/... -> 200 in 21034 ms` line (the time in UTC, the path, never
+  the query); other requests, long by nature, keep the warning.
 
 ## [0.30.1] - 2026-12-14
 

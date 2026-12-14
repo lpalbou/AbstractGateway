@@ -6,9 +6,13 @@ from the ledger — the durable record of what executed. Clients show them as
 they are (AbstractCode's conversation card adds its turns' `tool_calls`); none
 of them counts ledger records itself.
 
-Per-run counts come from the ledger store's `metrics_many` when it has one
-(SQLite), otherwise from its records (`list`, the JSONL file store). A terminal
-run never changes, so its subtree total is cached by `(run_id, updated_at)`.
+Per-run counts come from the ledger store's `metrics_many` (SQLite computes them
+in SQL; the file store keeps them beside each ledger and extends them by what was
+appended, so no ledger is parsed twice, across restarts included), otherwise from
+its records. The runs below a run are named by the run store's `child_run_ids`
+(an index lookup) when it has one: no run document is loaded to count. A terminal
+run never changes, so its subtree total is also kept in memory by
+`(run_id, updated_at)`.
 """
 from __future__ import annotations
 
@@ -34,27 +38,12 @@ def _int(value: Any) -> int:
 
 
 def metrics_from_records(records: Iterable[Any]) -> Dict[str, int]:
-    """The SQLite `metrics_many` rules over plain ledger records: completed steps only;
-    an `llm_call` effect counts one call and its usage tokens; a `tool_calls` effect
-    counts the calls it carries."""
-    out = {key: 0 for key in METRIC_KEYS}
-    for rec in records or []:
-        if not isinstance(rec, dict) or str(rec.get("status") or "") != "completed":
-            continue
-        out["steps"] += 1
-        effect = rec.get("effect") if isinstance(rec.get("effect"), dict) else {}
-        kind = str(effect.get("type") or "")
-        if kind == "llm_call":
-            out["llm_calls"] += 1
-            result = rec.get("result") if isinstance(rec.get("result"), dict) else {}
-            usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-            out["tokens_total"] += _int(usage.get("total_tokens"))
-        elif kind == "tool_calls":
-            payload = effect.get("payload") if isinstance(effect.get("payload"), dict) else {}
-            calls = payload.get("tool_calls")
-            if isinstance(calls, list):
-                out["tool_calls"] += len([c for c in calls if c is not None])
-    return out
+    """A run's counts from its ledger records: AbstractRuntime's one counting rule
+    (`storage.ledger_metrics`, the same the SQLite and the file stores answer `metrics_many` with)."""
+    from abstractruntime.storage.ledger_metrics import metrics_of_records
+
+    counts = metrics_of_records(records)
+    return {key: _int(counts.get(key)) for key in METRIC_KEYS}
 
 
 def _self_metrics(ledger_store: Any, run_ids: List[str]) -> Dict[str, Dict[str, int]]:
@@ -88,12 +77,20 @@ def _self_metrics(ledger_store: Any, run_ids: List[str]) -> Dict[str, Dict[str, 
     return out
 
 
-def _children(run_store: Any, run_id: str) -> List[Any]:
+def _child_ids(run_store: Any, run_id: str) -> List[str]:
+    """The ids of a run's child runs. A store that can name them without reading the runs
+    (`child_run_ids`: an index lookup) is asked that; `list_children` loads every child whole."""
+    ids_of = getattr(run_store, "child_run_ids", None)
+    if callable(ids_of):
+        try:
+            return [str(cid or "").strip() for cid in ids_of(parent_run_id=run_id) or []]
+        except Exception:
+            return []
     list_children = getattr(run_store, "list_children", None)
     if not callable(list_children):
         return []
     try:
-        return list(list_children(parent_run_id=run_id) or [])
+        return [str(getattr(child, "run_id", "") or "").strip() for child in list_children(parent_run_id=run_id) or []]
     except Exception:
         return []
 
@@ -114,8 +111,7 @@ def subtree_metrics(run_store: Any, ledger_store: Any, run_id: str) -> Dict[str,
             continue
         seen.add(rid)
         order.append(rid)
-        for child in _children(run_store, rid):
-            cid = str(getattr(child, "run_id", "") or "").strip()
+        for cid in _child_ids(run_store, rid):
             if cid and cid not in seen:
                 queue.append(cid)
     per_run = _self_metrics(ledger_store, order)

@@ -144,6 +144,50 @@ def warm_json_run_store(stores: GatewayStores) -> None:
     logger.info("run store session index warmed in %.2fs (%s)", time.perf_counter() - started, stores.base_dir)
 
 
+# Set when the gateway shuts down: a preparation still counting ends at its next ledger.
+_ledger_metrics_stop = threading.Event()
+
+
+def prepare_ledger_metrics(stores: GatewayStores) -> int:
+    """Bring every ledger's counters up to date; returns how many ledgers were looked at.
+
+    The conversation list shows each conversation's steps, tool calls and tokens, which the file store keeps
+    beside each ledger. Done at the service's boot, the first list after a start reads them; left to that
+    list, it would count every ledger that changed while the gateway was stopped, and after an upgrade to
+    this version every ledger there is. A store without prepared counters (SQLite computes them in SQL) has
+    nothing to do."""
+    prepare = getattr(stores.ledger_store, "prepare_metrics", None)
+    if not callable(prepare):
+        return 0
+    started = time.perf_counter()
+    try:
+        seen = int(prepare(should_stop=_ledger_metrics_stop.is_set) or 0)
+    except Exception:  # noqa: BLE001 - an optimisation: a listing counts what it needs itself
+        logger.warning("ledger counters could not be prepared (%s); listings count what they show", stores.base_dir, exc_info=True)
+        return 0
+    logger.info("ledger counters prepared for %d ledgers in %.2fs (%s)", seen, time.perf_counter() - started, stores.base_dir)
+    return seen
+
+
+def prepare_ledger_metrics_in_background(stores: GatewayStores) -> threading.Thread:
+    """`prepare_ledger_metrics` on its own daemon thread. It is NOT one of the warms the boot's rehydration
+    waits for (`run_store_warms_in_progress`): on its first run after an upgrade it parses every ledger there
+    is, and another account's runner must not wait for that."""
+    t = threading.Thread(target=prepare_ledger_metrics, args=(stores,), name="ledger-counters", daemon=True)
+    t.start()
+    return t
+
+
+def stop_ledger_metrics_preparation() -> None:
+    """The gateway is shutting down: end preparations at their next ledger."""
+    _ledger_metrics_stop.set()
+
+
+def allow_ledger_metrics_preparation() -> None:
+    """A gateway service starts (again, in one process: tests, an in-process restart)."""
+    _ledger_metrics_stop.clear()
+
+
 # Warms started by `warm_json_run_store_in_background` (a service build), newest last; finished ones are
 # dropped at the next start. Read by `wait_for_run_store_warms` (tests, a caller that needs them done).
 _warm_threads: list[threading.Thread] = []
@@ -169,6 +213,8 @@ def warm_json_run_store_in_background(stores: GatewayStores) -> threading.Thread
             warm_json_run_store(stores)
         except Exception:  # noqa: BLE001 - an optimisation: the first listing builds the indexes itself
             logger.warning("run store index warm failed (%s); the first listing builds it", stores.base_dir, exc_info=True)
+        # After the indexes, and on a thread of its own: the conversation list's counters (see the function).
+        prepare_ledger_metrics_in_background(stores)
 
     t = threading.Thread(target=_run, name="run-store-warm", daemon=True)
     with _warm_threads_lock:

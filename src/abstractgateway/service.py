@@ -1990,6 +1990,9 @@ def start_gateway_runner() -> None:
         with _service_lock:
             _boot_checkpoint()
             _rehydrate_shutdown.clear()
+            from .stores import allow_ledger_metrics_preparation
+
+            allow_ledger_metrics_preparation()
             # Every account's runtime is built now, one after the other: they read each bundle
             # file's flows once (hosts/bundle_host.py `share_flow_json`) until the warm-up ends.
             from .hosts.bundle_host import share_flow_json
@@ -2144,6 +2147,9 @@ def stop_gateway_runner() -> None:
     # the next is skipped), so none of its services lands after the snapshot.
     with _service_lock:
         _rehydrate_shutdown.set()
+        from .stores import stop_ledger_metrics_preparation
+
+        stop_ledger_metrics_preparation()
         sweep = _rehydrate_thread
     if sweep is not None and sweep is not threading.current_thread() and sweep.is_alive():
         sweep.join(timeout=REHYDRATE_STOP_WAIT_S)
