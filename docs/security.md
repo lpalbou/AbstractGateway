@@ -866,6 +866,13 @@ operating-system user could read. Now:
   (`POST /attachments/ingest`, checked against the workspace policy), or what the gateway's own code produces inside
   an entity's workspace (a visit's images, its `read_file` images).
 
+The rule for the gateway's own code: whatever passes a CALLER's media to a model client directly (not through a run)
+rebuilds each item as an uploaded attachment's reference first (`client_media.py`); nothing a client sent ever reaches
+a model client's method as a path. AbstractRuntime's model client loads a reference by its id and ignores a path beside
+it, but hands a bare path or a path-only object on as given, because host code uses it for its own files (the image
+edit, upscale, image-to-video and voice lanes). `tests/test_client_media_paths.py` lists every direct model call that
+carries media and fails when a new one appears.
+
 Two layers, each with its own job:
 
 - **The gateway's doors** refuse a client's path early, with a sentence, before anything is stored or started. They

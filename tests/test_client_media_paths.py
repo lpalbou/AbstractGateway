@@ -301,3 +301,63 @@ def test_an_entity_runs_handler_refuses_an_object_whose_path_is_outside_its_fold
     run = types.SimpleNamespace(vars={"_runtime": {"media_root": str(workspace)}})
     for item in ({"$artifact": "a1", "file_path": str(outside)}, {"path": str(outside)}, {"$artifact": "a1", "content": "x"}):
         assert _refused_media(run, types.SimpleNamespace(payload={"media": [item]})), item
+
+
+# --- no new direct model call carries a caller's media past client_media -------------------------
+
+#: Every place in the gateway that hands media to a model client directly (not through a run), with what makes the
+#: media safe. A new one fails this test until it is added here with its reason (and a behaviour test).
+DIRECT_MEDIA_CALLS = {
+    ("routes/gateway.py", "gateway_sandbox_generate"): "a caller's references rebuilt by _sandbox_media_refs (tested above)",
+    ("routes/gateway.py", "audio_transcribe"): "a {$artifact} ref the route builds from an artifact id it scoped to the caller",
+    ("routes/gateway.py", "image_edit"): "{$artifact} refs the route builds from artifact ids it scoped to the caller",
+    ("routes/gateway.py", "image_upscale"): "a {$artifact} ref the route builds from an artifact id it scoped to the caller",
+    ("routes/gateway.py", "image_to_video"): "a {$artifact} ref the route builds from an artifact id it scoped to the caller",
+    ("entities.py", "_llm_effect_generate"): "an entity run's payload, checked by _refused_media in both entity handlers (tested above)",
+    ("entity_chat.py", "generate"): "the entity mind client's wrapper: forwards what _llm_effect_generate (checked) hands it",
+    ("generation_pool.py", "structured_generate"): "a wrapper that forwards its caller's kwargs (the entity mind client's)",
+}
+#: Calls with a `media` keyword that are not model calls.
+NOT_MODEL_CALLS = {"_stash_pending_media", "ArtifactListItem"}
+
+
+def test_every_direct_model_call_with_media_is_known() -> None:
+    import ast
+
+    src = Path(__file__).resolve().parents[1] / "src" / "abstractgateway"
+    found = set()
+    for path in sorted(src.rglob("*.py")):
+        if path.name == "console_islands.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        stack: List[str] = []
+
+        class _Visitor(ast.NodeVisitor):
+            def visit_FunctionDef(self, node: Any) -> None:
+                stack.append(node.name)
+                self.generic_visit(node)
+                stack.pop()
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+            def visit_Call(self, node: ast.Call) -> None:
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                has_media = any(k.arg == "media" for k in node.keywords)
+                splat_generate = name == "generate" and any(k.arg is None for k in node.keywords)
+                if (has_media and name not in NOT_MODEL_CALLS) or splat_generate:
+                    found.add((str(path.relative_to(src)), stack[-1] if stack else "<module>"))
+                self.generic_visit(node)
+
+        _Visitor().visit(tree)
+    assert found == set(DIRECT_MEDIA_CALLS), (
+        f"new: {sorted(found - set(DIRECT_MEDIA_CALLS))}; gone: {sorted(set(DIRECT_MEDIA_CALLS) - found)}. A caller's "
+        "media reach a model client only as references rebuilt by client_media; list a new call with its reason and a test"
+    )
+    import inspect
+
+    from abstractgateway import entities
+    from abstractgateway.routes import gateway as routes
+
+    assert "_sandbox_media_refs(req)" in inspect.getsource(routes.gateway_sandbox_generate)
+    assert inspect.getsource(entities).count("refused = _refused_media(run, effect)") == 2, "both entity handlers check media"
