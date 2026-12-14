@@ -3838,9 +3838,9 @@ class WorkflowBundleGatewayHost:
         # a labeled record, never a blocked start.
         # A run's media are uploaded attachments only (client_media.py): a path string in any media field would be
         # read from the gateway's disk and handed to the model. At the host, so EVERY start gets it.
-        from ..client_media import refuse_client_media_paths
+        from ..client_media import sanitize_client_media
 
-        refuse_client_media_paths(vars0)
+        sanitize_client_media(vars0)
         # Session isolation for attachments, at the host so EVERY caller gets it (the HTTP door,
         # bridges, entities, automations): a run never attaches an artifact another session owns,
         # whatever the client sent (artifact_scope.py; operator report 2026-10-01). Raises

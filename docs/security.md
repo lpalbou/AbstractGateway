@@ -855,6 +855,13 @@ operating-system user could read. Now:
 - a resume (`POST /commands`) whose payload would hand a path to the next model call is refused the same way;
 - an automation stored with a path as media before this fails its next occurrence with that sentence; nothing is
   rewritten;
+- an uploaded attachment's reference carries only its id and descriptive keys (file name, content type, size, the
+  upload's own labels): an item that also names a file (`file_path`, `filePath`, `path`), a URL or inline content,
+  or any other key, is refused the same way, at every door, in a resume and at `POST /sandbox/generate` (which calls
+  the model directly); every item that passes is rebuilt from its id and those keys, so nothing else travels on;
+- a visit's model calls may read media anywhere in the entity's workspace (`<home>/workspace`): a visitor's turn can
+  show the model any file saved there, for any visitor, but nothing of the entity's memory, book, manifest,
+  artifacts or stamp secret, which live outside it;
 - files reach a model only as uploads (`POST /attachments/upload`), files ingested from the caller's own workspace
   (`POST /attachments/ingest`, checked against the workspace policy), or what the gateway's own code produces inside
   an entity's workspace (a visit's images, its `read_file` images).

@@ -252,8 +252,9 @@ class GatewayPlane:
             raise SeamError(503, "stats_unavailable", str(e)) from None
 
     def is_office_target(self, definition_or_target: Mapping[str, Any]) -> bool:
-        """Is this automation's target one of the office's own bundles on this plane (identity and content hash,
-        as the gateway loaded them)? The same test the gateway applies before calling the occurrence resolver."""
+        """Is this automation's target one of the office's own bundles on this plane, by origin: a bundle ref this
+        plane's registry serves from a file the package's `bundle_paths` returned? The same test the gateway applies
+        before calling the occurrence resolver."""
         from .abstractoffice_seam import is_office_target
 
         return is_office_target(self.data_dir, definition_or_target)

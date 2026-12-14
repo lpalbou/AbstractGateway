@@ -777,10 +777,10 @@ def _guarded_input_data(svc: Any, principal: Any, input_data: Dict[str, Any], *,
     # `_meta.*`, the read-only mount, and every `_runtime` key outside the
     # client allowlist (`CLIENT_RUNTIME_KEYS`).
     # Media are uploaded attachments only (client_media.py): a stored definition never carries a path.
-    from ..client_media import ClientMediaRefused, refuse_client_media_paths
+    from ..client_media import ClientMediaRefused, sanitize_client_media
 
     try:
-        refuse_client_media_paths(data)
+        sanitize_client_media(data)
     except ClientMediaRefused as exc:
         raise AutomationError(400, exc.reason_code, str(exc), field=f"target.input_data.{exc.where}")
     dropped = strip_server_owned_input(data)

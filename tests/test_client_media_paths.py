@@ -8,6 +8,7 @@ runs; a definition stored before the rule fails its next occurrence with the sam
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -228,3 +229,75 @@ def test_each_accounts_plane_has_its_own_artifact_store(tmp_path: Path, monkeypa
     meta = a_store.store(b"alice's file", content_type="text/plain", run_id="r-alice")
     assert a_store.load(meta.artifact_id) is not None
     assert b_store.load(meta.artifact_id) is None, "another account's plane cannot load it"
+
+
+# --- a reference with a path beside its id: refused at every sink, never passed on -----------------
+
+
+def _ref_with_path(path: Path) -> Dict[str, Any]:
+    return {"$artifact": "no-such-id", "file_path": str(path)}
+
+
+def test_a_reference_carrying_a_path_or_an_unknown_key_is_refused_and_a_clean_one_is_rebuilt(secret: Path) -> None:
+    from abstractgateway.client_media import ClientMediaRefused, sanitize_client_media
+
+    for extra in ({"file_path": str(secret)}, {"filePath": str(secret)}, {"path": str(secret)}, {"url": "file:///etc/hosts"},
+                  {"content": "aGVsbG8="}, {"colour": "blue"}):
+        with pytest.raises(ClientMediaRefused):
+            sanitize_client_media({"context": {"attachments": [{"$artifact": "a1", **extra}]}})
+    clean = {"attachments": [{"$artifact": "a1", "run_id": "r1", "filename": "x.png", "content_type": "image/png",
+                              "source_path": "client:x.png", "last_modified": 1}]}
+    out = sanitize_client_media(clean)
+    assert out["attachments"][0] == {"$artifact": "a1", "artifact_id": "a1", "run_id": "r1", "filename": "x.png",
+                                     "content_type": "image/png", "source_path": "client:x.png", "last_modified": 1}
+
+
+def test_runs_start_refuses_a_reference_with_a_path(gw: TestClient, secret: Path) -> None:
+    for where in ({"attachments": [_ref_with_path(secret)]}, {"context": {"attachments": [_ref_with_path(secret)]}},
+                  {"context": {"messages": [{"role": "user", "content": "x", "attachments": [_ref_with_path(secret)]}]}}):
+        r = gw.post("/api/gateway/runs/start", headers=HEADERS, json={"bundle_id": "live", "flow_id": "root", "input_data": {"prompt": "x", **where}})
+        assert r.status_code == 400 and r.json()["detail"]["reason_code"] == "media_not_an_attachment", r.text
+    time.sleep(0.3)
+    assert SEEN == []
+
+
+def test_a_resume_refuses_a_reference_with_a_path(gw: TestClient, secret: Path) -> None:
+    payload = {"payload": {"results": [{"call_id": "c1", "name": "camera", "success": True, "output": {"media": [_ref_with_path(secret)]}}]}}
+    r = gw.post("/api/gateway/commands", headers=HEADERS, json={"command_id": "res-2", "run_id": "any-run", "type": "resume", "payload": payload})
+    assert r.status_code == 400 and r.json()["detail"]["reason_code"] == "media_not_an_attachment", r.text
+
+
+def test_the_sandbox_route_refuses_a_reference_with_a_path_and_rebuilds_a_clean_one(gw: TestClient, secret: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from abstractgateway.routes import gateway as routes
+
+    got: List[Any] = []
+
+    class _Llm:
+        def generate(self, **kw: Any) -> Dict[str, Any]:
+            got.append(kw.get("media"))
+            return {"content": "ok", "usage": {}, "model": "m", "finish_reason": "stop"}
+
+    monkeypatch.setattr(routes, "_gateway_llm_client", lambda provider, model: (_Llm(), provider, None))
+    bad = gw.post("/api/gateway/sandbox/generate", headers=HEADERS, json={
+        "provider": "stub", "model": "stub-model", "prompt": "describe", "attachments": [_ref_with_path(secret)]})
+    assert bad.status_code == 400 and bad.json()["detail"]["reason_code"] == "media_not_an_attachment", bad.text
+    assert got == [], "the model client was never called"
+    ok = gw.post("/api/gateway/sandbox/generate", headers=HEADERS, json={
+        "provider": "stub", "model": "stub-model", "prompt": "describe",
+        "attachments": [{"$artifact": "a1", "content_type": "image/png", "filename": "x.png"}]})
+    assert ok.status_code == 200, ok.text
+    assert got and all(set(item) <= {"$artifact", "artifact_id", "content_type", "mime_type", "filename", "modality", "type"} for item in got[-1]), got
+
+
+def test_an_entity_runs_handler_refuses_an_object_whose_path_is_outside_its_folder(tmp_path: Path) -> None:
+    import types
+
+    from abstractgateway.entities import _refused_media
+
+    workspace = tmp_path / "home" / "workspace"
+    workspace.mkdir(parents=True)
+    outside = tmp_path / "secret.txt"
+    outside.write_text("SECRET")
+    run = types.SimpleNamespace(vars={"_runtime": {"media_root": str(workspace)}})
+    for item in ({"$artifact": "a1", "file_path": str(outside)}, {"path": str(outside)}, {"$artifact": "a1", "content": "x"}):
+        assert _refused_media(run, types.SimpleNamespace(payload={"media": [item]})), item

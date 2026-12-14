@@ -305,11 +305,21 @@ def _refused_media(run: Any, effect: Any) -> Optional[str]:
     except ValueError as e:
         return f"LLM_CALL refused: the run's workspace cannot be read: {e}"
     for i, item in enumerate(media):
-        if isinstance(item, str) and item.strip():
+        # A string is a path; an object's path-like keys are paths too (AbstractRuntime's model client reads a
+        # `file_path` beside an artifact id instead of the artifact), and inline `content` or a `url` is refused.
+        if isinstance(item, str):
+            paths = [item] if item.strip() else []
+        elif isinstance(item, Mapping):
+            if item.get("content") is not None or item.get("url") is not None:
+                return f"LLM_CALL refused: media item {i} carries inline content or a URL; only files of the run's folder or artifacts are read"
+            paths = [str(item[k]) for k in ("file_path", "filePath", "path") if isinstance(item.get(k), str) and str(item[k]).strip()]
+        else:
+            paths = []
+        for path in paths:
             try:
-                media_path_in_scope(item.strip(), scope, runtime_ns.get(MEDIA_ROOT_KEY))
+                media_path_in_scope(path.strip(), scope, runtime_ns.get(MEDIA_ROOT_KEY))
             except ValueError as e:
-                return f"LLM_CALL refused: media item {i} ({item.strip()!r}): {e}"
+                return f"LLM_CALL refused: media item {i} ({path.strip()!r}): {e}"
     return None
 
 

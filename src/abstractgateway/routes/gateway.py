@@ -5140,11 +5140,12 @@ def _save_one_off_on_new_session(principal: Optional["GatewayPrincipal"], sessio
 
 
 def _refuse_client_media(input_data: Dict[str, Any]) -> None:
-    """400 with the sentence when a media item of a client's inputs is not an uploaded attachment (client_media.py)."""
-    from ..client_media import ClientMediaRefused, refuse_client_media_paths
+    """400 with the sentence when a media item of a client's inputs is not an uploaded attachment; every item that
+    passes is rebuilt in place from its id and its allowed keys (client_media.py)."""
+    from ..client_media import ClientMediaRefused, sanitize_client_media
 
     try:
-        refuse_client_media_paths(input_data)
+        sanitize_client_media(input_data)
     except ClientMediaRefused as exc:
         raise HTTPException(status_code=400, detail=exc.detail()) from None
 
@@ -29591,8 +29592,13 @@ def _sandbox_messages(req: _GatewaySandboxGenerateRequest) -> tuple[list[Dict[st
 
 
 def _sandbox_media_refs(req: _GatewaySandboxGenerateRequest) -> Optional[list[Dict[str, Any]]]:
+    """The sandbox call's media: uploaded attachments' references, each REBUILT from its id and the allowed keys
+    (client_media.py); an item carrying a path, a URL, content or any other key is a 400, never passed on (the model
+    client would read a `file_path` beside an id instead of the artifact)."""
+    from ..client_media import ClientMediaRefused, _is_attachment_ref, rebuild_attachment_ref
+
     out: list[Dict[str, Any]] = []
-    for item in req.attachments or []:
+    for index, item in enumerate(req.attachments or []):
         if not isinstance(item, dict):
             continue
         ref = dict(item)
@@ -29602,6 +29608,9 @@ def _sandbox_media_refs(req: _GatewaySandboxGenerateRequest) -> Optional[list[Di
         artifact_id = ref.get("$artifact") or ref.get("artifact_id")
         if not isinstance(artifact_id, str) or not artifact_id.strip():
             continue
+        if not _is_attachment_ref(ref):
+            raise HTTPException(status_code=400, detail=ClientMediaRefused(f"attachments[{index}]").detail())
+        ref = rebuild_attachment_ref(ref)
         ref["$artifact"] = artifact_id.strip()
         ref["artifact_id"] = artifact_id.strip()
         content_type = str(ref.get("content_type") or ref.get("mime_type") or ref.get("mime") or "").strip()

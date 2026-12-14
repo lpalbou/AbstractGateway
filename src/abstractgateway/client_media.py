@@ -11,7 +11,7 @@ agent adapter and the VisualFlow nodes read media from a run's inputs:
 - `context.messages[].attachments`, `context.messages[].media`.
 
 An item there must be an uploaded attachment's reference (`{"$artifact": "<id>", ...}` or `{"artifact_id": "<id>",
-...}`), as every client the framework ships sends: `POST /attachments/upload` stores the bytes, `POST
+...}`) carrying only the descriptive keys of `ATTACHMENT_REF_KEYS`, as every client the framework ships sends: `POST /attachments/upload` stores the bytes, `POST
 /attachments/ingest` stores a file of the caller's own workspace. Anything else (a path, a `file://` URL, `~`, a relative
 path, a dict without an artifact id) is refused with `ClientMediaRefused`, a sentence a person can act on.
 
@@ -46,14 +46,40 @@ class ClientMediaRefused(ValueError):
         return {"reason_code": self.reason_code, "message": str(self), "field": self.where}
 
 
+#: The keys an uploaded attachment's reference may carry besides its id: what the gateway's upload and ingest routes
+#: answer (`_canonical_artifact_ref`: content_type, modality, run_id, filename, source_path (a label), sha256, target),
+#: what the framework's clients add (last_modified, mime_type, size), and the Telegram bridge's own refs (kind,
+#: size_bytes, telegram). A key that names a file or carries content (`file_path`, `filePath`, `path`, `url`,
+#: `content`, ...) or any other key is refused: AbstractRuntime's model client reads a `file_path` or `content` it
+#: finds beside an id INSTEAD of the artifact.
+ATTACHMENT_REF_KEYS = frozenset({
+    "$artifact", "artifact_id", "run_id", "artifact_run_id", "filename", "name", "content_type", "mime_type", "mime",
+    "modality", "type", "kind", "size", "size_bytes", "sha256", "source_path", "target", "last_modified", "telegram",
+})
+
+
 def _is_attachment_ref(item: Any) -> bool:
+    """An uploaded attachment's reference: a dict with an artifact id and no key outside `ATTACHMENT_REF_KEYS`."""
     if not isinstance(item, Mapping):
+        return False
+    if any(str(k) not in ATTACHMENT_REF_KEYS for k in item.keys()):
         return False
     for key in ("$artifact", "artifact_id"):
         value = item.get(key)
         if isinstance(value, str) and value.strip():
             return True
     return False
+
+
+def rebuild_attachment_ref(item: Mapping[str, Any]) -> dict:
+    """A fresh reference built from the item's id and its allowed descriptive keys only (call after the check)."""
+    import copy
+
+    out = {str(k): copy.deepcopy(v) for k, v in item.items() if str(k) in ATTACHMENT_REF_KEYS}
+    aid = str(item.get("$artifact") or item.get("artifact_id") or "").strip()
+    out["$artifact"] = aid
+    out["artifact_id"] = aid
+    return out
 
 
 def _media_places(input_data: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
@@ -121,4 +147,49 @@ def refuse_client_media_paths(input_data: Any) -> None:
         raise ClientMediaRefused(problems[0])
 
 
-__all__ = ["ClientMediaRefused", "MEDIA_REFUSAL", "client_media_problems", "refuse_client_media_paths", "refuse_media_paths_anywhere"]
+def sanitize_client_media(input_data: Any) -> Any:
+    """Check every media place of `input_data` (ClientMediaRefused for a bad item), then REBUILD each item from its id
+    and its allowed keys, in place: nothing a caller put in an item travels on but what the list names."""
+    if not isinstance(input_data, dict):
+        return input_data
+    refuse_client_media_paths(input_data)
+
+    def rebuilt(raw: Any) -> Any:
+        if isinstance(raw, (list, tuple)):
+            return [rebuild_attachment_ref(i) if isinstance(i, Mapping) else i for i in raw]
+        return rebuild_attachment_ref(raw) if isinstance(raw, Mapping) else raw
+
+    for key in _MEDIA_KEYS:
+        if key in input_data and input_data[key] is not None:
+            input_data[key] = rebuilt(input_data[key])
+    ctx = input_data.get("context")
+    if isinstance(ctx, dict):
+        ctx = dict(ctx)
+        for key in _MEDIA_KEYS:
+            if key in ctx and ctx[key] is not None:
+                ctx[key] = rebuilt(ctx[key])
+        messages = ctx.get("messages")
+        if isinstance(messages, list):
+            new_messages = []
+            for message in messages:
+                if isinstance(message, dict):
+                    message = dict(message)
+                    for key in _MEDIA_KEYS:
+                        if key in message and message[key] is not None:
+                            message[key] = rebuilt(message[key])
+                new_messages.append(message)
+            ctx["messages"] = new_messages
+        input_data["context"] = ctx
+    return input_data
+
+
+__all__ = [
+    "ATTACHMENT_REF_KEYS",
+    "ClientMediaRefused",
+    "MEDIA_REFUSAL",
+    "client_media_problems",
+    "rebuild_attachment_ref",
+    "refuse_client_media_paths",
+    "refuse_media_paths_anywhere",
+    "sanitize_client_media",
+]

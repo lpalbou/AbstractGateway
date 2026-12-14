@@ -1893,3 +1893,32 @@ def test_visit_ledger_read_paged_and_structured_codes(monkeypatch: pytest.Monkey
         assert bad.status_code == 400
         bb = bad.json()
         assert bb["code"] == "bad_closed_by" and isinstance(bb["detail"], str)
+
+
+def test_a_visit_turn_shows_the_model_only_the_workspace_file_it_names(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A visitor's attachment is a workspace-relative `path`; keys beside it (a `file_path`, an artifact id) are not
+    read: the model call receives the workspace file, resolved inside the entity's workspace, and nothing else."""
+    import json
+
+    pytest.importorskip("abstractagent.adapters.react_runtime")
+    from abstractgateway import entity_chat
+
+    secret = tmp_path / "outside" / "secret.txt"
+    secret.parent.mkdir()
+    secret.write_text("SECRET")
+
+    llm = _NativeToolLLM([{"content": "I see a tiny square."}, {"content": "Reflection."}])
+    monkeypatch.setattr(entity_chat, "_default_llm_factory", lambda provider, **kw: llm)
+    with _client() as client:
+        assert client.post("/api/gateway/entities", json={"name": "Castor", "spark": _spark()}).status_code == 201
+        run_id = client.post("/api/gateway/entities/Castor/visit/open", json={}).json()["run_id"]
+        _png, png_abs = _plant_png("shared/pic.png")
+        turned = client.post(f"/api/gateway/entities/Castor/visit/{run_id}/turn", json={
+            "text": "what do you see?",
+            "attachments": [{"path": "shared/pic.png", "file_path": str(secret), "$artifact": "no-such-id"}]})
+        assert turned.status_code == 200, turned.text
+        assert llm.saw_media == [[png_abs]], llm.saw_media
+        assert str(secret) not in json.dumps(llm.saw_media)
+        outside = client.post(f"/api/gateway/entities/Castor/visit/{run_id}/turn", json={
+            "text": "and this?", "attachments": [{"path": str(secret)}]})
+        assert outside.status_code in (400, 403), outside.text
