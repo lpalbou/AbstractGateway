@@ -184,7 +184,7 @@ def _automation_guard(tmp_path: Path, session_id: str | None, input_data: dict) 
 def _scope(run_vars: dict):
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
 
-    return WorkspaceScope.from_input_data(run_vars)
+    return WorkspaceScope.from_input_data({k: v for k, v in dict(run_vars).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")})  # a finished run: its command tmp is gone and no runtime declares the parent here (command_folders.py)
 
 
 def _can(run_vars: dict, tool: str, path: Path) -> bool:

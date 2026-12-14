@@ -4375,6 +4375,10 @@ def _strip_client_host_stamps(input_data: Dict[str, Any]) -> Dict[str, Any]:
         names = requested_skill_names(input_data.pop("skills"))
         if names:
             input_data["skills"] = names
+    # The home and temporary folder of the run's commands: the host's (command_folders.py).
+    from ..command_folders import strip_client_command_folders
+
+    strip_client_command_folders(input_data)
     return input_data
 
 

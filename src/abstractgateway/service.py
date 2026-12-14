@@ -880,6 +880,7 @@ def _build_principal_service_locked(principal: GatewayPrincipal) -> GatewayServi
                         # The office before the runner (abstractoffice_seam.py): its tools are declared before a
                         # seat's run can tick, and a failure leaves nothing of this plane running.
                         _start_office(svc, principal)
+                        _sweep_command_tmp(svc)
                         svc.runner.start()
                     except Exception:
                         _services_by_principal.pop(key, None)
@@ -2028,6 +2029,7 @@ def start_gateway_runner() -> None:
     # The office first (abstractoffice_seam.py): it declares its tools before the runner can tick a seat's run, and
     # a failure stops here, by name, with nothing of this plane running.
     _start_office(svc, None)
+    _sweep_command_tmp(svc)
     svc.runner.start()
     # Optional: backlog execution runner (consumes backlog_exec_queue and executes requests).
     _boot_checkpoint()
@@ -2044,6 +2046,16 @@ def start_gateway_runner() -> None:
     if agora_bridge is not None:
         agora_bridge.start()
     _restore_kept_models_after_boot()
+
+
+def _sweep_command_tmp(svc: GatewayService) -> None:
+    """Before a plane's runner ticks: the command temporary folders of runs that ended or are gone (command_folders.py)."""
+    try:
+        from .command_folders import sweep_command_tmp
+
+        sweep_command_tmp(svc.config.data_dir, svc.host.run_store)
+    except Exception:  # noqa: BLE001 - a sweep never stops a plane
+        logger.warning("command folders: the start sweep failed", exc_info=True)
 
 
 def _start_office(svc: GatewayService, principal: Optional[GatewayPrincipal]) -> None:

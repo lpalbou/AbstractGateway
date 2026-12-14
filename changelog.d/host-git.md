@@ -14,3 +14,8 @@
   folder's `.gitattributes` are never read (git 2.40 and later); no global or system configuration, a minimal
   environment and a timeout. A test plants each configuration with a marker file that must never appear, and a test
   fails when a module starts git without that function.
+- **The programs the gateway runs itself are taken by full path from folders its user cannot write**
+  (`host_programs.py`): `git`, `ps`, `sysctl`, `ioreg` and `nvidia-smi` are resolved once, the system's folders first,
+  and a copy whose real path lies in a folder the gateway's user can write (`/opt/homebrew/bin`, `/usr/local/bin` on most
+  Macs) is refused. Up to 0.30.0 they were started by name through `PATH`, which usually lists those folders first: a
+  `ps` laid there ran as the gateway on its next process listing.

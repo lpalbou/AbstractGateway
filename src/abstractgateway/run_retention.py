@@ -329,6 +329,9 @@ def purge_run_tree(
         for ws in workspace_paths:
             if _delete_owned_workspace(ws):
                 workspaces_deleted += 1
+                from .command_folders import remove_home_of_workspace
+
+                remove_home_of_workspace(str(ws))  # its command home goes with it
 
     title_dropped = _drop_title_of_emptied_session(svc, loaded.get(str(root_run_id)))
 

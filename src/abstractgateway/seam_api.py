@@ -494,7 +494,8 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
     is about what the tools will do, not about the request that produced it. Exactly the assigned folder means: the
     root is `definition["workspace_root"]`; the access mode is `workspace_only`, or `workspace_or_allowed` with no
     allowed folder but the root (`all_except_ignored` never); no read-only mount; no writable exception or built-in
-    allowance outside the root; the assigned folder not reached through a link. Folders are compared by
+    allowance outside the root; the commands' home and temporary folder, when named, the gateway's own under
+    `<plane>/sandbox/`; the assigned folder not reached through a link. Folders are compared by
     AbstractRuntime's `utils.workspace_paths.real_folder_inside` (links and `..` followed, identity on disk). Refused folders and the built-in denies
     only narrow, and the root may be read-only. And when the occurrence may use a command tool (its tool ceiling names
     one, or it has none), the host's command sandbox must confine this posture: on a gateway started with
@@ -535,6 +536,17 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
         return f"the occurrence has writable folders outside its root {outside(scope.writable_paths)}"
     if outside(scope.builtin_allow):
         return f"the occurrence has built-in allowances outside its root {outside(scope.builtin_allow)}"
+    # The commands' home and temporary folder: the gateway's own, under `<plane>/sandbox/` (command_folders.py).
+    from .command_folders import KEYS as COMMAND_FOLDER_KEYS, SANDBOX_DIR
+
+    sandbox_dir = Path(literal).resolve().parent.parent / SANDBOX_DIR
+    from abstractruntime.utils.workspace_paths import command_folder_parent_refusal
+
+    for key in COMMAND_FOLDER_KEYS:
+        value = input_data.get(key)
+        if value and (not (real_folder_inside(value, sandbox_dir) and not same_folder(value, sandbox_dir))
+                      or command_folder_parent_refusal(str(value), key=key, parents=(str(sandbox_dir),))):
+            return f"the occurrence's {key} {str(value)!r} is not the gateway's own folder under {str(sandbox_dir)!r}"
     # Commands: the folder confines a command only where the host's sandbox expresses this posture. On a gateway
     # started with --unsandboxed-commands and no such sandbox, a command runs with the gateway's own file access.
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import SANDBOXED_TOOL_NAMES

@@ -841,6 +841,7 @@ def _guarded_input_data(svc: Any, principal: Any, input_data: Dict[str, Any], *,
         session_id=session_id,
         tenant_id=tenant,
         user_id=user,
+        command_folders=False,  # assigned at each occurrence (automation_workspace_resolver), never stored
     )
     if following:
         # No snapshot of the default in the definition: the runtime resolves it at each

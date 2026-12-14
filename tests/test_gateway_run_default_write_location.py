@@ -32,7 +32,7 @@ from test_gateway_session_workspace_reuse import _client, _start, _workspace_of
 def _scope(run_vars: dict):
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope
 
-    scope = WorkspaceScope.from_input_data(run_vars)
+    scope = WorkspaceScope.from_input_data({k: v for k, v in dict(run_vars).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")})  # a finished run: its command tmp is gone and no runtime declares the parent here (command_folders.py)
     assert scope is not None, "a gateway run always has a workspace scope"
     return scope
 

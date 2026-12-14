@@ -731,6 +731,8 @@ def test_a_seat_created_workspace_only_works_in_its_assigned_folder_only(tmp_pat
     assert str(wide) not in json.dumps({k: v for k, v in run_vars.items() if k.startswith("workspace")})
     assert run_vars.get("workspace_access_mode") in ("workspace_only", "workspace_or_allowed"), run_vars.get("workspace_access_mode")
     definition = {"workspace_root": created["workspace_root"]}
+    # the occurrence ended and its command tmp went with it: as at its admission, the folder exists
+    Path(run_vars["workspace_command_tmpdir"]).mkdir(parents=True, exist_ok=True)
     assert seam_api.workspace_outside_assigned_root(definition, run_vars) is None
     for widened, why in (
         ({"workspace_access_mode": "all_except_ignored"}, "all_except_ignored"),

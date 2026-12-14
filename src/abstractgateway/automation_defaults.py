@@ -55,7 +55,8 @@ _GROWING_KEYS = frozenset({"max_tokens"})
 #: clamped separately by the gateway's workspace policy.
 CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream"})
 #: Top-level input keys only the server writes.
-SERVER_INPUT_KEYS: frozenset = frozenset({"_meta", "workspace_read_only", "_gateway_workspace"})
+SERVER_INPUT_KEYS: frozenset = frozenset({"_meta", "workspace_read_only", "_gateway_workspace",
+                                         "workspace_command_home", "workspace_command_tmpdir"})
 
 
 def strip_server_owned_input(input_data: dict) -> list:

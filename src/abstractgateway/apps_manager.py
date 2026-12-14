@@ -1458,7 +1458,9 @@ def _pid_command(pid: int) -> Optional[str]:
         # columns, so the reaper's "is this still that app" test (the app's
         # bin path in the command line) failed for every real install path
         # and a leftover app kept its port.
-        out = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
+        from .host_programs import host_program
+
+        out = subprocess.run([host_program("ps"), "-ww", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5)
     except Exception:
         return None
     return out.stdout.strip() or None

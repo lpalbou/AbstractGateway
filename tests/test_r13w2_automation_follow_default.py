@@ -193,7 +193,7 @@ def test_an_explicit_choice_loses_a_workspace_the_admin_refuses_after_creation(l
     # The OS sandbox and the file tools read these keys: downloads is out of reach.
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope, rewrite_tool_arguments
 
-    scope = WorkspaceScope.from_input_data(second)
+    scope = WorkspaceScope.from_input_data({k: v for k, v in dict(second).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")})  # a finished run: its command tmp is gone and no runtime declares the parent here (command_folders.py)
     with pytest.raises(ValueError):
         rewrite_tool_arguments(tool_name="read_file", args={"file_path": str(Path(d["downloads"]) / "a.txt")}, scope=scope)
 
@@ -213,7 +213,7 @@ def test_an_explicit_choice_becomes_read_only_when_the_admin_lowers_the_cap(live
     assert rows and rows[0]["asked"] == "rw" and rows[0]["got"] == "ro" and rows[0]["sentence"], clamped
     from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope, rewrite_tool_arguments
 
-    scope = WorkspaceScope.from_input_data(second)
+    scope = WorkspaceScope.from_input_data({k: v for k, v in dict(second).items() if k not in ("workspace_command_home", "workspace_command_tmpdir")})  # a finished run: its command tmp is gone and no runtime declares the parent here (command_folders.py)
     rewrite_tool_arguments(tool_name="read_file", args={"file_path": str(Path(d["downloads"]) / "a.txt")}, scope=scope)
     with pytest.raises(ValueError):
         rewrite_tool_arguments(tool_name="write_file", args={"file_path": str(Path(d["downloads"]) / "a.txt"), "content": "x"}, scope=scope)

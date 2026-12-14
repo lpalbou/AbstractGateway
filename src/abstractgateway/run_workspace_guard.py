@@ -154,6 +154,13 @@ def gateway_install_folders() -> List[str]:
     return out
 
 
+def run_write_protected_folders() -> List[str]:
+    """Every folder no run writes: the gateway's install and the program folders its user can write."""
+    from .host_programs import writable_program_folders
+
+    return list(dict.fromkeys(gateway_install_folders() + writable_program_folders()))
+
+
 def apply_install_protection(vars0: Dict[str, Any], *, install: Optional[Sequence[str]] = None) -> None:
     """A run never writes the programs that run it (abstractoffice review of AbstractCore's sandbox, finding 1: a run
     whose workspace held the gateway's virtual environment overwrote the linter's program with `write_file`). Every
@@ -163,7 +170,9 @@ def apply_install_protection(vars0: Dict[str, Any], *, install: Optional[Sequenc
     `workspace_builtin_deny`: it holds in every case."""
     from abstractruntime.utils.workspace_paths import WRITABLE_PATHS_KEY
 
-    folders = [os.path.realpath(str(p)) for p in (gateway_install_folders() if install is None else install)]
+    if install is None:
+        install = run_write_protected_folders()
+    folders = [os.path.realpath(str(p)) for p in install]
     raw_root = vars0.get("workspace_root")
     if not (isinstance(raw_root, str) and raw_root.strip()):
         return
@@ -344,17 +353,27 @@ def guard_run_vars(
     tenant_id: str = "",
     user_id: str = "",
     read_only_mounts: Sequence[str] = (),
+    command_folders: bool = True,
 ) -> None:
     """All steps, in order: a workspace for every run, the account's effective workspace policy,
-    then the built-in deny rule for it.
+    then the built-in deny rule for it, the install protection, and the commands' home and temporary folder
+    (`command_folders=False` for an automation's stored definition: they are assigned at each occurrence).
 
     `read_only_mounts`: folders the HOST mounts read-only into this run (a
     discussion's automation workspace). They are passed explicitly by the
     caller, never read from `vars0`, so no client key can open the data folder.
     """
+    from .command_folders import strip_client_command_folders
+
+    strip_client_command_folders(vars0)
     ensure_run_workspace(vars0, data_dir=data_dir, session_id=session_id, tenant_id=tenant_id, user_id=user_id)
     plane_allow = apply_workspace_policy(
         vars0, root_data_dir=root_data_dir, tenant_id=tenant_id, user_id=user_id, plane_dir=data_dir, session_id=session_id
     )
     apply_builtin_tool_deny(vars0, root_data_dir=root_data_dir, read_only_mounts=read_only_mounts, policy_allow=plane_allow)
     apply_install_protection(vars0)
+    # The home and temporary folder of the run's sandboxed commands, outside every workspace (command_folders.py).
+    from .command_folders import assign_command_folders
+
+    if command_folders:
+        assign_command_folders(vars0, data_dir=data_dir, session_id=session_id)

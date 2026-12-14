@@ -5010,6 +5010,22 @@ def put_entity_workspace_mounts(name: str, req: PutMountsRequest) -> Dict[str, A
                 status_code=400,
                 detail=f"mount {m.name!r} path {m.path!r} overlaps the entity homes at {entities_root} - never mountable",
             )
+    # The gateway's own install is never the entity's to write (run_workspace_guard.run_write_protected_folders): a
+    # read & write mount holding it, or inside it, is refused; read-only is fine.
+    from ..run_workspace_guard import run_write_protected_folders
+
+    protected = [_Path(p) for p in run_write_protected_folders()]
+    for m in req.mounts:
+        if str(getattr(m, "mode", "") or "").lower() != "rw":
+            continue
+        resolved = _Path(m.path).expanduser().resolve()
+        clash = next((p for p in protected if p == resolved or resolved in p.parents or p in resolved.parents), None)
+        if clash is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"mount {m.name!r} path {m.path!r} would let the entity write the gateway's own programs ({clash}); "
+                "mount it read-only",
+            )
     try:
         write_workspace_mounts(home_dir, [m.model_dump() for m in req.mounts])
     except ValueError as e:

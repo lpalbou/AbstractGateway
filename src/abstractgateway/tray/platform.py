@@ -103,7 +103,9 @@ def parent_process_start_time(pid: int) -> Optional[float]:
                 fields = fh.read().rsplit(")", 1)[1].split()
                 return float(fields[19])  # starttime in clock ticks since boot
         if IS_MAC:
-            out = _run(["ps", "-o", "lstart=", "-p", str(int(pid))])
+            from ..host_programs import host_program
+
+            out = _run([host_program("ps"), "-o", "lstart=", "-p", str(int(pid))])
             return float(hash(out)) if out else None
     except Exception:
         return None

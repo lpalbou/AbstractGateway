@@ -521,9 +521,9 @@ def test_discussion_is_a_read_only_fork_and_later_turns_are_restamped(live: Test
     second_id = r.json()["run_id"]
     wait_until(lambda: store.load(second_id).status.value == "completed")
     second = store.load(second_id)
-    from abstractgateway.run_workspace_guard import gateway_install_folders
+    from abstractgateway.run_workspace_guard import run_write_protected_folders
 
-    install = set(gateway_install_folders())  # the gateway's own install, read-only wherever the run reaches it
+    install = set(run_write_protected_folders())  # the gateway's own install, read-only wherever the run reaches it
     assert [p for p in second.vars["_runtime"]["workspace_read_only_paths"] if p not in install] == [os.path.realpath(automation_ws)]
     assert "workspace_read_only" not in second.vars
     assert second.vars["_meta"]["discussion"]["automation_id"] == aid

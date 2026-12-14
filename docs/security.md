@@ -1263,6 +1263,25 @@ code or software an administrator installed, not a run's command:
 - MCP servers, which get exactly the environment their registry entry names;
 - the maintenance runners.
 
+A variable that looks like a secret (`*_SECRET*`, `*_TOKEN`, `*_KEY`,
+`*_PASSWORD`, `*_PAT`, `*_CREDENTIALS`, `*_PASSPHRASE`, or a URL value carrying
+a password) is never admitted through a prefix entry. It reaches a command only
+when listed exactly.
+
+**A command's home and temporary folder** are its own, outside every workspace
+(`command_folders.py`): `<plane>/sandbox/home/<key>` and
+`<plane>/sandbox/tmp/<id>`, beside `workspaces/`. `HOME` (with the `XDG_*`
+folders) and `TMPDIR` point there, so a `.home/.gitconfig` laid into a workspace
+is never read, and a copy of a workspace carries no tool's caches or credentials.
+- The home key is the workspace's own folder name (an automation keeps its home
+  until it is archived), else the session, else the run.
+- A temporary folder lives as long as its run.
+- No route lists or serves `sandbox/`.
+- On macOS a sandboxed command can no longer reach the keychain, the pasteboard
+  or LaunchServices, create launchd jobs or signal another process. `open`,
+  `pbcopy` and `pbpaste`, `security`, `osascript` and git's keychain credential
+  helper fail inside a run's commands.
+
 **Network.** Nothing filters a command's network access, sandboxed or not: a
 command reaches the internet and the machine's local services as the gateway
 can. The sandbox confines files, not connections. The gateway sets this host policy once

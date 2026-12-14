@@ -90,8 +90,10 @@ def _ps_processes() -> List[Proc]:
     """macOS (and a Linux without procfs): `ps`, with `-ww` so a command line is never cut to the
     terminal width (`COLUMNS`). Empty when `ps` cannot run (a minimal container)."""
     try:
+        from .host_programs import host_program
+
         cp = subprocess.run(
-            ["ps", "-ww", "-A", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o", "args="],
+            [host_program("ps"), "-ww", "-A", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o", "args="],
             capture_output=True,
             text=True,
             check=False,

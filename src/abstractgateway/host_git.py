@@ -18,8 +18,8 @@ So the host never lets git find a repository by itself in such a folder:
   (`GIT_ATTR_SOURCE` = the empty tree, git 2.40 and later: no filter, textconv or diff driver is chosen by the
   folder; older git ignores it and only drivers the host's own configuration defines can be chosen), `--no-ext-diff --no-textconv
   --ignore-submodules=all` on `diff`, `--ignore-submodules=all` on `status`, `--no-filters` on `hash-object`, no
-  global or system configuration (`GIT_CONFIG_GLOBAL` empty, `GIT_CONFIG_NOSYSTEM`), a minimal environment and a
-  timeout.
+  global or system configuration (`GIT_CONFIG_GLOBAL` empty, `GIT_CONFIG_NOSYSTEM`), a minimal environment, a
+  timeout, and git itself by full path from a folder the gateway's user cannot write (`host_programs`).
 """
 
 from __future__ import annotations
@@ -149,7 +149,9 @@ def _env() -> dict:
 
 
 def host_git_argv(args: Sequence[str], *, git_dir: Path, work_tree: Optional[Path] = None) -> List[str]:
-    argv: List[str] = ["git", "--no-pager", f"--git-dir={git_dir}"]
+    from .host_programs import host_program
+
+    argv: List[str] = [host_program("git"), "--no-pager", f"--git-dir={git_dir}"]
     if work_tree is not None:
         argv.append(f"--work-tree={work_tree}")
     for setting in SAFE_CONFIG:

@@ -354,7 +354,9 @@ def detect_host(accelerator: Optional[str] = None) -> HostFacts:
         except ValueError:
             facts.macos_version = None
         try:
-            out = subprocess.run(["sysctl", "-n", "sysctl.proc_translated"], capture_output=True, text=True, timeout=3)
+            from .host_programs import host_program
+
+            out = subprocess.run([host_program("sysctl"), "-n", "sysctl.proc_translated"], capture_output=True, text=True, timeout=3)
             facts.translated = out.stdout.strip() == "1"
         except Exception:
             facts.translated = False

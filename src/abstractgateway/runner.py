@@ -2378,6 +2378,17 @@ class GatewayRunner:
         )
         if result.get("status") == "applied" and not result.get("duplicate") and typ == "automation.archive":
             self._stream_wake_cancelled(automation_id)
+            try:
+                # An archived automation's command home goes (its workspace stays, with its history).
+                from abstractruntime.automations.ledger import definition_of
+
+                from .command_folders import remove_home_of_workspace
+
+                controller = self.run_store.load(str(automation_id))
+                definition = definition_of(controller) if controller is not None else {}
+                remove_home_of_workspace(definition.get("workspace_root") or (definition.get("target") or {}).get("input_data", {}).get("workspace_root"))
+            except Exception:  # noqa: BLE001 - never fails the archive
+                logger.warning("GatewayRunner: removing the command home of archived %s failed", automation_id, exc_info=True)
         if result.get("status") == "applied" and not result.get("duplicate") and typ == "automation.revise":
             # A revision that now grants a waiting run's tools answers that wait, for every client
             # (operator QA 2026-10-29), by the person who saved it.
@@ -3158,6 +3169,13 @@ class GatewayRunner:
 
         # If this run completed, it may unblock a parent WAITING(SUBWORKFLOW).
         if getattr(state, "status", None) in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED):
+            try:
+                # A root run's command temporary folder does not outlive it (command_folders.py).
+                from .command_folders import remove_run_tmp
+
+                remove_run_tmp(state, self.run_store)
+            except Exception:  # noqa: BLE001 - the plane's start sweeps what is left
+                logger.debug("GatewayRunner: removing the command tmp of %s failed", run_id, exc_info=True)
             try:
                 child_out_raw: Any = getattr(state, "output", None)
                 child_out: Dict[str, Any]

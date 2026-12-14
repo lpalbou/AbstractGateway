@@ -38,9 +38,12 @@ def _parse_nvidia_smi_csv(text: str) -> List[Dict[str, Any]]:
 
 
 def _read_nvidia_smi_gpu_metrics(*, timeout_s: float = 1.0) -> Dict[str, Any]:
-    exe = shutil.which("nvidia-smi")
-    if not exe:
-        return {"supported": False, "reason": "nvidia-smi not available"}
+    from .host_programs import HostProgramRefused, host_program
+
+    try:
+        exe = host_program("nvidia-smi")  # by full path, never from a folder the gateway's user can write
+    except HostProgramRefused as exc:
+        return {"supported": False, "reason": str(exc) if "write" in str(exc) else "nvidia-smi not available"}
 
     cmd = [
         exe,
@@ -169,8 +172,11 @@ def _parse_ioreg_ioaccelerator_output(text: str) -> List[Dict[str, Any]]:
 
 
 def _read_ioreg_gpu_metrics(*, timeout_s: float = 1.0) -> Dict[str, Any]:
-    exe = shutil.which("ioreg") or "/usr/sbin/ioreg"
-    if not exe:
+    from .host_programs import HostProgramRefused, host_program
+
+    try:
+        exe = host_program("ioreg")  # by full path, never from a folder the gateway's user can write
+    except HostProgramRefused:
         return {"supported": False, "reason": "ioreg not available"}
 
     cmd = [exe, "-r", "-c", "IOAccelerator", "-l"]

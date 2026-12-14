@@ -2500,6 +2500,13 @@ class WorkflowBundleGatewayHost:
                 effect_handlers=extra_effect_handlers,
             )
 
+        # The one parent under which this plane's runs may name a command home and temporary folder
+        # (command_folders.py, AbstractRuntime's Runtime.declare_command_folder_parents): `<plane>/sandbox`.
+        # No try/except: without it every stamped tool call of a run carrying those folders is refused.
+        from ..command_folders import declare_command_folder_parent
+
+        declare_command_folder_parent(runtime, data_root)
+
         # H4 steer door: every runtime that TICKS runs for this data root
         # drains the root's durable steer sidecar at iteration boundaries
         # (Runtime._drain_steer_messages) — without this attach, steers
