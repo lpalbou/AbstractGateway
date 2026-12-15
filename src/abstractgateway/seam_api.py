@@ -409,6 +409,44 @@ class GatewayPlane:
                 queue.extend(str(getattr(c, "run_id", c)) for c in (children or []))
         return out
 
+    def conclude_run(self, run_id: str, *, command_id: str, note: Optional[str] = None) -> Dict[str, Any]:
+        """Ask a run of one of the office's automations (an occurrence, or a run below it) to CONCLUDE: the gateway's own
+        `POST /commands {type: "conclude"}`, on the steer lane to the run's live descendants. An agent loop takes it at
+        its next iteration, before that iteration's model call, and runs its tool-free conclusion: the turn ends with an
+        answer and the stop reason `operator_conclude` (AbstractAgent `react_runtime.py`). Gentler than `stop_current`,
+        which cancels the turn. `note` (at most 2,000 characters) is quoted to the model. Appended to the plane's
+        command store as the caller's, idempotent on `command_id`. Refusals: 404 `run_not_found` (not a run of the
+        office's automations), 409 (an automation's controller run: its stop is `stop_current`), 422 `invalid_request`.
+        Answers `{accepted, duplicate, seq}`."""
+        from datetime import datetime, timezone
+
+        from fastapi import HTTPException
+
+        from abstractruntime.storage.commands import CommandRecord
+
+        from .routes.gateway import _refuse_run_command_on_automation_root
+
+        rid, cid = str(run_id or ""), str(command_id or "")
+        if not cid.strip():
+            raise SeamError(422, "invalid_request", "command_id is required (the same id again concludes once)")
+        if note is not None and (not isinstance(note, str) or len(note) > 2000):
+            raise SeamError(422, "invalid_request", "note is a text of at most 2,000 characters")
+        self._require_office_run(rid)
+        try:
+            _refuse_run_command_on_automation_root(self._service, run_id=rid, typ="conclude")
+        except HTTPException as exc:
+            raise _seam_error(exc) from None
+        payload: Dict[str, Any] = {"note": note} if note else {}
+        who = getattr(self._principal, "user_id", "") or "office"
+        record = CommandRecord(command_id=cid, run_id=rid, type="conclude", payload=payload,
+                               ts=datetime.now(timezone.utc).isoformat(), client_id=f"office:{who}", seq=0)
+        res = self._service.runner.command_store.append(record)
+        try:
+            self._service.runner.nudge(rid)
+        except Exception:  # noqa: BLE001 - the next pass applies it anyway
+            pass
+        return {"accepted": bool(res.accepted), "duplicate": bool(res.duplicate), "seq": int(res.seq)}
+
     def run_limits(self, run_id: str) -> Dict[str, Any]:
         """How full each model-calling run of an office run's tree is (contract `gateway-seam.md` section 3): `{runs:
         [{run_id, parent_run_id, provider, model, estimated_used, context_window, context_pct, max_input_tokens,
