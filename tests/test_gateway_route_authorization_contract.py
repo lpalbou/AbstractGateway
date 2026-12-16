@@ -1082,3 +1082,45 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
             assert r.status_code == 200, (method, path, r.status_code, r.text)
         for method, path in routes:  # without a credential: refused by the middleware, as every write is
             assert client.request(method, _concrete(path), json={}).status_code == 401
+
+
+OFFICE_PREFIX = "/api/gateway/office"  # where abstractoffice_seam.office_router mounts the office's router and write_router
+
+
+def _office_write_routes_served(module: Any) -> set[tuple[str, str]]:
+    """Every write (method, full path) the office's two routers serve once the seam mounts them: the room package's
+    own (`ROOM_WRITE_ROUTES`) and the programs seat's, included into `write_router`; read from the router objects."""
+    out: set[tuple[str, str]] = set()
+    for router in (module.router, module.write_router):
+        for route in router.routes:
+            for method in (getattr(route, "methods", None) or ()):
+                if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                    out.add((method, OFFICE_PREFIX + route.path))
+    return out
+
+
+@pytest.mark.office_installed
+def test_every_office_write_route_has_an_authorization_decision_without_anyone_naming_it() -> None:
+    """The office's write routes are mounted only where `abstractoffice.gateway` imports, so the live-table walk above
+    does not see them in this suite's conditions (found 2026-12-16: a route added with no row stayed green until a
+    test named it). This walk reads the office's OWN tables from the installed package: `ROOM_WRITE_ROUTES`
+    (abstractoffice gateway.py) and what its routers serve. Forward: every write there has a decision, a
+    USER_LEVEL_WRITES row or an admin policy row; the missing ones are named. Reverse: every USER_LEVEL_WRITES row
+    under the office prefix is a route the office still serves; the stale ones are named."""
+    module = pytest.importorskip("abstractoffice.gateway", reason="the room package is not importable here")
+    from abstractgateway.security.authorization import gateway_route_authorization_requirement
+
+    declared = {(method, OFFICE_PREFIX + path) for method, path in module.ROOM_WRITE_ROUTES}
+    served = _office_write_routes_served(module)
+    assert declared and served, "the office declares and serves write routes"
+    undecided = sorted(
+        (method, path) for method, path in declared | served
+        if (method, path) not in USER_LEVEL_WRITES and gateway_route_authorization_requirement(_concrete(path), method) is None
+    )
+    assert undecided == [], (
+        "office write route(s) with no authorization decision: add a USER_LEVEL_WRITES row with the reason it is a "
+        f"person-level write of the caller's own office, or a GATEWAY_ROUTE_POLICIES row (admin): {undecided}"
+    )
+    stale = sorted((method, path) for method, path in USER_LEVEL_WRITES
+                   if path.startswith(OFFICE_PREFIX + "/") and (method, path) not in served)
+    assert stale == [], f"USER_LEVEL_WRITES row(s) under {OFFICE_PREFIX}/ for route(s) the office no longer serves: {stale}"
