@@ -2223,7 +2223,8 @@ OFFICE_SETTINGS: Dict[str, Tuple[str, int, int, int]] = {
     "brownout_min_failure_percent": ("the share of a window's model calls, in percent, that failed that way and makes a room call its model service too small", 20, 1, 100),
     "brownout_retry_after_s": ("a wait the model service asked for (Retry-After), in seconds, from which a room calls it too small", 30, 1, 86_400),
     # The managers' floor meeting (abstractoffice collaboration-between-rooms.md section 4; its `settings.py`).
-    "floor_meeting_deadline_s": ("seconds after which a floor meeting closes with the positions that are in", 1800, 60, 86_400),
+    # A timeout exists only when a person set it (the same rule as the budget rows above; abstractoffice 9666a4d).
+    "floor_meeting_deadline_s": ("seconds after which a floor meeting closes with the positions that are in; 0 = no deadline (the default): a meeting closes when every position is in, or when the person ends it", 0, 0, 86_400),
     "floor_meeting_max_seats": ("the most representatives one floor meeting wakes", 8, 2, 20),
     "floor_meetings_per_day": ("the meetings one floor may hold per day, called or scheduled", 2, 1, 24),
 }

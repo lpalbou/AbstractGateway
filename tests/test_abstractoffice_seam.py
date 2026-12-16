@@ -842,7 +842,8 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         "snapshot_max_bytes": (104_857_600, 1_048_576, 10_737_418_240),
         "brownout_min_failures": (3, 1, 1000), "brownout_min_failure_percent": (20, 1, 100),
         "brownout_retry_after_s": (30, 1, 86_400),
-        "floor_meeting_deadline_s": (1800, 60, 86_400), "floor_meeting_max_seats": (8, 2, 20),
+        # no deadline unless an administrator set one (a timeout exists only when a person set it; abstractoffice 9666a4d)
+        "floor_meeting_deadline_s": (0, 0, 86_400), "floor_meeting_max_seats": (8, 2, 20),
         "floor_meetings_per_day": (2, 1, 24),
     }
     assert {n: (d, lo, hi) for n, (_m, d, lo, hi) in OFFICE_SETTINGS.items()} == expected
@@ -871,13 +872,17 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
             assert r.status_code in (400, 422) and name in r.text, (name, r.text)
         ok = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.brownout_min_failure_percent": 50})
         assert ok.status_code == 200 and plane.admin_setting("brownout_min_failure_percent") == 50
-        for name, bad in (("floor_meeting_deadline_s", 59), ("floor_meeting_deadline_s", 86_401), ("floor_meeting_max_seats", 1),
+        for name, bad in (("floor_meeting_deadline_s", -1), ("floor_meeting_deadline_s", 86_401), ("floor_meeting_max_seats", 1),
                           ("floor_meeting_max_seats", 21), ("floor_meetings_per_day", 0), ("floor_meetings_per_day", 25)):
             r = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": bad})
             assert r.status_code in (400, 422) and name in r.text, (name, bad, r.text)
-        for name, value in (("floor_meeting_deadline_s", 60), ("floor_meeting_max_seats", 20), ("floor_meetings_per_day", 24)):
+        for name, value in (("floor_meeting_deadline_s", 60), ("floor_meeting_deadline_s", 0), ("floor_meeting_max_seats", 20),
+                            ("floor_meetings_per_day", 24)):
             ok = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": value})
             assert ok.status_code == 200 and plane.admin_setting(name) == value, (name, ok.text)
+        # The deadline row: 0 = no deadline, the default, and the row says so (the wording the admin route serves).
+        deadline_row = c.get("/api/gateway/admin/runtime-config", headers=HEADERS).json()["office"]["floor_meeting_deadline_s"]
+        assert (deadline_row["default"], deadline_row["min"]) == (0, 0) and "0 = no deadline" in deadline_row["meaning"], deadline_row
         unknown = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_coffee": 1})
         assert unknown.status_code in (400, 422) and "unknown setting" in unknown.text
         cleared = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": None})

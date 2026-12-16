@@ -183,6 +183,10 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # The person calls a meeting of the managers of a floor of the CALLER's own office (the room package's hub and
     # records; one turn per manager, counted in each room's budget).
     ("POST", "/api/gateway/office/floors/{floor}/meetings"),
+    # The person ends an open meeting of a floor of the CALLER's own office: closed with the positions that are in
+    # (the room package's record; a meeting with no deadline closes this way or when every position is in;
+    # abstractoffice `9666a4d`).
+    ("POST", "/api/gateway/office/floors/{floor}/meetings/{meeting}/end"),
     # The person sets, changes or removes the schedule of a floor's managers' meeting in the CALLER's own office: one
     # automation of the caller's own account (a schedule@2 trigger, its target the office's floor bundle), the old one
     # archived (abstractoffice `e67bd9d`).
@@ -1039,7 +1043,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The office's person-level writes added on 2026-12-14 (the room's look, asking that a question be explained,
-    calling a floor's managers' meeting, setting its schedule, answering a seat's waiting tool calls, marking a program's milestone, requesting a turn's review, naming or deleting a floor, restoring a closed room, asking for the result now):
+    calling a floor's managers' meeting, ending an open one, setting its schedule, answering a seat's waiting tool calls, marking a program's milestone, requesting a turn's review, naming or deleting a floor, restoring a closed room, asking for the result now):
     no admin policy row gates them, and the security middleware lets a signed-in non-admin account through to the
     route (here a stand-in answering 200 at the same paths; the room package's handler then acts on the caller's own
     room only, 404 for another account's)."""
@@ -1049,6 +1053,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
 
     routes = [("PUT", "/api/gateway/office/rooms/{room}/look"), ("POST", "/api/gateway/office/rooms/{room}/waiting/{message_id}/explain"),
               ("POST", "/api/gateway/office/floors/{floor}/meetings"), ("PUT", "/api/gateway/office/floors/{floor}/meeting-schedule"),
+              ("POST", "/api/gateway/office/floors/{floor}/meetings/{meeting}/end"),
               ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/calls/answer"),
               ("POST", "/api/gateway/office/programs/{program}/milestones"),
               ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/turns/{n}/review"),
@@ -1061,6 +1066,7 @@ def test_a_signed_in_person_passes_authorization_for_the_offices_person_level_wr
     stand_in.add_api_route("/gateway/office/rooms/{room}/look", lambda room: {"ok": True}, methods=["PUT"])
     stand_in.add_api_route("/gateway/office/rooms/{room}/waiting/{message_id}/explain", lambda room, message_id: {"ok": True}, methods=["POST"])
     stand_in.add_api_route("/gateway/office/floors/{floor}/meetings", lambda floor: {"ok": True}, methods=["POST"])
+    stand_in.add_api_route("/gateway/office/floors/{floor}/meetings/{meeting}/end", lambda floor, meeting: {"ok": True}, methods=["POST"])
     stand_in.add_api_route("/gateway/office/floors/{floor}/meeting-schedule", lambda floor: {"ok": True}, methods=["PUT"])
     stand_in.add_api_route("/gateway/office/rooms/{room}/seats/{seat}/calls/answer", lambda room, seat: {"ok": True}, methods=["POST"])
     stand_in.add_api_route("/gateway/office/programs/{program}/milestones", lambda program: {"ok": True}, methods=["POST"])
