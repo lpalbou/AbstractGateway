@@ -835,7 +835,8 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
 
     expected = {
         "max_rooms_per_account": (20, 1, 500), "max_room_creations_per_hour": (10, 1, 1000),
-        "max_room_budget_tokens": (20_000_000, 10_000, 1_000_000_000), "max_room_budget_turns": (1000, 1, 100_000),
+        # no ceiling unless an administrator set one: a room created with no budget has none (the owner's rule)
+        "max_room_budget_tokens": (0, 0, 1_000_000_000), "max_room_budget_turns": (0, 0, 100_000),
         "max_message_chars": (20_000, 1_000, 1_000_000), "max_material_chars": (200_000, 0, 10_000_000),
         "max_seat_turns_in_flight": (0, 0, 64), "snapshot_max_files": (5000, 10, 1_000_000),
         "snapshot_max_bytes": (104_857_600, 1_048_576, 10_737_418_240),
@@ -881,6 +882,19 @@ def test_office_settings_are_admin_settings_with_bounds_and_defaults(tmp_path: P
         assert unknown.status_code in (400, 422) and "unknown setting" in unknown.text
         cleared = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={"office.max_rooms_per_account": None})
         assert cleared.status_code == 200 and plane.admin_setting("max_rooms_per_account") == 20
+        # The two budget ceilings: 0 = no ceiling, the default and a value an administrator may store; the admin
+        # console's row (the `meaning` the admin route serves) says so in those words.
+        office_rows = c.get("/api/gateway/admin/runtime-config", headers=HEADERS).json()["office"]
+        for name, ceiling in (("max_room_budget_tokens", 10_000), ("max_room_budget_turns", 1)):
+            assert (office_rows[name]["value"], office_rows[name]["source"], office_rows[name]["min"]) == (0, "default", 0), office_rows[name]
+            assert "0 = no ceiling" in office_rows[name]["meaning"], office_rows[name]["meaning"]
+            set_one = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": ceiling})
+            assert set_one.status_code == 200 and plane.admin_setting(name) == ceiling, (name, set_one.text)
+            back = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": 0})
+            assert back.status_code == 200, (name, back.text)
+            assert plane.admin_setting(name) == 0, "0 is a value an administrator may store: no ceiling"
+            below = c.post("/api/gateway/admin/runtime-config", headers=HEADERS, json={f"office.{name}": -1})
+            assert below.status_code in (400, 422) and "nothing was saved" in below.text, (name, below.text)
 
 
 def test_an_upload_taking_an_office_bundle_id_in_any_spelling_or_case_is_refused(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

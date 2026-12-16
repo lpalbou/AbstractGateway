@@ -2208,8 +2208,10 @@ class RuntimeConfigError(ValueError):
 OFFICE_SETTINGS: Dict[str, Tuple[str, int, int, int]] = {
     "max_rooms_per_account": ("open rooms one account may hold at once", 20, 1, 500),
     "max_room_creations_per_hour": ("rooms one account may create per hour", 10, 1, 1000),
-    "max_room_budget_tokens": ("the largest token budget a room may be given", 20_000_000, 10_000, 1_000_000_000),
-    "max_room_budget_turns": ("the largest turn budget a room may be given", 1000, 1, 100_000),
+    # A limit exists only when a person set it: a room created with no budget has none unless one of these two is set,
+    # and then the ceiling stands in for the missing figure, said at creation (abstractoffice office-write-routes.md, 1).
+    "max_room_budget_tokens": ("the largest token budget a room may be given; 0 = no ceiling (the default: a room has no token limit unless a person set one)", 0, 0, 1_000_000_000),
+    "max_room_budget_turns": ("the largest turn budget a room may be given; 0 = no ceiling (the default: a room has no turn limit unless a person set one)", 0, 0, 100_000),
     "max_message_chars": ("the longest message the user may hand in", 20_000, 1_000, 1_000_000),
     "max_material_chars": ("the longest pasted material beside a message", 200_000, 0, 10_000_000),
     "max_seat_turns_in_flight": ("seat turns that may run or wait to be admitted at once per account (0: the plane's tick workers minus one; never above that)", 0, 0, 64),
