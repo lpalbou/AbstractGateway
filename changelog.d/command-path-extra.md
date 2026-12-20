@@ -17,7 +17,15 @@
   can do about a toolchain under /Users (install it into its own workspace folder, or the operator provides it outside
   /Users); the `line` says it when this gateway's own posture is that one and nothing is appended, and a seam package
   whose runs carry that posture in their own layer reads it through `GatewayPlane.command_sandbox()` (new) to show it
-  before a command fails one at a time. Tests (`tests/test_command_path_extra.py`): a command finds `node` through an
+  before a command fails one at a time. An office occurrence may mount these folders read-only
+  (`seam_api.workspace_outside_assigned_root`): a folder that is, by real path, one of the folders read at the boot,
+  listed in both `workspace_allowed_paths` and `workspace_read_only_paths` (the runtime's stamp makes that an `ro`
+  sandbox row; a read-only root outside the workspace that is not an allowed path reaches nothing), is admitted and
+  audited as `office_occurrence_mounts_admitted`; any other allowed folder or read-only mount stays refused, now with
+  the hint "(only the administrator's command_path_extra folders may be mounted read-only)"; the same folder allowed
+  without the read-only root, or mounted read & write, stays refused. A seat reads and runs a toolchain the
+  administrator provided, never writes to it (checked with a real sandboxed `cat` and a refused `touch`). Tests
+  (`tests/test_command_path_extra.py`): a command finds `node` through an
   appended folder holding a stand-in `node` (a real sandboxed command); the folder on `state()`, its line and the
   audit record; a relative, a missing, a data-folder and a 33rd folder refused; the posture refusal and the system
   folder it accepts; red with the append removed.

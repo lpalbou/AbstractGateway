@@ -228,3 +228,70 @@ def test_the_deny_everything_posture_refuses_a_folder_its_commands_cannot_read(h
     write_gateway_policy(host, {"posture": "any_except_denied"}, actor="person:admin")
     write_runtime_config(host, {"command_path_extra": [home]}, actor="admin")
     assert read_runtime_config(host)["command_path"]["value"] == [home]
+
+
+# ------------------------------------------------------------ an office occurrence mounts the folders read-only
+
+
+def test_an_office_occurrence_may_mount_a_path_extra_folder_read_only_and_a_confined_command_reads_it(host: Path, tmp_path: Path) -> None:
+    """The gateway refuses every office occurrence whose scope has a read-only mount or an allowed folder outside its
+    root (gateway-seam.md 4b), so a seat could never be given a toolchain folder to read. Admitted now: a folder that
+    is, by real path, one of the administrator's `command_path_extra` folders as read at the boot, listed in BOTH
+    `workspace_allowed_paths` and `workspace_read_only_paths` (the runtime's stamp gives an outside folder a row only
+    as an allowed path, `ro` when it is also a read-only root: a bare read-only mount outside the root reaches
+    nothing); another folder, or a mix, stays refused with the hint; the same folder allowed without the read-only
+    root, or mounted read & write, is refused as before; the admitted mounts are audited. Red with the admission
+    removed."""
+    import json
+
+    from abstractgateway import command_sandbox, seam_api
+    from abstractgateway.runtime_config import write_runtime_config
+
+    tools = tmp_path / "tools" / "bin"
+    tools.mkdir(parents=True)
+    (tools / "marker.txt").write_text("from the toolchain\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    definition = {"workspace_root": str(ws)}
+    base = {"workspace_root": str(ws), "workspace_access_mode": "workspace_or_allowed", "workspace_allowed_paths": [],
+            "_runtime": {"allowed_tools": ["read_file"]}}
+    hint = "only the administrator's command_path_extra folders may be mounted read-only"
+    # before the boot (no folder read yet): every read-only mount refused, as before, with the hint
+    def mounted(*folders: Path) -> dict:
+        return {**base, "workspace_allowed_paths": [str(f) for f in folders], "workspace_read_only_paths": [str(f) for f in folders]}
+
+    before = seam_api.workspace_outside_assigned_root(definition, mounted(tools))
+    assert before and hint in before, before
+    write_runtime_config(host, {"command_path_extra": [str(tools)]}, actor="admin")
+    command_sandbox.configure_at_boot()
+    assert seam_api.workspace_outside_assigned_root(definition, mounted(tools)) is None
+    for folders in ((other,), (tools, other)):
+        problem = seam_api.workspace_outside_assigned_root(definition, mounted(*folders))
+        assert problem and hint in problem and str(other) in problem, (folders, problem)
+    bare = seam_api.workspace_outside_assigned_root(definition, {**base, "workspace_read_only_paths": [str(other)]})
+    assert bare and "read-only mounts" in bare and hint in bare, bare
+    allowed_rw = seam_api.workspace_outside_assigned_root(definition, {**base, "workspace_allowed_paths": [str(tools)]})
+    assert allowed_rw and "may also reach" in allowed_rw and hint in allowed_rw, allowed_rw
+    rw = seam_api.workspace_outside_assigned_root(definition, {**mounted(tools), "workspace_writable_paths": [str(tools)]})
+    assert rw and "writable folders outside its root" in rw, rw
+    admitted = [json.loads(ln) for ln in (host / "audit_log.jsonl").read_text().splitlines() if ln.strip()]
+    admitted = [e for e in admitted if e.get("event") == "office_occurrence_mounts_admitted"]
+    assert len(admitted) == 1 and admitted[0]["mounts"] == [os.path.realpath(str(tools))], admitted
+    assert os.path.realpath(admitted[0]["workspace_root"]) == os.path.realpath(str(ws))
+    # the confined command reads a file in the mount (the folder lies under the temporary root, unreadable under this
+    # posture without the mount) and cannot write there
+    from abstractruntime.integrations.abstractcore.workspace_scoped_tools import WorkspaceScope, sandbox_stamp
+    from abstractcore.tools.common_tools import execute_command
+
+    stamp = sandbox_stamp(WorkspaceScope.from_input_data({k: v for k, v in mounted(tools).items() if k != "_runtime"}))
+    out = execute_command(command=f"cat {tools}/marker.txt", working_directory=str(ws), _sandbox=stamp)
+    if not out.get("success") and "sandbox" in str(out.get("error", "")).lower():
+        pytest.skip(f"no command sandbox on this host: {out.get('error')}")
+    assert out.get("success") and "from the toolchain" in str(out.get("stdout")), out
+    denied = execute_command(command=f"touch {tools}/written", working_directory=str(ws), _sandbox=stamp)
+    assert not denied.get("success") and not (tools / "written").exists(), denied
+    without = sandbox_stamp(WorkspaceScope.from_input_data({k: v for k, v in base.items() if k != "_runtime"}))
+    unread = execute_command(command=f"cat {tools}/marker.txt", working_directory=str(ws), _sandbox=without)
+    assert not unread.get("success") or "from the toolchain" not in str(unread.get("stdout")), unread

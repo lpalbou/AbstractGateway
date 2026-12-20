@@ -230,6 +230,15 @@ def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: A
     return out
 
 
+def path_extra_at_boot() -> "tuple[str, ...]":
+    """The `command_path_extra` folders as read at this process's boot (`configure_at_boot`; real paths, the
+    administrator's order): the ones on every command's PATH, and the only folders an office occurrence may mount
+    read-only (`seam_api.workspace_outside_assigned_root`). Empty before the boot, and frozen after it, like the
+    environment itself: a setting written since applies from the next start."""
+    with _LOCK:
+        return tuple(_path_extra)
+
+
 def _configured_environment() -> "tuple[Dict[str, str], list[str]]":
     """The base environment of every run's command as configured now, and the folders appended to its PATH
     (`run_command_environment` with the administrator's `command_env_allow` and `command_path_extra`)."""

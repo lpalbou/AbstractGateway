@@ -20,6 +20,7 @@ Neither hands over the host's `start_run`, the runtime, its stores or the runner
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
@@ -1001,7 +1002,12 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
     AbstractRuntime's own `WorkspaceScope.from_input_data`, the reader the file and command tools use, so the answer
     is about what the tools will do, not about the request that produced it. Exactly the assigned folder means: the
     root is `definition["workspace_root"]`; the access mode is `workspace_only`, or `workspace_or_allowed` with no
-    allowed folder but the root (`all_except_ignored` never); no read-only mount; no writable exception or built-in
+    allowed folder but the root (`all_except_ignored` never); no read-only mount, and no allowed folder but the root,
+    EXCEPT the administrator's `command_path_extra` folders, by real path, as read at this gateway's boot
+    (`command_sandbox.path_extra_at_boot`: the folders on every command's PATH), each listed in both
+    `workspace_allowed_paths` and `workspace_read_only_paths` (the runtime's stamp makes that an `ro` row: a toolchain
+    a seat reads and runs, never writes; the admitted mounts are audited as `office_occurrence_mounts_admitted`); no
+    writable exception or built-in
     allowance outside the root; the commands' home and temporary folder, when named, the gateway's own under
     `<plane>/sandbox/`; the assigned folder not reached through a link. Folders are compared by
     AbstractRuntime's `utils.workspace_paths.real_folder_inside` (links and `..` followed, identity on disk). Refused folders and the built-in denies
@@ -1036,10 +1042,29 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
 
     if scope.access_mode == "all_except_ignored":
         return "the occurrence's access mode is all_except_ignored (every folder except the refused ones)"
-    if scope.access_mode == "workspace_or_allowed" and outside(scope.allowed_paths):
-        return f"the occurrence may also reach {outside(scope.allowed_paths)}"
+    # The administrator's `command_path_extra` folders (as read at this boot) may be mounted read-only: the runtime's
+    # stamp gives a folder outside the root a sandbox row only when it is an allowed path, with mode `ro` when it is
+    # also a read-only root (`workspace_scoped_tools.sandbox_stamp`), so the folder stands in BOTH
+    # `workspace_allowed_paths` and `workspace_read_only_paths`; a toolchain the seat reads and runs, never writes.
+    from .command_sandbox import path_extra_at_boot
+
+    toolchains = {os.path.realpath(f) for f in path_extra_at_boot()}
+    read_only = {os.path.realpath(str(p)) for p in scope.read_only_paths}
+    hint = "only the administrator's command_path_extra folders may be mounted read-only"
+
+    def toolchain_mount(p: Any) -> bool:
+        real = os.path.realpath(str(p))
+        return real in toolchains and real in read_only
+
+    if scope.access_mode == "workspace_or_allowed":
+        beyond = [p for p in outside(scope.allowed_paths) if not toolchain_mount(p)]
+        if beyond:
+            return f"the occurrence may also reach {beyond} ({hint}, listed in workspace_allowed_paths and workspace_read_only_paths)"
+    admitted: List[str] = []
     if scope.read_only_paths:
-        return f"the occurrence has read-only mounts {list(scope.read_only_paths)}"
+        admitted = sorted(read_only)
+        if any(m not in toolchains for m in admitted):
+            return f"the occurrence has read-only mounts {list(scope.read_only_paths)} ({hint})"
     if outside(scope.writable_paths):
         return f"the occurrence has writable folders outside its root {outside(scope.writable_paths)}"
     if outside(scope.builtin_allow):
@@ -1071,6 +1096,8 @@ def workspace_outside_assigned_root(definition: Mapping[str, Any], input_data: M
         if (st.get("kinds") or {}).get("allowed_only", KIND_NONE) == KIND_NONE and st.get("unsandboxed_commands_allowed"):
             return ("commands are not confined on this gateway (" + str(st.get("line") or "unsandboxed") + "): a seat "
                     "that holds a command tool would reach every folder the gateway can")
+    if admitted:  # the check passed with the administrator's toolchain folders mounted read-only: on the record
+        _audit({"event": "office_occurrence_mounts_admitted", "workspace_root": str(scope.root), "mounts": admitted})
     return None
 
 

@@ -1375,6 +1375,11 @@ posture is that one and nothing is appended): such a run installs its toolchain
 into its own workspace folder (a venv made by `/usr/bin/python3`, `pip install`
 with the network allowed: the workspace row is readable and writable, and the
 profile denies no `process-exec`), or the operator provides it outside `/Users`.
+An office seat's occurrence may mount these folders read-only: each listed in
+both `workspace_allowed_paths` and `workspace_read_only_paths` (an `ro` sandbox
+row), the only folders outside its root its workspace check admits, by real path,
+as read at the boot; audited as `office_occurrence_mounts_admitted`. A seat reads
+and runs a toolchain the administrator provided and never writes to it.
 Listing `PATH` in `command_env_allow` keeps the gateway's `PATH` unchanged
 instead. The gateway sets this host policy once
 per process at boot (`command_sandbox.configure_at_boot`, from
