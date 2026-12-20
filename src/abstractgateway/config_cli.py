@@ -594,6 +594,9 @@ def _setting_row(cfg: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
     if key == "command_env_allow":
         row = cfg.get("command_env")
         return row if isinstance(row, dict) else None
+    if key == "command_path_extra":
+        row = cfg.get("command_path")
+        return row if isinstance(row, dict) else None
     row = cfg.get(key)
     return row if isinstance(row, dict) else None
 

@@ -1356,10 +1356,27 @@ folder (`/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`). The command's `PATH`
 is the gateway's own without the folders a confined command cannot read (user
 data such as `/Users`, the temporary folders, the home folder), so a program
 installed under a home folder (for example `node` through nvm,
-`~/.nvm/versions/node/.../bin`) is not found. No setting adds a folder to a
-confined command's `PATH` or makes a home folder readable to it; listing `PATH`
-in `command_env_allow` keeps the gateway's `PATH` unchanged, but folders under the
-home stay unreadable under "Deny everything, allow listed workspaces". The gateway sets this host policy once
+`~/.nvm/versions/node/.../bin`) is not found unless an administrator appends its
+folder: `abstractgateway config set command_path_extra
+"/Users/me/.nvm/versions/node/v22.0.0/bin"` or `POST
+/api/gateway/admin/runtime-config {"command_path_extra": ["/Users/me/.nvm/versions/node/v22.0.0/bin"]}`
+(absolute existing folders, at most 32, resolved to their real paths, never a
+gateway data folder; `null` clears). They are appended after the rebuild, in that
+order, once each, from the gateway's next start; `GET /admin/runtime-config` lists
+them under `command_path`, the command-sandbox state carries them as `path_extra`
+and its line ends with "· tools: <folders>", and the boot's audit record
+(`command_sandbox_configured`) names them. Under "Deny everything, allow listed
+workspaces" a confined command cannot read a folder under `/Users` (or the home
+folder) whatever its `PATH` says, so such a folder is refused at the write:
+"this posture cannot run a toolchain under /Users: switch the posture or install
+it under /opt/homebrew" (a system folder is accepted under either posture). The
+state says the same as `allowed_only_note` (and on its line, when this gateway's
+posture is that one and nothing is appended): such a run installs its toolchain
+into its own workspace folder (a venv made by `/usr/bin/python3`, `pip install`
+with the network allowed: the workspace row is readable and writable, and the
+profile denies no `process-exec`), or the operator provides it outside `/Users`.
+Listing `PATH` in `command_env_allow` keeps the gateway's `PATH` unchanged
+instead. The gateway sets this host policy once
 per process at boot (`command_sandbox.configure_at_boot`, from
 `start_gateway_runner`; AbstractCore's `configure_host`). From then on a
 spawning tool call that does not carry a run's sandbox is refused.

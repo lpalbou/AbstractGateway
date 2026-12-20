@@ -49,6 +49,17 @@ _LOCK = threading.Lock()
 _flag: bool = False
 _flag_source: Optional[str] = None
 _configured: Optional[Dict[str, Any]] = None
+#: The folders appended to every command's PATH, read ONCE at the boot (`command_path_extra`; empty before it).
+_path_extra: "tuple[str, ...]" = ()
+#: What a run confined under "Deny everything, allow listed workspaces" can do about a toolchain under /Users (HOME,
+#: the user-data roots): nothing through PATH, whatever PATH says. Said by `state()` as `allowed_only_note` always,
+#: and on its `line` when this gateway's own posture is that one and no folder is appended, so a surface that shows
+#: the line, or a seam package whose runs carry that posture, can say it before a command fails one at a time.
+ALLOWED_ONLY_TOOLCHAIN_NOTE = (
+    "toolchains under /Users are not reachable by a run under \"Deny everything, allow listed workspaces\", whatever "
+    "its PATH says: the run installs them into its own workspace folder (a venv made by /usr/bin/python3, `pip "
+    "install` with the network allowed), or the operator provides them outside /Users (/opt/homebrew)"
+)
 
 
 def set_unsandboxed_commands(allowed: bool, *, source: str) -> None:
@@ -60,11 +71,11 @@ def set_unsandboxed_commands(allowed: bool, *, source: str) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _flag, _flag_source, _configured
+    global _flag, _flag_source, _configured, _path_extra
     from abstractruntime.integrations.abstractcore.command_sandbox_host import reset_host_for_tests
 
     with _LOCK:
-        _flag, _flag_source, _configured = False, None, None
+        _flag, _flag_source, _configured, _path_extra = False, None, None, ()
     reset_host_for_tests()
 
 
@@ -156,30 +167,48 @@ def looks_like_a_secret(name: str, value: str = "") -> bool:
     return bool(re.search(r"[A-Za-z][A-Za-z0-9+.-]*://[^/@\s:]*:[^/@\s]+@", str(value or "")))
 
 
-def _rebuilt_path(path: str, source: Dict[str, str]) -> str:
-    """PATH without the folders a confined command cannot read (user data, mounted volumes, shared temp, HOME)."""
+def confined_unreadable(entry: str, *, home: Optional[str]) -> bool:
+    """True for a folder a confined command cannot read under "Deny everything, allow listed workspaces": one under
+    `_UNREADABLE_ROOTS` of this platform (user data, mounted volumes, shared temp) or under `home` (the gateway's HOME,
+    USERPROFILE on Windows). Compared by real path."""
     import sys
 
     roots = list(_UNREADABLE_ROOTS.get("darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else "", ()))
-    home = source.get("USERPROFILE" if _windows() else "HOME")
     if home:
         roots.append(home)
     real_roots = [os.path.realpath(r) for r in roots if r]
-
-    def unreadable(entry: str) -> bool:
-        real = os.path.realpath(entry)
-        return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in real_roots)
-
-    return os.pathsep.join(e for e in path.split(os.pathsep) if e and not unreadable(e))
+    real = os.path.realpath(entry)
+    return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in real_roots)
 
 
-def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: Any = ()) -> Dict[str, str]:
+def _rebuilt_path(path: str, source: Dict[str, str]) -> str:
+    """PATH without the folders a confined command cannot read (user data, mounted volumes, shared temp, HOME)."""
+    home = source.get("USERPROFILE" if _windows() else "HOME")
+    return os.pathsep.join(e for e in path.split(os.pathsep) if e and not confined_unreadable(e, home=home))
+
+
+def _appended_path(path: str, path_extra: Any) -> str:
+    """`path` with each folder of `path_extra` appended, in the administrator's order, once (a folder already on the
+    PATH, by text or by real path, is not repeated)."""
+    entries = [e for e in str(path).split(os.pathsep) if e]
+    for folder in path_extra:
+        text = str(folder)
+        if not text or text in entries or os.path.realpath(text) in {os.path.realpath(e) for e in entries}:
+            continue
+        entries.append(text)
+    return os.pathsep.join(entries)
+
+
+def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: Any = (), path_extra: Any = ()) -> Dict[str, str]:
     """THE environment a run's command starts from (every process-spawning tool of a run: the command tool, the shell
     session, local helpers, execute_python): only `COMMAND_ENV_BASE` and the names an administrator added
     (`extra`, the `command_env_allow` setting), never one of the gateway's own secrets. PATH is rebuilt without the
-    folders a confined command cannot read, unless the administrator listed `PATH` itself (then it is kept as is)."""
+    folders a confined command cannot read, unless the administrator listed `PATH` itself (then it is kept as is);
+    then the folders the administrator appended (`path_extra`, the `command_path_extra` setting: a toolchain
+    installed under a home folder, as node through nvm) are added at its end, in that order, once each."""
     env = dict(os.environ if source is None else source)
     extra = tuple(str(e) for e in (extra or ()))
+    appended = [str(p) for p in (path_extra or ()) if str(p)]
     out: Dict[str, str] = {}
     for name, value in env.items():
         if is_gateway_secret_name(name):
@@ -191,18 +220,31 @@ def run_command_environment(source: Optional[Dict[str, str]] = None, *, extra: A
         elif _matches(name, extra) and not looks_like_a_secret(name, value):
             out[name] = value  # through a prefix: never a name or value that looks like a secret
     for name in list(out):
-        if _norm(name) == "PATH" and not any(_norm(e) == "PATH" for e in extra):
-            out[name] = _rebuilt_path(out[name], env)
+        if _norm(name) == "PATH":
+            if not any(_norm(e) == "PATH" for e in extra):
+                out[name] = _rebuilt_path(out[name], env)
+            if appended:
+                out[name] = _appended_path(out[name], appended)
+    if appended and not any(_norm(n) == "PATH" for n in out):
+        out["PATH"] = _appended_path("", appended)  # a gateway started with no PATH at all: the toolchain alone
     return out
+
+
+def _configured_environment() -> "tuple[Dict[str, str], list[str]]":
+    """The base environment of every run's command as configured now, and the folders appended to its PATH
+    (`run_command_environment` with the administrator's `command_env_allow` and `command_path_extra`)."""
+    from .runtime_config import resolve_command_env_allow, resolve_command_path_extra
+    from .users import gateway_data_dir_from_env
+
+    data_dir = gateway_data_dir_from_env()
+    path_extra = resolve_command_path_extra(data_dir)
+    return run_command_environment(extra=resolve_command_env_allow(data_dir), path_extra=path_extra), path_extra
 
 
 def scrubbed_environment() -> Dict[str, str]:
     """The base environment of every run's command, as configured now (`run_command_environment` with the
-    administrator's `command_env_allow`)."""
-    from .runtime_config import resolve_command_env_allow
-    from .users import gateway_data_dir_from_env
-
-    return run_command_environment(extra=resolve_command_env_allow(gateway_data_dir_from_env()))
+    administrator's `command_env_allow` and `command_path_extra`)."""
+    return _configured_environment()[0]
 
 
 def _audit(entry: Dict[str, Any]) -> None:
@@ -225,14 +267,15 @@ def configure_at_boot() -> Dict[str, Any]:
     """Configure the core's host policy once for this process and audit it. A second call is a
     no-op that returns the first record with ``first: false`` (the env is frozen at the first boot
     of the process)."""
-    global _configured
+    global _configured, _path_extra
     from abstractruntime.integrations.abstractcore.command_sandbox_host import configure_host
 
     with _LOCK:
         if _configured is not None:
             return {**_configured, "first": False}
-        env = scrubbed_environment()
+        env, path_extra = _configured_environment()
         configure_host(env=env, unsandboxed_commands_allowed=_flag)
+        _path_extra = tuple(path_extra)  # read once, here: the setting applies from the next start
         st = _state_locked()
         record = {
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -244,6 +287,7 @@ def configure_at_boot() -> Dict[str, Any]:
             "line": st["line"],
             "unsandboxed_commands_allowed": _flag,
             "env_keys": len(env),
+            "path_extra": list(path_extra),
         }
         _configured = record
     _audit(record)
@@ -297,6 +341,10 @@ def _state_locked() -> Dict[str, Any]:
         )
     if kind == "windows-restricted-token":
         sentence += _unprotected_clause()
+    if _path_extra:  # the folders appended to every command's PATH at this boot (`command_path_extra`)
+        line += " · tools: " + ", ".join(_path_extra)
+    elif _gateway_posture() == "allowed_only":
+        line += " · " + ALLOWED_ONLY_TOOLCHAIN_NOTE
     return {
         "state": state,
         "kind": kind,
@@ -308,7 +356,21 @@ def _state_locked() -> Dict[str, Any]:
         "flag": FLAG,
         # A run whose commands get no network (`_runtime.command_network: "none"`): who can deny it here.
         "network_gate": network_gate(),
+        # The folders appended to a command's PATH after the rebuild, as read at this boot (`command_path_extra`).
+        "path_extra": list(_path_extra),
+        # What a run under "Deny everything, allow listed workspaces" can do about a toolchain under /Users.
+        "allowed_only_note": ALLOWED_ONLY_TOOLCHAIN_NOTE,
     }
+
+
+def _gateway_posture() -> str:
+    """This gateway's own stored workspace posture (`allowed_only` | `any_except_denied`; the default when nothing
+    is stored). A run may carry another posture in its own layer (an account's, a seam package's)."""
+    from .runtime_config import _read_store
+    from .users import gateway_data_dir_from_env
+    from .workspace_policy import _stored_gateway
+
+    return str(_stored_gateway(_read_store(gateway_data_dir_from_env()))["posture"])
 
 
 def _unprotected_clause() -> str:
@@ -337,7 +399,8 @@ def _one_posture(allow_list: bool, allowed: bool) -> str:
 def state() -> Dict[str, Any]:
     """The host's command-sandbox state for the console Security/Tools surfaces and the TUI:
     ``{state: sandboxed|partial|unsandboxed|refused, kind, line, sentence, unsandboxed_commands_allowed,
-    configured, flag, network_gate: {posture: kind | "none"}}`` — ``line`` is shown verbatim, ``sentence`` is its tooltip."""
+    configured, flag, network_gate: {posture: kind | "none"}, path_extra: [folder, ...]}`` — ``line`` is shown
+    verbatim (with " · tools: <folders>" when `command_path_extra` is set), ``sentence`` is its tooltip."""
     with _LOCK:
         return _state_locked()
 

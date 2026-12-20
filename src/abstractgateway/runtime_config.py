@@ -2043,6 +2043,7 @@ def read_runtime_config(
         # AbstractOffice's ceilings ({name: {key, value, source, default, min, max, meaning}}), written as "office.<name>".
         "office": _office_payload(stored),
         "command_env": _command_env_payload(stored),
+        "command_path": _command_path_payload(stored),
         MODEL_IDLE_UNLOAD_KEY: _model_idle_unload_payload(data_dir, stored, launch),
         KEEP_AWAKE_KEY: _keep_awake_payload(data_dir, stored, launch),
         "allow_engine_install": _allow_engine_install_payload(stored),
@@ -2314,8 +2315,91 @@ def _command_env_payload(stored: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+#: Folders appended to every run's command PATH after the rebuild (`command_sandbox.run_command_environment`): a
+#: toolchain installed under a home folder (node through nvm) on a gateway whose posture lets its commands read
+#: there. Absolute existing folders, real paths, the administrator's order, never a gateway data folder, at most
+#: COMMAND_PATH_EXTRA_MAX. Read at the gateway's start.
+COMMAND_PATH_EXTRA_KEY = "command_path_extra"
+COMMAND_PATH_EXTRA_MAX = 32
+#: Under "Deny everything, allow listed workspaces" a confined command cannot read a folder under /Users (HOME, the
+#: user-data roots): appending it would name a program the command can never start. Refused at the write.
+COMMAND_PATH_POSTURE_REFUSAL = ("this posture cannot run a toolchain under /Users: switch the posture or install it "
+                                "under /opt/homebrew")
+
+
+def parse_command_path_extra(raw: Any, *, data_dir: Path) -> List[str]:
+    """`command_path_extra`: a list of absolute existing folders (a string splits on the platform's PATH separator),
+    each resolved to its real path, none inside the gateway's data folder, at most COMMAND_PATH_EXTRA_MAX, no repeat
+    (ValueError with a sentence otherwise)."""
+    if isinstance(raw, str):
+        raw = [p for p in raw.split(os.pathsep) if p.strip()]
+    if not isinstance(raw, list):
+        raise ValueError(f"{COMMAND_PATH_EXTRA_KEY} must be a list of folders, not {raw!r}")
+    if len(raw) > COMMAND_PATH_EXTRA_MAX:
+        raise ValueError(f"{COMMAND_PATH_EXTRA_KEY} holds at most {COMMAND_PATH_EXTRA_MAX} folders")
+    data_real = os.path.realpath(str(data_dir))
+    out: List[str] = []
+    for entry in raw:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError(f"{COMMAND_PATH_EXTRA_KEY}: each entry is an absolute folder path, not {entry!r}")
+        text = entry.strip()
+        if not os.path.isabs(text):
+            raise ValueError(f"{COMMAND_PATH_EXTRA_KEY}: {text!r} is not an absolute path")
+        if not os.path.isdir(text):
+            raise ValueError(f"{COMMAND_PATH_EXTRA_KEY}: {text!r} is not an existing folder on this host")
+        real = os.path.realpath(text)
+        if real == data_real or real.startswith(data_real.rstrip(os.sep) + os.sep):
+            raise ValueError(f"{COMMAND_PATH_EXTRA_KEY}: {text!r} is inside the gateway's data folder")
+        if real not in out:
+            out.append(real)
+    return out
+
+
+def _command_path_refused_by_posture(stored: Dict[str, Any], folders: List[str]) -> Optional[str]:
+    """The first folder of `folders` a confined command cannot read under the gateway's stored workspace posture
+    "Deny everything, allow listed workspaces" (`allowed_only`), None under the other posture or when every folder
+    is readable there (a system folder such as /opt/homebrew/bin)."""
+    from .command_sandbox import confined_unreadable
+    from .workspace_policy import _stored_gateway
+
+    if _stored_gateway(stored)["posture"] != "allowed_only":
+        return None
+    home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME")
+    for folder in folders:
+        if confined_unreadable(folder, home=home):
+            return folder
+    return None
+
+
+def resolve_command_path_extra(data_dir: Path) -> List[str]:
+    """The stored folders, each re-checked (a folder removed since the write is left out)."""
+    raw = _read_store(Path(data_dir)).get(COMMAND_PATH_EXTRA_KEY)
+    out: List[str] = []
+    for entry in raw if isinstance(raw, list) else []:
+        try:
+            out.extend(f for f in parse_command_path_extra([entry], data_dir=data_dir) if f not in out)
+        except ValueError:
+            continue
+    return out
+
+
+def _command_path_payload(stored: Dict[str, Any]) -> Dict[str, Any]:
+    raw = stored.get(COMMAND_PATH_EXTRA_KEY)
+    return {
+        "key": COMMAND_PATH_EXTRA_KEY,
+        "value": [e for e in (raw if isinstance(raw, list) else [])],
+        "max": COMMAND_PATH_EXTRA_MAX,
+        "meaning": ("folders appended, in this order, to a run's command PATH after the folders a confined command "
+                    "cannot read (user data, the home folder) are dropped from it: a toolchain installed under a home "
+                    "folder, such as node through nvm; absolute existing folders, never a gateway data folder; refused "
+                    "under \"Deny everything, allow listed workspaces\" for a folder that posture cannot read; null clears"),
+        "applies": "from the gateway's next start (restart to apply)",
+    }
+
+
 _WRITE_KEYS = frozenset({
     COMMAND_ENV_ALLOW_KEY,
+    COMMAND_PATH_EXTRA_KEY,
     "process_manager", "backlog_exec_runner", "desktop_tray", "triage_repo_root", "executor", "operator_email", "stop_kill_switch_s",
     "allow_engine_install", "apps", "agents", "skills", "workspace_builtin_deny", MODEL_IDLE_UNLOAD_KEY,
     KEEP_AWAKE_KEY,
@@ -2480,6 +2564,22 @@ def write_runtime_config(
             except ValueError as exc:
                 raise RuntimeConfigError(f"{exc}; nothing was saved")
             applied[COMMAND_ENV_ALLOW_KEY] = stored[COMMAND_ENV_ALLOW_KEY]
+
+    if COMMAND_PATH_EXTRA_KEY in changes:
+        raw_p = changes[COMMAND_PATH_EXTRA_KEY]
+        if raw_p is None or (isinstance(raw_p, (str, list)) and not raw_p):
+            stored.pop(COMMAND_PATH_EXTRA_KEY, None)  # clear = the rebuilt PATH alone
+            applied[COMMAND_PATH_EXTRA_KEY] = None
+        else:
+            try:
+                folders = parse_command_path_extra(raw_p, data_dir=data_dir)
+            except ValueError as exc:
+                raise RuntimeConfigError(f"{exc}; nothing was saved")
+            refused = _command_path_refused_by_posture(stored, folders)
+            if refused is not None:
+                raise RuntimeConfigError(f"{COMMAND_PATH_EXTRA_KEY} {refused!r}: {COMMAND_PATH_POSTURE_REFUSAL}; nothing was saved")
+            stored[COMMAND_PATH_EXTRA_KEY] = folders
+            applied[COMMAND_PATH_EXTRA_KEY] = folders
 
     if MODEL_IDLE_UNLOAD_KEY in changes:
         raw_m = changes[MODEL_IDLE_UNLOAD_KEY]

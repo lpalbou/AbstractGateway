@@ -176,6 +176,18 @@ class GatewayPlane:
         except Exception as exc:  # noqa: BLE001
             raise _mapped(exc) from None
 
+    def command_sandbox(self) -> Dict[str, Any]:
+        """The host's command-sandbox state (`command_sandbox.state()`, the same dict the console's Security and Tools
+        surfaces show): `{state, kind, kinds, line, sentence, unsandboxed_commands_allowed, configured, flag,
+        network_gate, path_extra, allowed_only_note}`. `path_extra` is the folders the administrator appended to every
+        command's PATH at this boot (`command_path_extra`); `allowed_only_note` says what a run confined under "Deny
+        everything, allow listed workspaces" can do about a toolchain under /Users (nothing through PATH), for a seam
+        package whose runs carry that posture to show before a command fails. Process-wide, no tenancy: no folder of
+        anyone's is named but the administrator's appended ones."""
+        from .command_sandbox import state as sandbox_state
+
+        return sandbox_state()
+
     def is_paused(self) -> bool:
         """True while the gateway's execution is paused (the tray's or the console's Pause; `host_control`, process-wide,
         persisted across a restart). While it is true the runner ticks no run, so a seam package's own fixed code must

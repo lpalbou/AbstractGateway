@@ -1423,7 +1423,13 @@ confined command cannot read), `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
 other names on purpose: `abstractgateway config set command_env_allow
 "GITHUB_TOKEN NPM_CONFIG_*"` (exact names, or prefixes ending with `*`; `PATH`
 keeps the gateway's `PATH` as it is), read at the gateway's next start. The
-gateway's own secrets are refused.
+gateway's own secrets are refused. A toolchain installed under a home folder
+(`node` through nvm) is appended to the rebuilt `PATH` with `abstractgateway
+config set command_path_extra "/Users/me/.nvm/versions/node/v22.0.0/bin"`
+(absolute existing folders, at most 32, never a gateway data folder; read at the
+next start; `GET /api/gateway/admin/runtime-config` lists them as `command_path`);
+under "Deny everything, allow listed workspaces" a folder that posture cannot read
+is refused at the write (`docs/security.md`, "Commands").
 
 A run cannot use a folder inside the gateway's data folder as its
 `workspace_root`, except the conversation folder the gateway made for the same
