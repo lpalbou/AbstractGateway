@@ -302,3 +302,67 @@ def test_a_try_run_may_have_the_loopback_only(office, listener) -> None:
     text = out["stdout_preview"]
     assert "LOOPBACK OK LOOPBACK-SERVICE-REACHED" in text and f"OUTSIDE ERR {errno.EPERM}" in text, out
     assert out["sandbox"]["network"] == "loopback" and "network: loopback" in out.get("rendered", "network: loopback")
+
+
+@pytest.mark.parametrize("mode", ["loopback", "none"])
+def test_an_automations_sub_run_keeps_the_seats_command_network(office, listener, mode) -> None:
+    """A seat's automation target carries `_runtime.command_network` and its turn runs the commands in a SUB-run (the
+    agent's run below the seat flow's). The value must reach that run's command sandbox: up to AbstractRuntime
+    88083ad1 only "none" crossed the hop (host_values.py:93-96 popped anything else), so a "loopback" seat's commands
+    ran with the network OPEN on a real gateway (a connect to 192.0.2.1 timed out instead of EPERM; the header said
+    "Sandbox: macOS sandbox-exec" with no network). Here: an automation of the stub's `turn_try` flow (start -> a
+    subflow running the tool calls), run now; the SUB-run's `_runtime.command_network` is the seat's, the command's
+    header says "network: <mode>", the outside is EPERM at once, and loopback passes under "loopback" and fails under
+    "none". Red with the hop's old rule put back."""
+    import errno
+    import sys
+
+    from automations_fixtures import HEADERS, wait_until
+
+    from abstractgateway import command_sandbox
+    from abstractgateway.service import get_gateway_service
+
+    gate = command_sandbox.state()["network_gate"]
+    if gate["allowed_only"] == "none":
+        pytest.skip("this host's sandbox cannot deny the network (such runs' commands are refused instead)")
+    import abstractoffice.gateway as stub  # the stub office of the fixture: its resolver passes the occurrence through
+
+    c, _other = office
+    stub.RESOLVER["fn"] = lambda definition, data: data
+    cmd = f'"{sys.executable}" -I net.py'
+    calls = [{"name": "execute_command", "arguments": {"command": cmd, "timeout": 60}}]
+    # no workspace_root: the gateway assigns the automation its own folder; the probe is laid there before the run
+    r = c.post("/api/gateway/automations", headers=HEADERS, json={
+        "request_id": f"seat-{mode}", "title": f"seat {mode}",
+        "target": {"bundle_ref": "office-stub@1.0.0", "flow_id": "turn_try",
+                   "input_data": {"tool_calls": calls,
+                                  "workspace": {"posture": "allowed_only", "default_mode": "rw", "folders": []},
+                                  "_runtime": {"command_network": mode, "allowed_tools": ["execute_command"]}}},
+        "trigger": {"source_id": "manual", "source_version": 1, "config": {}}})
+    assert r.status_code == 200, r.text
+    aid = r.json()["automation_id"]
+    got = c.get(f"/api/gateway/automations/{aid}", headers=HEADERS).json()
+    folder = Path(got["definition"]["workspace_root"])
+    folder.mkdir(parents=True, exist_ok=True)
+    _net_probe(folder, listener)
+    assert got["definition"]["target"]["input_data"]["_runtime"]["command_network"] == mode
+    r = c.post(f"/api/gateway/automations/{aid}/commands", headers=HEADERS, json={"command_id": f"now-{mode}", "type": "automation.run_now"})
+    assert r.status_code == 200, r.text
+    occ = wait_until(lambda: (lambda rows: rows[0] if rows and rows[0]["status"] in ("completed", "failed") else None)(
+        c.get(f"/api/gateway/automations/{aid}/occurrences", headers=HEADERS).json()["items"]), timeout_s=60)
+    store = get_gateway_service().host.run_store
+    root = store.load(occ["run_id"])
+    assert root is not None, f"occurrence row {occ!r}"
+    children = list(store.list_children(parent_run_id=occ["run_id"]))
+    assert children, f"the turn ran its commands in a sub-run: root {root.status} output {root.output!r} error {root.error!r}"
+    sub = children[0]
+    assert (sub.vars.get("_runtime") or {}).get("command_network") == mode, sub.vars.get("_runtime")
+    assert root.status.value == "completed", (root.status, root.error, root.output)
+    out = _result(sub)["output"]
+    text = out["stdout_preview"]
+    assert out["sandbox"]["network"] == mode and f"network: {mode}" in out["rendered"], out
+    assert f"OUTSIDE ERR {errno.EPERM}" in text, text
+    if mode == "loopback":
+        assert "LOOPBACK OK LOOPBACK-SERVICE-REACHED" in text, text
+    else:
+        assert f"LOOPBACK ERR {errno.EPERM}" in text and "LOOPBACK-SERVICE-REACHED" not in text, text
