@@ -453,11 +453,14 @@ class GatewayPlane:
         max_tokens, budget_pct, current_iteration, max_iterations, warn_tokens_pct}]}`, the run first, then its sub-runs
         (at most 50), only runs that made a model call or carry a token count. `estimated_used` is the agent loop's own
         estimate of the context it sends (`_limits.estimated_tokens_used`); `context_window` is the model's window as
-        AbstractCore's registry knows it (`lookup_registry_model_capabilities(model)["max_tokens"]`), null for a model
-        the registry does not know (never a guessed default); `provider`/`model` are those of the run's latest model
-        call. `budget_pct` is against the run's own input budget when one is set. 404 `run_not_found` for any other run."""
+        AbstractCore's registry knows it, read through the runtime's discovery seam
+        (`abstractruntime.integrations.abstractcore.lookup_registry_model_capabilities(model)["max_tokens"]`, the read
+        `AbstractCoreDiscoveryFacade.lookup_registry_model_capabilities` is; it needs no runtime client, and a plane
+        whose runtime has no AbstractCore LLM client has no facade to bind), null for a model the registry does not
+        know (never a guessed default); `provider`/`model` are those of the run's latest model call. `budget_pct` is
+        against the run's own input budget when one is set. 404 `run_not_found` for any other run."""
         self._require_office_run(str(run_id))
-        from abstractcore.architectures.detection import lookup_registry_model_capabilities
+        from abstractruntime.integrations.abstractcore import lookup_registry_model_capabilities
 
         store = self._service.host.run_store
         ledger = self._service.host.ledger_store
