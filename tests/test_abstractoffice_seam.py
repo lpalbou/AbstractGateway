@@ -1119,3 +1119,22 @@ def test_a_scheduled_office_automation_reaches_the_resolver_and_serves_its_sched
         wait_until(lambda: person.get_automation(aid)["summary"].get("next_run_at") not in (None, first_next), timeout_s=15)
         person.archive_automation(aid, command_id="remove-1")
         wait_until(lambda: person.get_automation(aid)["summary"].get("status") == "archived", timeout_s=15)
+
+
+# --- the stub leaves no trace --------------------------------------------------------------------
+
+
+def test_the_stub_package_does_not_outlive_its_test_in_the_trigger_registry() -> None:
+    """The runtime discovers its trigger sources once per process. The tests above ran gateways with the stub package
+    in place of `abstractoffice` (no `abstractoffice.source`): the real office's `office.hub@1` was recorded
+    unavailable then. That record ends with the test that made it (conftest `_abstractoffice_only_when_asked`
+    forgets the discovery at each test's end); here, after them, the real package's source is available again. Red
+    with the reset removed: `office.hub` listed unavailable, "ModuleNotFoundError: No module named
+    'abstractoffice.source'" (and test_r16w1_calendar_schedule::test_trigger_sources_list_schedule_v2 reads an item
+    without a version)."""
+    pytest.importorskip("abstractoffice.source", reason="the real abstractoffice is not installed")
+    from abstractruntime.triggers.registry import trigger_sources
+
+    hub = [s for s in trigger_sources() if (s.get("descriptor") or {}).get("id") == "office.hub" or s.get("name") == "office.hub"]
+    assert hub, "the real office declares the trigger source office.hub"
+    assert hub[0]["available"], f"office.hub is available after the stub tests: {hub[0]}"

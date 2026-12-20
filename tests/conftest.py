@@ -1188,9 +1188,18 @@ def _abstractoffice_only_when_asked(request, monkeypatch):
     the test says so (@pytest.mark.office_installed), or brings its own stand-in (tests/office_seam_stub.py, which
     replaces the module itself). Its routes stay mounted where the app was imported with it (the route contracts walk
     them), but its tools, workflows, resolver and per-plane start are not, so a test's gateway builds the same
-    runtimes as on an install without it (the owner runs the suite with the office installed)."""
+    runtimes as on an install without it (the owner runs the suite with the office installed).
+
+    The runtime's trigger-source registry is discovered ONCE per process from the entry points: a test that put the
+    stub package (office_seam_stub.py) in place of `abstractoffice` while a gateway discovered it leaves `office.hub`
+    recorded unavailable (its `abstractoffice.source` did not exist then), and every later gateway of the process
+    lists that row without a version (test_r16w1_calendar_schedule::test_trigger_sources_list_schedule_v2 went red
+    in the full suite, green alone). What a test discovered under its own office arrangement is forgotten with it."""
+    from abstractruntime.triggers.registry import reset_trigger_registry
+
     if request.node.get_closest_marker("office_installed") is not None:
         yield
+        reset_trigger_registry()
         return
     import sys
 
@@ -1200,6 +1209,7 @@ def _abstractoffice_only_when_asked(request, monkeypatch):
     abstractoffice_seam._reset_for_tests()
     yield
     abstractoffice_seam._reset_for_tests()
+    reset_trigger_registry()
 
 
 @pytest.fixture(autouse=True)
