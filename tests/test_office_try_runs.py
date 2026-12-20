@@ -276,3 +276,29 @@ def test_an_automation_target_may_carry_command_network_and_the_state_names_the_
     got = c.get(f"/api/gateway/automations/{r.json()['automation_id']}", headers=HEADERS).json()
     runtime_ns = got["definition"]["target"]["input_data"]["_runtime"]
     assert runtime_ns.get("command_network") == "none" and "agora_agent" not in runtime_ns, runtime_ns
+
+
+def test_a_try_run_may_have_the_loopback_only(office, listener) -> None:
+    """`network="loopback"`: the command reaches this host's loopback (a service of the host, its own server) and
+    nothing outside; the run's `_runtime.command_network` is "loopback" and the result's sandbox says so. Red with the
+    value mapped to "none" (loopback refused) or passed as open (the outside reached, or not refused at once)."""
+    import errno
+    import sys
+
+    from abstractgateway import command_sandbox
+
+    gate = command_sandbox.state()["network_gate"]
+    if gate["allowed_only"] == "none":
+        pytest.skip("this host's sandbox cannot deny the network (its try runs' commands are refused instead)")
+    person = _person()
+    folder = person.try_folder("try-loop")
+    _net_probe(folder, listener)
+    cmd = f'"{sys.executable}" -I net.py'
+    calls = [{"name": "execute_command", "arguments": {"command": cmd, "timeout": 60}}]
+    loop = _finished(_in_worker(lambda: person.start_try_run(
+        bundle_ref="office-stub@1.0.0", flow_id="try", session_id="try-loop", input_data={"tool_calls": calls}, network="loopback"))["run_id"])
+    assert (loop.vars.get("_runtime") or {}).get("command_network") == "loopback"
+    out = _result(loop)["output"]
+    text = out["stdout_preview"]
+    assert "LOOPBACK OK LOOPBACK-SERVICE-REACHED" in text and f"OUTSIDE ERR {errno.EPERM}" in text, out
+    assert out["sandbox"]["network"] == "loopback" and "network: loopback" in out.get("rendered", "network: loopback")

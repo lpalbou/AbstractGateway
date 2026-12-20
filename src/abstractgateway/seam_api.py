@@ -734,7 +734,7 @@ class RequestPlane(GatewayPlane):
         return path
 
     def start_try_run(self, *, bundle_ref: str, flow_id: str, session_id: str, input_data: Mapping[str, Any],
-                      network: bool = False) -> Dict[str, Any]:
+                      network: Any = False) -> Dict[str, Any]:
         """One command the person typed, as one run of the CALLER's own account: `POST /runs/start` itself, with every
         check that route applies, for `bundle_ref` (`id@version`), which must be one of the office's own bundles (404
         `bundle_not_found` otherwise), in the session's folder (`try_folder`, which must exist and not be a link),
@@ -744,8 +744,11 @@ class RequestPlane(GatewayPlane):
         person typing the command is its approval, written as the session's own tool policy
         (`PUT /sessions/{id}/tool-policy`: approve `execute_command` only, clamped to the caller's authorized tools;
         403 `command_tool_not_allowed` when the account may not run commands). The command gets no network
-        (`_runtime.command_network: "none"`, refused where this host's sandbox cannot deny it) unless `network is True`:
-        the person's grant for that room, passed by the package. Answers `{run_id}`; the output is the run's own record
+        (`_runtime.command_network: "none"`, refused where this host's sandbox cannot deny it) unless `network is True`
+        (the person's grant for that room, passed by the package: the network open) or `network == "loopback"` (this
+        host's loopback only, `_runtime.command_network: "loopback"`: a command binds a port on 127.0.0.1 and connects
+        to it, a test suite starting its own server; nothing outside; AbstractCore's third mode). Any other value is
+        "none". Answers `{run_id}`; the output is the run's own record
         (`GET /runs/{run_id}`). Blocking: call it from a sync route or a worker thread of the request."""
         from .routes.gateway import StartRunRequest, start_run
 
@@ -765,7 +768,9 @@ class RequestPlane(GatewayPlane):
         runtime_ns = dict(data.get("_runtime") or {}) if isinstance(data.get("_runtime"), Mapping) else {}
         runtime_ns["allowed_tools"] = ["execute_command"]
         runtime_ns.pop("command_network", None)
-        if network is not True:
+        if network == "loopback":
+            runtime_ns["command_network"] = "loopback"
+        elif network is not True:
             runtime_ns["command_network"] = "none"
         data["_runtime"] = runtime_ns
         problem = workspace_outside_assigned_root({"workspace_root": str(folder)}, {

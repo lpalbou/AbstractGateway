@@ -311,7 +311,8 @@ def _kinds() -> Dict[str, str]:
 
 def network_gate() -> Dict[str, str]:
     """For each posture, the kind that can deny a run's commands the network on this host (a run whose
-    `_runtime.command_network` is "none"), else "none": such a run's commands are then refused."""
+    `_runtime.command_network` is "none", or "loopback": this host's loopback addresses only, AbstractCore's third
+    mode), else "none": such a run's commands are then refused."""
     from abstractruntime.integrations.abstractcore.command_sandbox_host import host_network_gate
 
     return {"allowed_only": host_network_gate("allowed_only"), "any_except_denied": host_network_gate("any_except_denied")}
