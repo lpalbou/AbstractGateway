@@ -169,6 +169,11 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # replacing the former, `[]` withdrawing the grant; `Room.reading` is the room package's own record, and the
     # reader that fetches a page under that list is the office's own; nothing of the gateway's changes.
     ("PUT", "/api/gateway/office/rooms/{room}/reading"),
+    # The person has every granted page the CALLER's own room has kept read again (room package web-reading.md
+    # section 8, the row named the gateway's there): the office's own "read again" pass through its fetch seam under
+    # the room's grant, the differences to the room's seats as one note, one log entry `room.read_again`; nothing of
+    # the gateway's changes.
+    ("POST", "/api/gateway/office/rooms/{room}/reading/again"),
     # The person switches one seat of the CALLER's own room off or on: that seat's automation paused or resumed
     # through the seam, as the room's switch does for all of them.
     ("PUT", "/api/gateway/office/rooms/{room}/seats/{seat}/power"),
@@ -1112,6 +1117,31 @@ def test_a_signed_in_person_passes_authorization_for_the_rooms_reading_grant(
         r = client.request(method, _concrete(path), headers=headers, json={"sites": ["example.org"]})
         assert r.status_code == 200, (r.status_code, r.text)
         assert client.request(method, _concrete(path), json={"sites": ["example.org"]}).status_code == 401
+
+
+def test_a_signed_in_person_passes_authorization_for_reading_the_rooms_pages_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`POST /office/rooms/{room}/reading/again` (room package web-reading.md section 8, the row named the gateway's
+    there): the person has every granted page the CALLER's own room has kept read again by the office's own pass. No
+    admin policy row gates it; a signed-in non-admin account reaches the route (a stand-in answering 200 at the same
+    path; the room package's handler then acts on the caller's own room only, 404 for another account's); without a
+    credential the middleware refuses it, as every write."""
+    from fastapi import APIRouter
+
+    from abstractgateway.security.authorization import gateway_route_authorization_requirement
+
+    method, path = "POST", "/api/gateway/office/rooms/{room}/reading/again"
+    assert (method, path) in USER_LEVEL_WRITES
+    assert gateway_route_authorization_requirement(_concrete(path), method) is None
+    stand_in = APIRouter()
+    stand_in.add_api_route("/gateway/office/rooms/{room}/reading/again", lambda room: {"ok": True}, methods=["POST"])
+    with _client(tmp_path, monkeypatch) as client:
+        client.app.include_router(stand_in, prefix="/api")
+        headers = _non_admin_bearer(client)
+        r = client.request(method, _concrete(path), headers=headers, json={})
+        assert r.status_code == 200, (r.status_code, r.text)
+        assert client.request(method, _concrete(path), json={}).status_code == 401
 
 
 OFFICE_PREFIX = "/api/gateway/office"  # where abstractoffice_seam.office_router mounts the office's router and write_router
