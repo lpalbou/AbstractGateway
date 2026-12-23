@@ -209,6 +209,15 @@ USER_LEVEL_WRITES: set[tuple[str, str]] = {
     # on a frozen joint copy (abstractoffice `dad57e8`, collaboration-between-rooms.md 6b; the office of the caller's
     # own plane, `_office_for`).
     ("POST", "/api/gateway/office/programs/{program}/milestones"),
+    # The consulting stay (abstractoffice `1e8e114`, collaboration-between-rooms.md 6d), the person's three acts on a
+    # program of the CALLER's own office: propose a stay (`{borrower, lender, role, task, why?}`: a seat of the lending
+    # room lent to the borrowing room for one task, the lender's representative deciding), start an agreed stay (only
+    # the person's click starts one the representatives agreed), and end an open stay (`{reason?}`). The checks (both
+    # rooms in the program, the task, the seat, one stay per seat, the daily caps) and the record `stays` are the room
+    # package's own (stays.py); nothing of the gateway's changes.
+    ("POST", "/api/gateway/office/programs/{program}/stays"),
+    ("POST", "/api/gateway/office/programs/{program}/stays/{stay}/start"),
+    ("POST", "/api/gateway/office/programs/{program}/stays/{stay}/end"),
     # The person requests a review from one turn's screen of the CALLER's own hands-on room: a snapshot of the seat's
     # folder laid as a frozen copy for one or two reviewers (abstractoffice `3e7a10e`, room-reads.md 4d).
     ("POST", "/api/gateway/office/rooms/{room}/seats/{seat}/turns/{n}/review"),
@@ -1142,6 +1151,38 @@ def test_a_signed_in_person_passes_authorization_for_reading_the_rooms_pages_aga
         r = client.request(method, _concrete(path), headers=headers, json={})
         assert r.status_code == 200, (r.status_code, r.text)
         assert client.request(method, _concrete(path), json={}).status_code == 401
+
+
+def test_a_signed_in_person_passes_authorization_for_the_consulting_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The consulting stay's three acts (abstractoffice `1e8e114`, collaboration-between-rooms.md 6d): the person
+    proposes a stay on a program of the CALLER's own office, starts an agreed one and ends an open one. No admin policy
+    row gates them; a signed-in non-admin account reaches each route (a stand-in answering 200 at the same paths; the
+    room package's handlers then act on the caller's own office only, 404 for an unknown program); without a credential
+    the middleware refuses them, as every write."""
+    from fastapi import APIRouter
+
+    from abstractgateway.security.authorization import gateway_route_authorization_requirement
+
+    routes = [("POST", "/api/gateway/office/programs/{program}/stays"),
+              ("POST", "/api/gateway/office/programs/{program}/stays/{stay}/start"),
+              ("POST", "/api/gateway/office/programs/{program}/stays/{stay}/end")]
+    for method, path in routes:
+        assert (method, path) in USER_LEVEL_WRITES
+        assert gateway_route_authorization_requirement(_concrete(path), method) is None, (method, path)
+    stand_in = APIRouter()
+    stand_in.add_api_route("/gateway/office/programs/{program}/stays", lambda program: {"ok": True}, methods=["POST"])
+    stand_in.add_api_route("/gateway/office/programs/{program}/stays/{stay}/start", lambda program, stay: {"ok": True}, methods=["POST"])
+    stand_in.add_api_route("/gateway/office/programs/{program}/stays/{stay}/end", lambda program, stay: {"ok": True}, methods=["POST"])
+    with _client(tmp_path, monkeypatch) as client:
+        client.app.include_router(stand_in, prefix="/api")
+        headers = _non_admin_bearer(client)
+        for method, path in routes:
+            r = client.request(method, _concrete(path), headers=headers, json={})
+            assert r.status_code == 200, (method, path, r.status_code, r.text)
+        for method, path in routes:  # without a credential: refused by the middleware, as every write is
+            assert client.request(method, _concrete(path), json={}).status_code == 401
 
 
 OFFICE_PREFIX = "/api/gateway/office"  # where abstractoffice_seam.office_router mounts the office's router and write_router
