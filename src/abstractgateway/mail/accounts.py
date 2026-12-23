@@ -43,7 +43,7 @@ import secrets
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -472,12 +472,79 @@ def mailbox_vault(email_dir: Path, *, reseal_legacy: bool = True) -> SecretVault
     )
 
 
+# One AbstractCore ConfigurationManager per mailbox config file for READS, reused until the file changes.
+# AbstractCore's store builds a fresh `ConfigurationManager(apply_env=False)` for every read of its `email` section, and
+# each build seeds and judges the recommended capability defaults (`route_engine_missing` per route). Every automation
+# creation (`routes/automations.py` `_guarded_input_data` -> `self_address`) and every mail tick (`mail/worker.py` ->
+# `email_usable`) reads it: a room of 3-4 seats passed 30 s (2026-12-23, a thread dump of a stalled office). The read
+# manager is kept per path with the file's (mtime_ns, size, inode) and rebuilt when any of them changes. Writes still go
+# through a FRESH manager (AbstractCore's own `_manager()`, whose save merges with the file on disk), and the store's
+# own `_update` forgets the kept manager when it ends. The store's private names are checked here, so an AbstractCore
+# that renames them fails at import, not silently slow.
+for _core_name in ("_manager", "_section", "_update"):
+    if not callable(getattr(EmailAccountStore, _core_name, None)):
+        raise ImportError(
+            f"AbstractCore's EmailAccountStore has no {_core_name}(): mail/accounts.py's kept settings read relies on it"
+        )
+
+_READ_MANAGERS: Dict[str, Any] = {}
+_READ_MANAGERS_LOCK = threading.Lock()
+
+
+def _config_file_stamp(path: Path) -> Optional[tuple]:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None  # no file yet: the seeded defaults, kept until the file appears
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _forget_read_manager(config_file: Any) -> None:
+    with _READ_MANAGERS_LOCK:
+        _READ_MANAGERS.pop(str(config_file), None)
+
+
+def _reset_config_manager_cache_for_tests() -> None:
+    with _READ_MANAGERS_LOCK:
+        _READ_MANAGERS.clear()
+
+
+class _GatewayAccountStore(EmailAccountStore):
+    """AbstractCore's account store whose READS of the `email` section use the kept manager of its config file."""
+
+    def _read_manager(self):
+        path = Path(self.config_file)
+        stamp = _config_file_stamp(path)
+        with _READ_MANAGERS_LOCK:
+            kept = _READ_MANAGERS.get(str(path))
+            if kept is not None and kept[0] == stamp:
+                return kept[1]
+        # Built outside the lock (it is the slow part). If the file changed meanwhile, the stamp read BEFORE the build
+        # is kept with it, so the next read sees a different stamp and builds again: never a stale answer kept.
+        manager = EmailAccountStore._manager(self)
+        with _READ_MANAGERS_LOCK:
+            _READ_MANAGERS[str(path)] = (stamp, manager)
+        return manager
+
+    def _section(self) -> Dict[str, Any]:
+        # AbstractCore's `_section` is `asdict(self._manager().config.email)`: the same read on the kept manager. asdict
+        # copies, so no caller can change the kept manager's config.
+        return asdict(self._read_manager().config.email)
+
+    def _update(self, **values: Any) -> None:
+        try:
+            super()._update(**values)
+        finally:
+            _forget_read_manager(self.config_file)
+
+
 def sealed_account_store(config_file: Path, *, environ: Optional[Dict[str, str]] = None, reseal_legacy: bool = True) -> EmailAccountStore:
     """AbstractCore's account store sealed with the DATA FOLDER's key (`secrets/sealing.key`)
-    and the gateway's reconnect sentence: every mailbox store the gateway opens goes through here."""
+    and the gateway's reconnect sentence: every mailbox store the gateway opens goes through here.
+    Its reads of the settings use one kept manager per config file (`_GatewayAccountStore`)."""
 
     config_file = Path(config_file)
-    return EmailAccountStore(
+    return _GatewayAccountStore(
         config_file=config_file, environ=environ,
         vault=mailbox_vault(config_file.parent / "email", reseal_legacy=reseal_legacy),
     )
