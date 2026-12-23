@@ -310,6 +310,105 @@ def test_a_seat_the_adapter_writes_is_office_colon_an_id(value: str) -> None:
         resolve({}, {"prompt": "x"})
 
 
+# --- the fifth key: the untrusted-input mark (abstractoffice web-reading.md section 4, ask 1) ---------------------
+
+
+def _marking(definition: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, Any]:
+    rt = dict(data.get("_runtime") or {})
+    rt.update({"agora_agent": "office:seat-a", "untrusted_input": True})
+    return {**data, "_runtime": rt}
+
+
+@pytest.mark.parametrize("stored", [{}, {"untrusted_input": False}], ids=["no mark stored", "a stored false turned on"])
+def test_the_resolver_may_mark_the_occurrence_untrusted_and_the_answer_handed_on_carries_the_mark(stored: Dict[str, Any]) -> None:
+    """A room that has read the web marks every later turn of its seats: `_runtime.untrusted_input: true` in the
+    office's answer (web-reading.md 4, ask 1). It is the FIFTH key beside the seat and its model settings, and the
+    plain copy handed on carries it: the runtime's controller reads exactly that key from the resolver's answer
+    (AbstractRuntime automations/controller.py, 'The host may MARK this occurrence as reading text written by other
+    people') and builds the run's untrusted tool policy from it."""
+    from abstractgateway.automation_workspace_resolver import EXTENSION_RUNTIME_KEYS, compose_occurrence_resolvers
+
+    assert EXTENSION_RUNTIME_KEYS == ("agora_agent", "provider", "model", "thinking", "untrusted_input")
+    out = compose_occurrence_resolvers(_workspaces, OFFICE(_marking))(
+        {"automation_id": "a1"}, {"prompt": "x", "_runtime": {"allowed_tools": ["read_file"], **stored}})
+    assert out["_runtime"] == {"allowed_tools": ["read_file"], "agora_agent": "office:seat-a", "untrusted_input": True}
+    assert out["_runtime"]["untrusted_input"] is True, "the mark is the boolean the runtime reads, not 1 or 'true'"
+
+
+@pytest.mark.parametrize("stored, written", [
+    ({}, False), ({}, "yes"), ({}, 1), ({}, None),
+    ({"untrusted_input": True}, "ABSENT"), ({"untrusted_input": True}, False), ({"untrusted_input": True}, "true"),
+], ids=["false", "a string", "the integer 1", "null", "cleared once set", "turned off once set", "changed to a string"])
+def test_the_resolver_may_set_the_mark_to_true_only_and_never_clear_or_change_one_its_input_carried(stored, written) -> None:
+    """The runtime's own rule for the mark (host_values: 'a child may turn it on, never off'; the controller reads
+    ON only): an answer carrying any other value, or clearing a mark the input carried, fails the occurrence as the
+    other keys' overreach does, naming the key."""
+    from abstractgateway.automation_workspace_resolver import OccurrenceResolverError, compose_occurrence_resolvers
+
+    def bad(definition, data):
+        rt = dict(data.get("_runtime") or {})
+        if written == "ABSENT":
+            rt.pop("untrusted_input", None)
+        else:
+            rt["untrusted_input"] = written
+        return {**data, "_runtime": rt}
+
+    resolve = compose_occurrence_resolvers(_workspaces, OFFICE(bad))
+    with pytest.raises(OccurrenceResolverError, match="occurrence_resolver_overreach: .*_runtime[.]untrusted_input"):
+        resolve({"automation_id": "a1"}, {"prompt": "x", "_runtime": dict(stored)})
+
+
+def test_a_marked_occurrence_runs_under_the_runtimes_untrusted_tool_policy(stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the gateway's real admission chain: the adapter's resolver marks one automation's occurrence
+    `_runtime.untrusted_input: true`; the run the runtime starts carries the mark and a per-run tool policy built
+    for untrusted input (the command tool withheld, `tool_policy.untrusted_input` true), where the unmarked twin's
+    auto grant pre-approves the same command tool. The runtime receives the mark from the gateway's answer."""
+    from fastapi.testclient import TestClient
+
+    from automations_fixtures import HEADERS, gateway_env, wait_until
+    from office_seam_stub import write_office_bundle
+
+    def seat(definition, data):  # the automation titled "marked" is the room that has read the web
+        rt = dict(data.get("_runtime") or {})
+        rt["agora_agent"] = "office:seat-a"
+        if definition.get("title") == "marked":
+            rt["untrusted_input"] = True
+        return {**data, "_runtime": rt}
+
+    stub.RESOLVER["fn"] = seat
+    stub.BUNDLES["paths"] = [write_office_bundle(tmp_path / "office-bundles")]
+    gateway_env(monkeypatch, tmp_path, runner=True)
+    from abstractgateway.app import app
+
+    def create(c, rid):
+        r = c.post("/api/gateway/automations", headers=HEADERS, json={
+            "request_id": rid, "title": rid,
+            "target": {"bundle_ref": "office-stub@1.0.0", "flow_id": "echo",
+                       "input_data": {"prompt": "x", "_runtime": {"allowed_tools": ["read_file", "execute_command"]}}},
+            "trigger": {"source_id": "manual", "source_version": 1, "config": {}}, "policy": {"tool_approval": "auto"}})
+        assert r.status_code == 200, r.text
+        return r.json()["automation_id"]
+
+    def run_now(c, aid, command_id):  # the command store keeps command ids unique across automations
+        from abstractgateway.service import get_gateway_service
+
+        r = c.post(f"/api/gateway/automations/{aid}/commands", headers=HEADERS, json={"command_id": command_id, "type": "automation.run_now"})
+        assert r.status_code == 200, r.text
+        rows = wait_until(lambda: (lambda items: items if items and items[0]["status"] in ("completed", "failed") else None)(
+            c.get(f"/api/gateway/automations/{aid}/occurrences", headers=HEADERS).json()["items"]), timeout_s=30)
+        return dict(get_gateway_service().host.run_store.load(rows[0]["run_id"]).vars or {})
+
+    with TestClient(app) as c:
+        marked = run_now(c, create(c, "marked"), "go-marked")
+        plain = run_now(c, create(c, "plain"), "go-plain")
+    assert marked["_runtime"]["agora_agent"] == plain["_runtime"]["agora_agent"] == "office:seat-a"
+    assert marked["_runtime"].get("untrusted_input") is True, ("the runtime received the mark from the resolver's answer", marked["_runtime"])
+    assert "untrusted_input" not in plain["_runtime"]
+    policy = marked["_runtime"]["tool_policy"]
+    assert policy["untrusted_input"] is True and "execute_command" in policy["withheld_tools"], policy
+    assert "execute_command" in plain["_runtime"]["tool_policy"]["auto_approve_tools"], "the unmarked twin keeps the auto grant"
+
+
 def test_the_resolver_is_never_called_for_an_automation_that_is_not_the_offices() -> None:
     from abstractgateway.automation_workspace_resolver import compose_occurrence_resolvers
 

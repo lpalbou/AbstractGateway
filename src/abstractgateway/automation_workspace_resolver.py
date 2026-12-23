@@ -30,6 +30,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
+from .automation_defaults import UNTRUSTED_INPUT_KEY
+
 logger = logging.getLogger("abstractgateway.automations")
 
 #: The stored marker: follow the owner's default at each run.
@@ -146,14 +148,40 @@ def make_occurrence_input_resolver(
 
 
 #: The `_runtime` keys an extension resolver may change (contract gateway-seam.md section 4): the seat and the
-#: seat's model settings. Nothing about tools, trust, workspaces or origin.
-EXTENSION_RUNTIME_KEYS = ("agora_agent", "provider", "model", "thinking")
+#: seat's model settings, each set or removed, and the FIFTH key, the untrusted-input mark, set to `true` only
+#: (`_check_untrusted_mark`). Nothing about tools, workspaces or origin, and nothing about trust but that mark.
+EXTENSION_RUNTIME_KEYS = ("agora_agent", "provider", "model", "thinking", UNTRUSTED_INPUT_KEY)
+#: The fifth key's own rule (abstractoffice web-reading.md section 4, ask 1): an office whose room has read the web
+#: marks every later turn of its seats `_runtime.untrusted_input: true`, and the runtime builds that run's untrusted
+#: tool policy from the mark it reads in the resolver's answer (AbstractRuntime automations/controller.py, 'The host
+#: may MARK this occurrence as reading text written by other people'; read ON only). The runtime's own rule holds
+#: here: an extension may set the mark to `true`, never to any other value, and never clear or change a mark its
+#: input carried (the trigger's, the definition's, a stored target's).
+_ABSENT = object()
 
 
 class OccurrenceResolverError(RuntimeError):
     """An extension resolver changed what it may not; fails that occurrence's admission (no run starts)."""
 
     reason_code = "occurrence_resolver_overreach"
+
+
+def _runtime_entry(data: Mapping[str, Any], key: str) -> Any:
+    runtime_ns = data.get("_runtime")
+    return runtime_ns.get(key, _ABSENT) if isinstance(runtime_ns, dict) else _ABSENT
+
+
+def _check_untrusted_mark(before: Mapping[str, Any], after: Mapping[str, Any], *, name: str) -> None:
+    """The fifth key may only be SET TO TRUE: unchanged passes (whatever the input carried), set to `true` passes,
+    anything else (another value, or a mark cleared) is the extension's overreach."""
+    was, now = _runtime_entry(before, UNTRUSTED_INPUT_KEY), _runtime_entry(after, UNTRUSTED_INPUT_KEY)
+    if was is now or (type(was) is type(now) and was == now) or now is True:
+        return
+    what = f"cleared _runtime.{UNTRUSTED_INPUT_KEY}" if now is _ABSENT else f"set _runtime.{UNTRUSTED_INPUT_KEY} to {now!r}"
+    raise OccurrenceResolverError(
+        f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver {what}; the untrusted-input mark may "
+        "only be set to true, never cleared or changed once set"
+    )
 
 
 def _without_extension_keys(data: Mapping[str, Any]) -> Dict[str, Any]:
@@ -202,9 +230,10 @@ def _is_prefixed_seat(seat: Any, prefix: str) -> bool:
 
 
 def check_extension_answer(before: Mapping[str, Any], after: Any, *, name: str, seat_prefix: Optional[str] = None) -> Dict[str, Any]:
-    """The four-key rule: compared with its input, an extension's answer may differ only in
-    `_runtime.{agora_agent, provider, model, thinking}`; a seat it writes must start with `seat_prefix` when one is
-    given. Compares and returns a plain JSON copy. Raises OccurrenceResolverError otherwise."""
+    """The four-key rule, and the fifth key's: compared with its input, an extension's answer may differ only in
+    `_runtime.{agora_agent, provider, model, thinking}` (each set or removed) and `_runtime.untrusted_input` (set to
+    `true` only, never cleared or changed); a seat it writes must start with `seat_prefix` when one is given.
+    Compares and returns a plain JSON copy. Raises OccurrenceResolverError otherwise."""
     if not isinstance(after, dict):
         raise OccurrenceResolverError(
             f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver returned {type(after).__name__}, not the input dict"
@@ -217,6 +246,7 @@ def check_extension_answer(before: Mapping[str, Any], after: Any, *, name: str, 
             f"{OccurrenceResolverError.reason_code}: the {name} occurrence resolver changed {changed}; it may change only "
             + ", ".join(f"_runtime.{k}" for k in EXTENSION_RUNTIME_KEYS)
         )
+    _check_untrusted_mark(plain_before, plain_after, name=name)
     seat = (plain_after.get("_runtime") or {}).get("agora_agent") if isinstance(plain_after.get("_runtime"), dict) else None
     seat_before = (plain_before.get("_runtime") or {}).get("agora_agent") if isinstance(plain_before.get("_runtime"), dict) else None
     if seat_prefix and seat is not None and seat != seat_before and not _is_prefixed_seat(seat, seat_prefix):
@@ -237,7 +267,8 @@ def compose_occurrence_resolvers(
     extensions: Sequence[Extension],
 ) -> Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]:
     """The runtime holds ONE resolver: the workspaces first, then each extension that applies to this automation, on
-    the result, each held to the four-key rule (`check_extension_answer`). No extension: the workspace resolver itself.
+    the result, each held to the four-key rule and the fifth key's (`check_extension_answer`). No extension: the
+    workspace resolver itself.
     An extension that does not apply is never called, so its failures stay with its own automations."""
     if not extensions:
         return workspaces
@@ -282,6 +313,7 @@ __all__ = [
     "DERIVED_KEYS",
     "EXTENSION_RUNTIME_KEYS",
     "OccurrenceResolverError",
+    "UNTRUSTED_INPUT_KEY",
     "check_extension_answer",
     "compose_occurrence_resolvers",
     "FOLLOW_DEFAULT",

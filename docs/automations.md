@@ -268,6 +268,8 @@ Keys the server owns are dropped: `_meta`, `workspace_read_only`, and every
 | `provider`, `model` | the model the target uses |
 | `thinking`, `speculation` | generation settings, as in a chat run |
 | `stream` | live token streaming (`true`/`false`) |
+| `command_network` | `"none"` or `"loopback"`: the run's commands get no network, or this host's loopback only ([security.md](./security.md), "Network"); it only narrows |
+| `untrusted_input` | `true`: the run reads text written by other people, so it gets the runtime's untrusted tool policy (only the tools proven harmless, plus `policy.untrusted_input_tools`); it only narrows, and `true` is the one value kept: the mark is set, never cleared, so any other value is dropped |
 
 Anything else under `_runtime` (for example `control`, `tool_policy`,
 `agora_agent`) is runtime or host state and is dropped. Tool approval is set

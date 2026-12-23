@@ -49,12 +49,19 @@ _GROWING_KEYS = frozenset({"max_tokens"})
 #: (review 52 R52-1): the per-run generation settings `/runs/start` accepts
 #: from chat clients (`thinking`, `speculation`, `stream`, `provider`,
 #: `model`) and `allowed_tools`, which only narrows the target's tools, and `command_network` ("none": the
-#: run's commands get no network), which only narrows too (the runtime seals it and refuses any other value).
+#: run's commands get no network), which only narrows too (the runtime seals it and refuses any other value), and
+#: `untrusted_input` (`true`: the run reads text written by other people, so the runtime builds that run's
+#: untrusted tool policy, AbstractRuntime automations/controller.py; abstractoffice web-reading.md section 4), which
+#: only narrows and is kept as `true` ONLY: the mark is set, never cleared, so any other value is dropped at the door
+#: like a server-owned key (`strip_server_owned_input`) and refused in a workflow's defaults.
 #: Everything else under `_runtime` is runtime/host state (`control` froze an
 #: occurrence, `agora_agent` is an identity, `media_root` is the media folder only the host declares, `tool_policy` is set by
 #: `policy.tool_approval`) and is dropped. Workspace knobs are top-level keys,
 #: clamped separately by the gateway's workspace policy.
-CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream", "command_network"})
+CLIENT_RUNTIME_KEYS: frozenset = frozenset({"allowed_tools", "provider", "model", "thinking", "speculation", "stream", "command_network", "untrusted_input"})
+#: The untrusted-input mark (the runtime's `automations.controller.UNTRUSTED_INPUT_KEY`): `_runtime.untrusted_input`,
+#: `true` or absent, never another value; the occurrence resolver's fifth key (`automation_workspace_resolver`).
+UNTRUSTED_INPUT_KEY = "untrusted_input"
 #: Top-level input keys only the server writes.
 SERVER_INPUT_KEYS: frozenset = frozenset({"_meta", "workspace_read_only", "_gateway_workspace",
                                          "workspace_command_home", "workspace_command_tmpdir"})
@@ -73,6 +80,10 @@ def strip_server_owned_input(input_data: dict) -> list:
         for key in sorted(k for k in runtime_ns if k not in CLIENT_RUNTIME_KEYS):
             runtime_ns.pop(key)
             dropped.append(f"_runtime.{key}")
+        if UNTRUSTED_INPUT_KEY in runtime_ns and runtime_ns[UNTRUSTED_INPUT_KEY] is not True:
+            # The mark is set, never cleared: a stored false, 1 or "true" would read as something else to a host.
+            runtime_ns.pop(UNTRUSTED_INPUT_KEY)
+            dropped.append(f"_runtime.{UNTRUSTED_INPUT_KEY}")
     return sorted(dropped)
 
 
@@ -180,6 +191,11 @@ def _structural(raw: Any) -> Dict[str, Any]:
                 f"input_data._runtime.{key} cannot be set by a workflow's defaults (allowed: {', '.join(sorted(CLIENT_RUNTIME_KEYS))})",
                 field=f"automation_defaults.input_data._runtime.{key}",
             )
+        if UNTRUSTED_INPUT_KEY in runtime_ns and runtime_ns[UNTRUSTED_INPUT_KEY] is not True:
+            raise AutomationDefaultsError(
+                f"input_data._runtime.{UNTRUSTED_INPUT_KEY} may be true only: the untrusted-input mark is set, never cleared",
+                field=f"automation_defaults.input_data._runtime.{UNTRUSTED_INPUT_KEY}",
+            )
     out["input_data"] = dict(input_data)
     return out
 
@@ -260,6 +276,8 @@ def fold_connection_id(trigger: Any) -> Any:
 __all__ = [
     "AUTOMATION_DEFAULTS_SCHEMA_VERSION",
     "AutomationDefaultsError",
+    "CLIENT_RUNTIME_KEYS",
+    "UNTRUSTED_INPUT_KEY",
     "fold_connection_id",
     "manifest_automation_defaults",
     "validate_flow_automation_defaults",

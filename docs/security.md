@@ -933,9 +933,15 @@ through `abstractoffice_seam.py`. What the gateway does about it:
   an upload may not take one of their ids, in any case or manifest spelling: 409 `bundle_id_reserved`). Its answer is
   turned into plain JSON and compared with its input: it may change only `_runtime.agora_agent`,
   `_runtime.provider`, `_runtime.model` and `_runtime.thinking`, and a seat it writes is exactly
-  `office:<id>`. Anything else fails that occurrence before a run starts
-  (`occurrence_resolver_overreach`). No agora alias can carry `office:` (the bridge refuses it), and a
-  client's `_runtime.agora_agent` is dropped on every door (see above).
+  `office:<id>`; the one fifth key it may write is the untrusted-input mark, `_runtime.untrusted_input: true`
+  (a room that has read the web marks every later turn of its seats, and the runtime builds that run's
+  untrusted tool policy from the mark it reads in the resolver's answer), set to `true` only, never
+  another value, never cleared or changed once the input carried it. Anything else fails that occurrence
+  before a run starts (`occurrence_resolver_overreach`). No agora alias can carry `office:` (the bridge
+  refuses it), and a client's `_runtime.agora_agent` is dropped on every door (see above). A client may
+  put the same mark on an automation's target (`_runtime.untrusted_input: true`, one of the `_runtime`
+  keys a client may set; it only narrows, and a creation or a revision keeps it); any other value is
+  dropped at the door, as the mark is set, never cleared.
 - **No scheduler, and no writes without a person.** The plane the package's background workers get
   (`seam_api.GatewayPlane`) reads its connections and automations, appends to the streams of its own
   trigger sources only (an active connection, at most 64 KiB of data, the trust mark from the source's
