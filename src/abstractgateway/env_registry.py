@@ -360,6 +360,9 @@ _EXPLICIT: Tuple[EnvVarSpec, ...] = (
                "apps_manager Node.js lookup"),
     _spec("APPDATA", DEPLOYMENT, owner="desktop-session", scope="process",
           note="per-user directory read, Windows (default ~/AppData/Roaming); os_service legacy Startup shortcut"),
+    _spec("USERPROFILE", DEPLOYMENT, owner="desktop-session", scope="process",
+          note="the user's home folder, Windows (no default: unset means no home); runtime_config "
+               "_command_path_refused_by_posture, command_sandbox's rebuilt command environment"),
     # Foreign singles.
     _spec("OPENAI_BASE_URL", FOREIGN, owner="core", note="provider base url; core owns execution"),
     _spec("ANTHROPIC_BASE_URL", FOREIGN, owner="core"),
