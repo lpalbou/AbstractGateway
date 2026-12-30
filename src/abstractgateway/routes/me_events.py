@@ -193,6 +193,13 @@ async def sse_frames(
         off()
 
 
+# Hours-lived, one per signed-in app: a stream-pool slot, never a main-pool
+# slot (2026-12-30 incident — these held main slots and starved plain calls).
+from ..security.gateway_security import register_stream_route
+
+register_stream_route("/me/events/stream")
+
+
 @router.get("/me/events/stream")
 async def stream_my_events(
     request: Request,

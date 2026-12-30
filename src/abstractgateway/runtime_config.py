@@ -1129,7 +1129,15 @@ BACKLOG_DEFAULT_DIRNAME = "backlog"
 BACKLOG_SUBPATH = ("docs", "backlog")
 BACKLOG_FOLDERS = ("planned", "proposed", "completed")
 _LAUNCH_SETTINGS_RELPATH = ("run", "launch-settings.json")
-_LAUNCH_KEYS = ("triage_repo_root", "backlog_exec_runner", "model_idle_unload_minutes", "keep_awake")
+_LAUNCH_KEYS = (
+    "triage_repo_root",
+    "backlog_exec_runner",
+    "model_idle_unload_minutes",
+    "keep_awake",
+    "max_concurrency",
+    "max_concurrency_per_credential",
+    "max_streams",
+)
 
 # Labels and help for the settings surfaces (console, Continuum, CLI) — one
 # row per knob so every door says the same thing.
@@ -1280,6 +1288,131 @@ def resolve_keep_awake(
 def _keep_awake_payload(data_dir: Path, stored: Dict[str, Any], launch: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(resolve_keep_awake(data_dir, stored=stored, launch=launch))
     out.update({k: v for k, v in KEEP_AWAKE_SETTING.items()})
+    return out
+
+
+# ---- Concurrency limits (2026-12-30 429 incident; ADR 0056, backlog 1221) ----
+#
+# The request-slot pools are flags and stored settings, never env knobs:
+# `serve --max-concurrency/--max-per-credential/--max-streams` > stored
+# `limits.*` > the deprecated ABSTRACTGATEWAY_MAX_CONCURRENCY / _MAX_SSE
+# variables (which warn; the per-credential cap is new and has no variable)
+# > the defaults. The pools are built when the app module loads, so a changed
+# stored value applies AT THE NEXT START — every settings surface says so
+# instead of pretending.
+MAX_CONCURRENCY_KEY = "limits.max_concurrency"
+MAX_CONCURRENCY_LAUNCH_KEY = "max_concurrency"
+MAX_CONCURRENCY_DEFAULT = 256
+MAX_PER_CREDENTIAL_KEY = "limits.max_concurrency_per_credential"
+MAX_PER_CREDENTIAL_LAUNCH_KEY = "max_concurrency_per_credential"
+MAX_PER_CREDENTIAL_DEFAULT = 64
+MAX_STREAMS_KEY = "limits.max_streams"
+MAX_STREAMS_LAUNCH_KEY = "max_streams"
+MAX_STREAMS_DEFAULT = 32
+CONCURRENCY_SETTINGS: List[Dict[str, Any]] = [
+    {
+        "key": MAX_CONCURRENCY_KEY,
+        "label": "Requests in flight (all clients)",
+        "help": "How many API requests the gateway holds open at once, across every client. A request past the "
+                "limit is answered 429 naming the occupancy. Applies at the next start.",
+        "flag": "--max-concurrency N",
+        "cli": f"abstractgateway config set {MAX_CONCURRENCY_KEY} N",
+        "default": MAX_CONCURRENCY_DEFAULT,
+    },
+    {
+        "key": MAX_PER_CREDENTIAL_KEY,
+        "label": "Requests in flight (per credential)",
+        "help": "How many of those one credential (one token, session or app) may hold, so one client cannot "
+                "occupy the whole gateway. 0 turns the per-credential cap off. Applies at the next start.",
+        "flag": "--max-per-credential N",
+        "cli": f"abstractgateway config set {MAX_PER_CREDENTIAL_KEY} N",
+        "default": MAX_PER_CREDENTIAL_DEFAULT,
+    },
+    {
+        "key": MAX_STREAMS_KEY,
+        "label": "Live streams",
+        "help": "How many long-lived streams (event streams, ledger streams, live metrics) the gateway holds "
+                "open at once; they have their own pool so they never crowd out plain requests. Applies at the "
+                "next start.",
+        "flag": "--max-streams N",
+        "cli": f"abstractgateway config set {MAX_STREAMS_KEY} N",
+        "default": MAX_STREAMS_DEFAULT,
+    },
+]
+_CONCURRENCY_SETTINGS_BY_KEY: Dict[str, Dict[str, Any]] = {row["key"]: row for row in CONCURRENCY_SETTINGS}
+_CONCURRENCY_LAUNCH_KEY_BY_KEY = {
+    MAX_CONCURRENCY_KEY: MAX_CONCURRENCY_LAUNCH_KEY,
+    MAX_PER_CREDENTIAL_KEY: MAX_PER_CREDENTIAL_LAUNCH_KEY,
+    MAX_STREAMS_KEY: MAX_STREAMS_LAUNCH_KEY,
+}
+# Deprecated spellings, read only when neither a flag nor a stored value
+# exists; each read warns once per process.
+_CONCURRENCY_ENV_FALLBACKS = {
+    MAX_CONCURRENCY_KEY: ("ABSTRACTGATEWAY_MAX_CONCURRENCY", "ABSTRACTFLOW_GATEWAY_MAX_CONCURRENCY"),
+    MAX_PER_CREDENTIAL_KEY: (),
+    MAX_STREAMS_KEY: ("ABSTRACTGATEWAY_MAX_SSE", "ABSTRACTFLOW_GATEWAY_MAX_SSE"),
+}
+MAX_SLOTS_CEILING = 100_000
+_warned_env_fallbacks: set = set()
+
+
+def parse_slot_count(key: str, raw: Any, *, minimum: int = 0) -> int:
+    """A whole number of request slots; garbage refuses in words."""
+    if isinstance(raw, bool):
+        raise RuntimeConfigError(f"{key} is a whole number (got {raw!r})")
+    try:
+        value = int(str(raw).strip()) if not isinstance(raw, (int, float)) else int(raw)
+    except (TypeError, ValueError):
+        raise RuntimeConfigError(f"{key} is a whole number (got {raw!r})") from None
+    if isinstance(raw, float) and raw != int(raw):
+        raise RuntimeConfigError(f"{key} is a whole number (got {raw!r})")
+    if value < minimum or value > MAX_SLOTS_CEILING:
+        raise RuntimeConfigError(f"{key} is between {minimum} and {MAX_SLOTS_CEILING} (got {raw!r})")
+    return value
+
+
+def resolve_concurrency_limit(
+    data_dir: Path, key: str, *, stored: Optional[Dict[str, Any]] = None, launch: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """{value, source: flag|stored|env|default[, stored_value]} for one of the
+    `limits.*` keys: flag > stored > deprecated env (warns) > default."""
+    row = _CONCURRENCY_SETTINGS_BY_KEY[key]
+    launch_key = _CONCURRENCY_LAUNCH_KEY_BY_KEY[key]
+    if stored is None:
+        stored = _read_store(Path(data_dir))
+    if launch is None:
+        launch = read_launch_settings(Path(data_dir))
+    saved = stored.get(key)
+    if launch.get(launch_key) is not None:
+        out: Dict[str, Any] = {"value": int(launch[launch_key]), "source": "flag"}
+        if saved is not None:
+            out["stored_value"] = int(saved)  # saved, applies once the flag is gone
+        return out
+    if saved is not None:
+        return {"value": int(saved), "source": "stored"}
+    for name in _CONCURRENCY_ENV_FALLBACKS.get(key, ()):
+        raw = os.getenv(name)
+        if raw is not None and str(raw).strip():
+            try:
+                value = parse_slot_count(key, raw, minimum=1)
+            except RuntimeConfigError:
+                break
+            if name not in _warned_env_fallbacks:
+                _warned_env_fallbacks.add(name)
+                import logging
+
+                logging.getLogger("abstractgateway.runtime_config").warning(
+                    "%s is deprecated (ADR 0056): use `serve %s` or `%s` instead; the variable still "
+                    "applies this run because nothing else sets %s",
+                    name, row["flag"], row["cli"], key,
+                )
+            return {"value": value, "source": "env"}
+    return {"value": int(row["default"]), "source": "default"}
+
+
+def _concurrency_payload(data_dir: Path, key: str, stored: Dict[str, Any], launch: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(resolve_concurrency_limit(data_dir, key, stored=stored, launch=launch))
+    out.update({k: v for k, v in _CONCURRENCY_SETTINGS_BY_KEY[key].items()})
     return out
 
 
@@ -2042,6 +2175,9 @@ def read_runtime_config(
         "stop_kill_switch_s": _stop_kill_switch_seconds_payload(stored),
         MODEL_IDLE_UNLOAD_KEY: _model_idle_unload_payload(data_dir, stored, launch),
         KEEP_AWAKE_KEY: _keep_awake_payload(data_dir, stored, launch),
+        MAX_CONCURRENCY_KEY: _concurrency_payload(data_dir, MAX_CONCURRENCY_KEY, stored, launch),
+        MAX_PER_CREDENTIAL_KEY: _concurrency_payload(data_dir, MAX_PER_CREDENTIAL_KEY, stored, launch),
+        MAX_STREAMS_KEY: _concurrency_payload(data_dir, MAX_STREAMS_KEY, stored, launch),
         "allow_engine_install": _allow_engine_install_payload(stored),
         # Read-only here: GET/POST /api/gateway/network is the door (auth and
         # acknowledgement refusals, addresses, restart story).
@@ -2202,7 +2338,7 @@ class RuntimeConfigError(ValueError):
 _WRITE_KEYS = frozenset({
     "process_manager", "backlog_exec_runner", "desktop_tray", "triage_repo_root", "executor", "operator_email", "stop_kill_switch_s",
     "allow_engine_install", "apps", "agents", "skills", "workspace_builtin_deny", MODEL_IDLE_UNLOAD_KEY,
-    KEEP_AWAKE_KEY,
+    KEEP_AWAKE_KEY, MAX_CONCURRENCY_KEY, MAX_PER_CREDENTIAL_KEY, MAX_STREAMS_KEY,
 })
 
 
@@ -2357,6 +2493,19 @@ def write_runtime_config(
         else:
             stored[KEEP_AWAKE_KEY] = _strict_bool(KEEP_AWAKE_KEY, raw_k)
             applied[KEEP_AWAKE_KEY] = stored[KEEP_AWAKE_KEY]
+
+    for _limit_key in (MAX_CONCURRENCY_KEY, MAX_PER_CREDENTIAL_KEY, MAX_STREAMS_KEY):
+        if _limit_key in changes:
+            raw_l = changes[_limit_key]
+            if raw_l is None or (isinstance(raw_l, str) and not raw_l.strip()):
+                stored.pop(_limit_key, None)  # clear = the default; applies at the next start
+                applied[_limit_key] = None
+            else:
+                # 0 is meaningful only for the per-credential cap (off); the
+                # pools themselves need at least one slot.
+                minimum = 0 if _limit_key == MAX_PER_CREDENTIAL_KEY else 1
+                stored[_limit_key] = parse_slot_count(_limit_key, raw_l, minimum=minimum)
+                applied[_limit_key] = stored[_limit_key]
 
     if "workspace_builtin_deny" in changes:
         raw_bd = changes["workspace_builtin_deny"]

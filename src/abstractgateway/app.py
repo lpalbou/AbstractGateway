@@ -779,6 +779,18 @@ async def health_check():
         body["pools"] = pool_stats()
     except Exception:
         pass
+    # Request slots (2026-12-30 incident: 10h of blind 429s): aggregate
+    # occupancy of the security middleware's pools — numbers only, this
+    # route is unauthenticated. This route sits OUTSIDE the middleware, so
+    # it answers even when every slot is held.
+    try:
+        from .security.gateway_security import concurrency_snapshot
+
+        slots = concurrency_snapshot()
+        if slots is not None:
+            body["slots"] = slots
+    except Exception:
+        pass
     # GC tuning (gateway load 2026-10-26): what `serve --gc-tuning` applied after the boot, since the
     # service logger's INFO line does not reach every log file.
     try:

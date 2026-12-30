@@ -852,6 +852,27 @@ def _apply_backlog_launch_flags(args: Any, data_dir: Path) -> None:
 
         values[KEEP_AWAKE_LAUNCH_KEY] = str(raw_awake).strip().lower() == "on"
         _stderr("Keep awake: " + ("on" if values[KEEP_AWAKE_LAUNCH_KEY] else "off") + " for this run (--keep-awake)")
+    from .runtime_config import (
+        MAX_CONCURRENCY_KEY,
+        MAX_PER_CREDENTIAL_KEY,
+        MAX_STREAMS_KEY,
+        _CONCURRENCY_LAUNCH_KEY_BY_KEY,
+        parse_slot_count,
+    )
+
+    for _flag, _attr, _key in (
+        ("--max-concurrency", "max_concurrency", MAX_CONCURRENCY_KEY),
+        ("--max-per-credential", "max_per_credential", MAX_PER_CREDENTIAL_KEY),
+        ("--max-streams", "max_streams", MAX_STREAMS_KEY),
+    ):
+        raw_limit = getattr(args, _attr, None)
+        if raw_limit is not None:
+            try:
+                parsed = parse_slot_count(_key, raw_limit, minimum=0 if _key == MAX_PER_CREDENTIAL_KEY else 1)
+            except RuntimeConfigError as exc:
+                raise SystemExit(f"Refusing to start: {_flag}: {exc}")
+            values[_CONCURRENCY_LAUNCH_KEY_BY_KEY[_key]] = parsed
+            _stderr(f"Concurrency: {_key} = {parsed} for this run ({_flag})")
     record_launch_settings(data_dir, values)
 
 
@@ -1155,6 +1176,37 @@ def main(argv: list[str] | None = None) -> None:
         "a model kept loaded never unloads. Wins over the saved setting (`abstractgateway config set "
         "models.idle_unload_minutes MINUTES`) until the gateway stops. Default: the saved setting, else 60. "
         "There is no environment variable.",
+    )
+    serve.add_argument(
+        "--max-concurrency",
+        type=int,
+        default=None,
+        dest="max_concurrency",
+        metavar="N",
+        help="How many API requests the gateway holds open at once, across every client, for this run (wins over "
+        "the saved setting `abstractgateway config set limits.max_concurrency N`). A request past the limit is "
+        "answered 429 naming the occupancy. Default: the saved setting, else 256.",
+    )
+    serve.add_argument(
+        "--max-per-credential",
+        type=int,
+        default=None,
+        dest="max_per_credential",
+        metavar="N",
+        help="How many of those one credential (one token, session or app) may hold, so one client cannot occupy "
+        "the whole gateway, for this run (wins over the saved setting `abstractgateway config set "
+        "limits.max_concurrency_per_credential N`). 0 turns the per-credential cap off. Default: the saved "
+        "setting, else 64.",
+    )
+    serve.add_argument(
+        "--max-streams",
+        type=int,
+        default=None,
+        dest="max_streams",
+        metavar="N",
+        help="How many long-lived streams (event streams, ledger streams, live metrics) the gateway holds open at "
+        "once, in their own pool, for this run (wins over the saved setting `abstractgateway config set "
+        "limits.max_streams N`). Default: the saved setting, else 32.",
     )
     serve.add_argument(
         "--exec-runner",

@@ -1333,12 +1333,40 @@ All are loaded by `load_gateway_auth_policy_from_env()` (see `src/abstractgatewa
   payload), not just for abuse resistance.
 - `ABSTRACTGATEWAY_MAX_ATTACHMENT_BYTES` (default: `25MB`)
 - `ABSTRACTGATEWAY_MAX_BUNDLE_BYTES` (default: `75MB`)
-- `ABSTRACTGATEWAY_MAX_CONCURRENCY` (default: `64`)
-- `ABSTRACTGATEWAY_MAX_SSE` (default: `32`)
+
+### Concurrency limits
+
+How many requests the gateway holds open at once. These are flags and stored
+settings, not environment variables:
+
+- **All clients**: `serve --max-concurrency N` for one run, or the stored
+  setting `abstractgateway config set limits.max_concurrency N`
+  (default: `256`). A request past the limit is answered `429` naming the
+  occupancy ("147/256 in flight, oldest held 12s: GET /api/gateway/…").
+- **Per credential**: `serve --max-per-credential N` /
+  `limits.max_concurrency_per_credential` (default: `64`; `0` = off). One
+  token, session or app cannot hold the whole pool; its `429` says
+  "this credential holds N/M slots".
+- **Live streams**: `serve --max-streams N` / `limits.max_streams`
+  (default: `32`). Long-lived streams (event streams, ledger streams, live
+  metrics) have their own pool so they never crowd out plain requests.
+
+A stored change applies at the next start (the pools are built when the
+server starts). A slot is reclaimed when its client disconnects: reads are
+cancelled, writes finish server-side ("draining") so a client timeout never
+tears a half-written change. The authenticated probe `GET /api/gateway/ping`
+never queues behind the pool, and `GET /api/health` (outside the security
+layer) reports the aggregate occupancy as `slots`
+(`{used, max, oldest_held_s, draining, streams_used, streams_max}`), so a
+saturated gateway is a one-glance diagnosis rather than a mystery.
+
+The old `ABSTRACTGATEWAY_MAX_CONCURRENCY` / `ABSTRACTGATEWAY_MAX_SSE`
+variables are deprecated: they still apply when neither a flag nor a stored
+value is set, and warn in the log.
 
 ### Auth lockout (brute-force safety net)
 
-- `ABSTRACTGATEWAY_LOCKOUT_AFTER` (default: `5`)
+- `ABSTRACTGATEWAY_LOCKOUT_AFTER` (default: `10`)
 - `ABSTRACTGATEWAY_LOCKOUT_BASE_S` (default: `1.0`)
 - `ABSTRACTGATEWAY_LOCKOUT_MAX_S` (default: `60.0`)
 

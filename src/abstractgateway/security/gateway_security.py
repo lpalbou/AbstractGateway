@@ -23,10 +23,12 @@ import os
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
+from ..shutdown_drain import began as _shutdown_began
 from ..work_pools import off_loop
 from ..users import GatewayUserRegistry, gateway_user_auth_enabled, token_fingerprint
 from .principal import (
@@ -387,7 +389,18 @@ class GatewayAuthPolicy:
     # Endpoint caps (mirrors /attachments/upload and /bundles/upload defaults).
     max_attachment_bytes: int = 25 * 1024 * 1024
     max_bundle_bytes: int = 75 * 1024 * 1024
-    max_concurrency: int = 64
+    # 256, not the former 64 (2026-12-30 incident review): slots are cheap
+    # once they recycle on disconnect, and one box runs a tray, seven browser
+    # apps and several agent seats. The accidental protection the small pool
+    # gave the 40-thread sync-route pool and the 4-thread heavy pool is now
+    # explicit occupancy visibility instead (concurrency_snapshot, the 429
+    # detail); revisit upward once the heavy-pool starvation lane lands.
+    max_concurrency: int = 256
+    # Fairness: one CREDENTIAL (token fingerprint / session / source — NOT
+    # one principal: everything local resolves to the one "admin" principal,
+    # so a per-principal cap would be a single shared bucket) cannot hold the
+    # whole pool. 0 disables the cap.
+    max_concurrency_per_credential: int = 64
     max_sse_connections: int = 32
 
     # Auth failure lockout. Threshold is per-IP and one box runs MANY apps
@@ -416,8 +429,10 @@ def load_gateway_auth_policy_from_env() -> GatewayAuthPolicy:
     - ABSTRACTGATEWAY_MAX_UPLOAD_BODY_BYTES
     - ABSTRACTGATEWAY_MAX_ATTACHMENT_BYTES
     - ABSTRACTGATEWAY_MAX_BUNDLE_BYTES
-    - ABSTRACTGATEWAY_MAX_CONCURRENCY
-    - ABSTRACTGATEWAY_MAX_SSE
+    - ABSTRACTGATEWAY_MAX_CONCURRENCY (deprecated, ADR 0056: use `serve
+      --max-concurrency` or the stored `limits.max_concurrency` setting)
+    - ABSTRACTGATEWAY_MAX_SSE (deprecated likewise: `--max-streams` /
+      `limits.max_streams`)
     - ABSTRACTGATEWAY_LOCKOUT_AFTER
     - ABSTRACTGATEWAY_LOCKOUT_BASE_S
     - ABSTRACTGATEWAY_LOCKOUT_MAX_S
@@ -481,8 +496,27 @@ def load_gateway_auth_policy_from_env() -> GatewayAuthPolicy:
         "ABSTRACTFLOW_GATEWAY_MAX_BUNDLE_BYTES",
         75 * 1024 * 1024,
     )
-    max_conc = _as_int("ABSTRACTGATEWAY_MAX_CONCURRENCY", "ABSTRACTFLOW_GATEWAY_MAX_CONCURRENCY", 64)
-    max_sse = _as_int("ABSTRACTGATEWAY_MAX_SSE", "ABSTRACTFLOW_GATEWAY_MAX_SSE", 32)
+    # Concurrency limits are flags and stored settings (ADR 0056): the serve
+    # flags travel the launch-settings seam because uvicorn imports the app
+    # by string and this loader runs at import. The old env spellings remain
+    # as deprecated fallbacks that warn (resolve_concurrency_limit).
+    from ..runtime_config import (
+        MAX_CONCURRENCY_KEY,
+        MAX_PER_CREDENTIAL_KEY,
+        MAX_STREAMS_KEY,
+        resolve_concurrency_limit,
+    )
+
+    data_dir = _audit_data_dir_from_env()
+    try:
+        max_conc = int(resolve_concurrency_limit(data_dir, MAX_CONCURRENCY_KEY)["value"])
+        max_per_cred = int(resolve_concurrency_limit(data_dir, MAX_PER_CREDENTIAL_KEY)["value"])
+        max_sse = int(resolve_concurrency_limit(data_dir, MAX_STREAMS_KEY)["value"])
+    except Exception:
+        logging.getLogger("abstractgateway.security").exception(
+            "#FALLBACK concurrency limits unreadable — using the defaults (256 / 64 / 32)"
+        )
+        max_conc, max_per_cred, max_sse = 256, 64, 32
     lockout_after = _as_int("ABSTRACTGATEWAY_LOCKOUT_AFTER", "ABSTRACTFLOW_GATEWAY_LOCKOUT_AFTER", 10)
     lockout_base = _as_float("ABSTRACTGATEWAY_LOCKOUT_BASE_S", "ABSTRACTFLOW_GATEWAY_LOCKOUT_BASE_S", 1.0)
     lockout_max = _as_float("ABSTRACTGATEWAY_LOCKOUT_MAX_S", "ABSTRACTFLOW_GATEWAY_LOCKOUT_MAX_S", 60.0)
@@ -502,6 +536,7 @@ def load_gateway_auth_policy_from_env() -> GatewayAuthPolicy:
         max_attachment_bytes=max(1, int(max_attach)) if int(max_attach) > 0 else 25 * 1024 * 1024,
         max_bundle_bytes=max(1, int(max_bundle)) if int(max_bundle) > 0 else 75 * 1024 * 1024,
         max_concurrency=max(1, int(max_conc)),
+        max_concurrency_per_credential=max(0, int(max_per_cred)),
         max_sse_connections=max(1, int(max_sse)),
         lockout_after_failures=max(1, int(lockout_after)),
         lockout_base_s=max(0.0, float(lockout_base)),
@@ -617,6 +652,133 @@ class _ScanCancelled(Exception):
     """The token's registry scan was cancelled because the gateway is stopping."""
 
 
+# Long-lived stream routes hold STREAM-pool slots, never main-pool slots
+# (2026-12-30 incident: /me/events/stream — hours-lived, one per app — held
+# main-pool slots and dominated the oldest-held signal). A stream route is
+# registered WHERE IT IS DEFINED (`register_stream_route`, called beside the
+# route decorator), so the next stream cannot silently miss this set.
+_STREAM_ROUTE_SUFFIXES: set = {
+    "/ledger/stream",
+    "/view/stream",
+    "/voice/tts/stream",
+}
+
+
+def register_stream_route(suffix: str) -> None:
+    """Mark a route path suffix as a long-lived stream (call beside the route
+    definition). Stream requests use the stream pool and are exempt from the
+    main pool's oldest-held diagnosis."""
+    s = str(suffix or "").strip()
+    if s:
+        _STREAM_ROUTE_SUFFIXES.add(s)
+
+
+_ACTIVE_MIDDLEWARE: Optional["weakref.ReferenceType"] = None
+
+
+def concurrency_snapshot() -> Optional[Dict[str, Any]]:
+    """Aggregate slot occupancy for /api/health (which sits OUTSIDE this
+    middleware). Numbers only — no paths, no principals: the route is
+    unauthenticated and must not leak what the gateway is doing."""
+    mw = _ACTIVE_MIDDLEWARE() if _ACTIVE_MIDDLEWARE is not None else None
+    if mw is None:
+        return None
+    now = time.time()
+    main = [s for s in mw._slots.values() if not s.get("stream")]
+    streams = sum(1 for s in mw._slots.values() if s.get("stream"))
+    oldest = 0.0
+    for s in main:
+        age = now - float(s.get("acquired_at") or now)
+        if age > oldest:
+            oldest = age
+    return {
+        "used": len(main),
+        "max": int(mw._policy.max_concurrency),
+        "oldest_held_s": round(oldest, 1),
+        "draining": int(mw._draining),
+        "streams_used": int(streams),
+        "streams_max": int(mw._policy.max_sse_connections),
+    }
+
+
+def _disconnect_tail(disconnected: "asyncio.Event"):
+    """Receive tail for after a replayed body: suspends until the real
+    channel reported the client gone, then yields http.disconnect —
+    repeatedly, so a late StreamingResponse listener never hangs."""
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def _bodyless_receive(disconnected: "asyncio.Event"):
+    """The handler's receive while the watcher owns the real channel:
+    one empty http.request (what ASGI servers send for bodyless methods),
+    then http.disconnect repeatedly once the client is gone."""
+
+    state = {"sent": False}
+
+    async def receive():
+        if not state["sent"]:
+            state["sent"] = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def _tee_arm_after_body(receive, disconnected: "asyncio.Event", arm):
+    """A Content-Length body: the handler owns the real channel and its
+    flow control WHILE the body streams (an eager tee would buffer a 75MB
+    upload in middleware memory). The moment the last body chunk passes
+    through, the watcher becomes the channel's single reader (`arm()`) —
+    so a client that leaves after uploading is still seen (the incident
+    shape: a plain JSON POST parked on a starved pool) — and any later
+    handler poll (a StreamingResponse disconnect listener) waits on the
+    watcher's verdict instead: two concurrent readers of a server's
+    receive() would race for its messages."""
+
+    state = {"handed_over": False}
+
+    async def rx():
+        if state["handed_over"]:
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+        message = await receive()
+        mtype = message.get("type")
+        if mtype == "http.disconnect":
+            state["handed_over"] = True
+            disconnected.set()
+            return message
+        if mtype == "http.request" and not message.get("more_body", False):
+            state["handed_over"] = True
+            arm()
+        return message
+
+    return rx
+
+
+async def _watch_disconnect(receive, disconnected: "asyncio.Event") -> None:
+    """Drain the real channel until it reports http.disconnect. A transport
+    error from receive() counts as the client being gone — the watcher must
+    never die unhandled (its wake is read as a departure signal)."""
+    try:
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                disconnected.set()
+                return
+    except asyncio.CancelledError:
+        # The handler finished first; the watch ends without a verdict.
+        raise
+    except Exception:
+        disconnected.set()
+        return
+
+
 class GatewaySecurityMiddleware:
     """ASGI middleware to secure /api/gateway/* endpoints."""
 
@@ -625,6 +787,23 @@ class GatewaySecurityMiddleware:
         self._policy = policy
         self._sema = asyncio.Semaphore(int(policy.max_concurrency))
         self._sse_sema = asyncio.Semaphore(int(policy.max_sse_connections))
+        # Held slots, keyed by an opaque per-request object: path, method,
+        # acquired_at, state, stream, credential. Maintained ONLY by the
+        # acquire/release path; read by _occupancy_detail (the 429 that says
+        # WHY) and concurrency_snapshot (/api/health — 2026-12-30 incident:
+        # 10h of blind 429s).
+        self._slots: dict = {}
+        # Main-pool slots held per credential (token fp / session / source).
+        self._cred_held: Dict[str, int] = {}
+        # Writes whose client left: slot released, handler still finishing.
+        self._draining: int = 0
+        # STRONG references to abandoned handler tasks (asyncio holds tasks
+        # weakly): without these, a draining write awaiting request-local
+        # state is garbage-collected mid-write — "Task was destroyed but it
+        # is pending", the torn write the drain path exists to prevent.
+        self._abandoned: set = set()
+        global _ACTIVE_MIDDLEWARE
+        _ACTIVE_MIDDLEWARE = weakref.ref(self)
         self._lockouts = _AuthLockoutTracker(
             after_failures=policy.lockout_after_failures,
             base_s=policy.lockout_base_s,
@@ -1407,6 +1586,32 @@ class GatewaySecurityMiddleware:
     ) -> None:
         await self._send_json(send, status=status, payload={"detail": detail}, headers=headers)
 
+    def _occupancy_detail(self, *, stream: bool = False, authenticated: bool = True) -> str:
+        """The 429 names the occupancy of the pool that REFUSED (a stream
+        429 must not report the main pool), so the next 10-hour incident is
+        a one-glance diagnosis. The oldest holder's method+path appears
+        only for an authenticated caller: public auth paths (login,
+        onboarding) reach the semaphore without a principal, and an
+        anonymous caller must not read what the gateway is doing —
+        aggregate numbers only, the same rule as /api/health."""
+        now = time.time()
+        held_slots = [s for s in self._slots.values() if bool(s.get("stream")) == bool(stream)]
+        cap = int(self._policy.max_sse_connections if stream else self._policy.max_concurrency)
+        label = "stream limit" if stream else "concurrency limit"
+        oldest = 0.0
+        held = ""
+        for s in held_slots:
+            age = now - float(s.get("acquired_at") or now)
+            if age > oldest:
+                oldest = age
+                held = f"{s.get('method')} {s.get('path')}"
+        if held_slots:
+            msg = f"Too Many Requests ({label}: {len(held_slots)}/{cap} in flight, oldest held {int(oldest)}s"
+            if authenticated and held:
+                msg += f": {held}"
+            return msg + ")"
+        return f"Too Many Requests ({label})"
+
     async def _try_acquire(self, sem: asyncio.Semaphore, *, timeout_s: float = 0.01) -> bool:
         try:
             await asyncio.wait_for(sem.acquire(), timeout=float(timeout_s))
@@ -1468,6 +1673,9 @@ class GatewaySecurityMiddleware:
         session_authenticated: bool = False
 
         response_started: bool = False
+        # A drained write's audit row waits for the handler's real outcome
+        # (the done-callback finalizes it; the outer finally skips it).
+        audit_deferred: Dict[str, bool] = {"deferred": False}
 
         async def _send_wrapped(message: dict) -> None:
             nonlocal status_code, response_started
@@ -1781,7 +1989,16 @@ class GatewaySecurityMiddleware:
                     more = True
                     while more:
                         message = await receive()
-                        if message.get("type") != "http.request":
+                        mtype = message.get("type")
+                        if mtype == "http.disconnect":
+                            # The client left mid-upload. uvicorn's receive()
+                            # returns this WITHOUT suspending once the socket
+                            # is gone, so `continue` here was a synchronous
+                            # spin that froze the whole event loop until the
+                            # watchdog killed the process (R13.1 class;
+                            # 2026-12-30 adversarial review, finding 2).
+                            return
+                        if mtype != "http.request":
                             continue
                         body = message.get("body", b"") or b""
                         more = bool(message.get("more_body", False))
@@ -1795,38 +2012,247 @@ class GatewaySecurityMiddleware:
                                 return
                     buffered_body = b"".join(chunks)
 
-            # Concurrency limits: separate pool for SSE streams.
-            is_sse = path.endswith("/ledger/stream") or path.endswith("/view/stream") or path.endswith("/voice/tts/stream")
-            sem = self._sse_sema if is_sse else self._sema
-            acquired = await self._try_acquire(sem)
-            if not acquired:
-                await self._reject(
-                    _send_wrapped,
-                    status=429,
-                    detail="Too Many Requests (concurrency limit)",
-                    headers=[(b"retry-after", b"1")],
-                )
-                return
+            # Concurrency limits: separate pool for long-lived streams
+            # (registered beside their route definitions, never guessed
+            # from a suffix list here).
+            is_stream = any(path.endswith(s) for s in _STREAM_ROUTE_SUFFIXES)
+            sem = self._sse_sema if is_stream else self._sema
+            # The authenticated liveness probe never queues behind the pool:
+            # a probe that can 429 is decoration (2026-12-30: every route
+            # answered 429 for 10h and nothing could say why). Auth already
+            # ran above; the ping route must stay O(1) and touch no pool.
+            bypass_sema = path == "/api/gateway/ping" and method in {"GET", "HEAD"}
+            # The credential this request holds its slot AS. Never the
+            # principal: everything local resolves to the one "admin"
+            # principal, so a per-principal cap would be one shared bucket.
+            if presented_token_fp:
+                credential_key = f"token:{presented_token_fp}"
+            elif session_id:
+                credential_key = f"session:{session_id}"
+            elif principal is not None:
+                credential_key = f"source:{principal.source}"
+            else:
+                credential_key = f"ip:{ip}"
+            cred_counted = False
+            if not bypass_sema:
+                acquired = await self._try_acquire(sem)
+                if not acquired:
+                    await self._reject(
+                        _send_wrapped,
+                        status=429,
+                        detail=self._occupancy_detail(stream=is_stream, authenticated=principal is not None),
+                        headers=[(b"retry-after", b"1")],
+                    )
+                    return
+                # Per-credential cap (fairness): checked AFTER the global
+                # acquire, with no await between check and increment (atomic
+                # on the event loop), and decremented by the SAME
+                # single-owner release as the global slot — two counters
+                # with two owners would be two chances to double-release.
+                cred_cap = int(self._policy.max_concurrency_per_credential)
+                if cred_cap > 0 and not is_stream:
+                    held_by_cred = int(self._cred_held.get(credential_key, 0))
+                    if held_by_cred >= cred_cap:
+                        try:
+                            sem.release()
+                        except Exception:
+                            pass
+                        await self._reject(
+                            _send_wrapped,
+                            status=429,
+                            detail=(
+                                f"Too Many Requests (this credential holds "
+                                f"{held_by_cred}/{cred_cap} slots)"
+                            ),
+                            headers=[(b"retry-after", b"1")],
+                        )
+                        return
+                    self._cred_held[credential_key] = held_by_cred + 1
+                    cred_counted = True
 
-            principal_token = set_current_gateway_principal(principal)
-            try:
-                try:
-                    if buffered_body is None:
-                        return await self._app(scope, receive, _send_wrapped)
+            # Release has exactly ONE owner: asyncio.Semaphore.release() is
+            # unbounded, so a double release would permanently inflate the
+            # cap — the invisible mirror image of the leak (review F5).
+            slot_key = object()
+            slot_state = {
+                "path": path,
+                "method": method,
+                "acquired_at": time.time(),
+                "state": "running",
+                "stream": bool(is_stream),
+                "credential": credential_key,
+            }
+            if not bypass_sema:
+                self._slots[slot_key] = slot_state
+            _released = {"done": False}
 
-                    # Replay the buffered body, then hand over to the
-                    # connection's own receive (R13.1): a replay that keeps
-                    # answering "empty body" without suspending made every
-                    # StreamingResponse's disconnect listener a busy loop on
-                    # the event loop — the 2026-10-04 watchdog incident.
-                    from ..asgi_receive import replay_body_receive
-
-                    return await self._app(scope, replay_body_receive(buffered_body, then=receive), _send_wrapped)
-                finally:
+            def _release_once(state: str = "done") -> None:
+                if _released["done"]:
+                    return
+                _released["done"] = True
+                slot_state["state"] = state
+                self._slots.pop(slot_key, None)
+                if cred_counted:
+                    held_now = int(self._cred_held.get(credential_key, 1))
+                    if held_now <= 1:
+                        self._cred_held.pop(credential_key, None)
+                    else:
+                        self._cred_held[credential_key] = held_now - 1
+                if not bypass_sema:
                     try:
                         sem.release()
                     except Exception:
                         pass
+
+            principal_token = set_current_gateway_principal(principal)
+            try:
+                if bypass_sema:
+                    # The probe holds no slot, so there is nothing to
+                    # reclaim on a disconnect: it stays on the direct
+                    # path (overhead budget: <50µs over the old ping).
+                    return await self._app(scope, receive, _send_wrapped)
+
+                # WHO OWNS THE BODY decides who reads the raw channel
+                # (review F6): bodyless requests and buffered (chunked)
+                # writes — the middleware owns it; the handler gets a
+                # synthetic receive and the watcher owns the real one from
+                # the start. Content-Length bodies — the HANDLER owns
+                # receive and the flow control while the body streams, and
+                # the tee hands the channel to the watcher the moment the
+                # last chunk passes through (DESIGN §1a: an ordinary JSON
+                # POST parked on a starved pool was the incident's most
+                # common shape). A handler that parks WITHOUT ever reading
+                # its body stays unwatched until it returns — that residue
+                # is visible in the slot registry.
+                has_body = False
+                cl_hdr = self._header(scope, "content-length")
+                if cl_hdr is not None:
+                    try:
+                        has_body = int(cl_hdr) > 0
+                    except Exception:
+                        has_body = True
+                if (self._header(scope, "transfer-encoding") or "").strip():
+                    has_body = True
+
+                disconnected = asyncio.Event()
+                armed: Dict[str, Any] = {"watcher": None}
+
+                def _arm_watcher() -> None:
+                    # From here the watcher is the real channel's SINGLE
+                    # reader (two concurrent readers would race for its
+                    # messages).
+                    if armed["watcher"] is None:
+                        armed["watcher"] = asyncio.ensure_future(_watch_disconnect(receive, disconnected))
+
+                if buffered_body is not None:
+                    # Replay the buffered body, then a tail that suspends
+                    # until the REAL channel reported the client gone
+                    # (R13.1: the tail must never answer without
+                    # suspending).
+                    from ..asgi_receive import replay_body_receive
+
+                    handler_receive = replay_body_receive(
+                        buffered_body, then=_disconnect_tail(disconnected)
+                    )
+                    _arm_watcher()
+                elif not has_body:
+                    handler_receive = _bodyless_receive(disconnected)
+                    _arm_watcher()
+                else:
+                    handler_receive = _tee_arm_after_body(receive, disconnected, _arm_watcher)
+
+                handler_task = asyncio.ensure_future(
+                    self._app(scope, handler_receive, _send_wrapped)
+                )
+                # The wake signal is the EVENT, not the watcher task: on the
+                # tee path the watcher arms only once the body completed.
+                gone = asyncio.ensure_future(disconnected.wait())
+                try:
+                    try:
+                        await asyncio.wait(
+                            {handler_task, gone},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    except asyncio.CancelledError:
+                        # The middleware's own task is being cancelled (hard
+                        # shutdown): propagate to the handler instead of
+                        # orphaning it unsupervised (review F10a).
+                        handler_task.cancel()
+                        raise
+
+                    if handler_task.done():
+                        return await handler_task
+
+                    # The client-gone signal fired. uvicorn also yields
+                    # http.disconnect once the response completed — that is
+                    # a handler FINISHING, not a client leaving (review
+                    # F9a).
+                    if response_started:
+                        return await handler_task
+
+                    # At stop-begin, EndStreamsOnShutdown (outermost)
+                    # synthesizes http.disconnect to every GET. Its
+                    # documented contract: live streams end at once
+                    # (response_started, above); every OTHER request keeps
+                    # the bounded drain window. Keep that contract — during
+                    # a shutdown a not-yet-answering GET is awaited, not
+                    # cancelled; uvicorn bounds the wait.
+                    if _shutdown_began():
+                        return await handler_task
+
+                    # A genuine client departure mid-request. Reads are safe
+                    # to cancel; writes are NOT — cancellation at an
+                    # arbitrary await point tears multi-step writes, and
+                    # mass client timeouts are exactly the incident
+                    # condition (review F4). Either way the SLOT frees NOW:
+                    # release never waits on the handler actually finishing
+                    # — a sync route cannot be awaited-after-cancel
+                    # (review F3).
+                    draining = False
+                    if method in {"GET", "HEAD"}:
+                        handler_task.cancel()
+                        _release_once("cancelled-client-gone")
+                    else:
+                        draining = True
+                        self._draining += 1
+                        _release_once("draining-client-gone")
+                        # The audit row waits for the handler's real
+                        # outcome: finalizing now would record status 0 for
+                        # every drained write.
+                        audit_deferred["deferred"] = True
+                    # Hold the abandoned task STRONGLY: asyncio keeps only
+                    # weak task references, and a draining write awaiting
+                    # request-local state would otherwise be
+                    # garbage-collected mid-write ("Task was destroyed but
+                    # it is pending" — a torn write, silently).
+                    self._abandoned.add(handler_task)
+
+                    def _reap(task) -> None:
+                        self._abandoned.discard(task)
+                        if draining:
+                            self._draining -= 1
+                        if not task.cancelled():
+                            exc = task.exception()
+                            if exc is not None:
+                                logging.getLogger("abstractgateway.security").warning(
+                                    "handler for %s %s failed after its client left: %r",
+                                    method,
+                                    path,
+                                    exc,
+                                )
+                        if audit_deferred["deferred"]:
+                            _finalize_audit()
+
+                    handler_task.add_done_callback(_reap)
+                    return
+                finally:
+                    gone.cancel()
+                    if armed["watcher"] is not None:
+                        armed["watcher"].cancel()
+                    _release_once()
+            except BaseException:
+                _release_once("error")
+                raise
             finally:
                 reset_current_gateway_principal(principal_token)
         except Exception as e:
@@ -1858,4 +2284,5 @@ class GatewaySecurityMiddleware:
             except Exception:
                 raise e
         finally:
-            _finalize_audit()
+            if not audit_deferred["deferred"]:
+                _finalize_audit()

@@ -122,6 +122,7 @@ from ..run_retention import (
 )
 from ..session_history_bloc import assemble_session_history_bloc, parse_created_at_cursor
 from ..security import load_gateway_auth_policy_from_env
+from ..security.gateway_security import register_stream_route as _register_stream_route
 from ..security.sessions import (
     GatewaySessionStore,
     gateway_csrf_cookie_name,
@@ -28928,6 +28929,11 @@ async def model_download_cancel(job_id: str, request: Request) -> Dict[str, Any]
     if job is None:
         raise HTTPException(status_code=404, detail=f"No download job {job_id!r}.")
     return {"ok": True, "job": job}
+
+
+# A long-lived stream: a stream-pool slot, never a main-pool slot
+# (registered beside the definition; see gateway_security.register_stream_route).
+_register_stream_route("/models/downloads/stream")
 
 
 @router.get("/models/downloads/stream")
