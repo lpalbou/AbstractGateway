@@ -29,6 +29,67 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 
 
+def disconnect_tail(disconnected: "asyncio.Event") -> Receive:
+    """A receive tail for after a replayed body: suspends until the real
+    channel reported the client gone, then yields ``http.disconnect`` —
+    repeatedly, the same answer a real server gives after a disconnect, so
+    a late ``StreamingResponse`` listener never hangs."""
+
+    async def receive() -> Message:
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def bodyless_receive(disconnected: "asyncio.Event") -> Receive:
+    """The handler's receive while a watcher owns the real channel: one
+    empty ``http.request`` (what ASGI servers send for bodyless methods),
+    then ``http.disconnect`` once the client is gone — after suspending on
+    the event, never answering in a busy loop."""
+
+    state: Dict[str, bool] = {"sent": False}
+
+    async def receive() -> Message:
+        if not state["sent"]:
+            state["sent"] = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+def tee_arm_after_body(receive: Receive, disconnected: "asyncio.Event", arm: Callable[[], None]) -> Receive:
+    """A Content-Length body: the handler owns the real channel and its
+    flow control WHILE the body streams (an eager tee would buffer a 75MB
+    upload in middleware memory). The moment the last body chunk passes
+    through, ``arm()`` makes the watcher the channel's single reader — so
+    a client that leaves after uploading is still seen — and any later
+    handler poll (a ``StreamingResponse`` disconnect listener) suspends on
+    the watcher's verdict instead: two concurrent readers of a server's
+    receive() would race for its messages."""
+
+    state: Dict[str, bool] = {"handed_over": False}
+
+    async def rx() -> Message:
+        if state["handed_over"]:
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+        message = await receive()
+        mtype = message.get("type")
+        if mtype == "http.disconnect":
+            state["handed_over"] = True
+            disconnected.set()
+            return message
+        if mtype == "http.request" and not message.get("more_body", False):
+            state["handed_over"] = True
+            arm()
+        return message
+
+    return rx
+
+
 def replay_body_receive(body: bytes, then: Optional[Receive] = None) -> Receive:
     """A receive that yields ``body`` once, then suspends.
 

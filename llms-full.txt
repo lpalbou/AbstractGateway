@@ -1364,11 +1364,18 @@ settings, not environment variables:
 A stored change applies at the next start (the pools are built when the
 server starts). A slot is reclaimed when its client disconnects: reads are
 cancelled, writes finish server-side ("draining") so a client timeout never
-tears a half-written change. The authenticated probe `GET /api/gateway/ping`
+tears a half-written change. Draining work is itself bounded: while as many
+writes are still finishing for gone clients as the pool holds, a new write
+is refused by name, and a credential's still-draining writes stay charged
+against its own cap until they finish — a client that times out and retries
+in a loop cannot multiply server-side work. One credential may hold at most
+half the stream pool. The authenticated probe `GET /api/gateway/ping`
 never queues behind the pool, and `GET /api/health` (outside the security
 layer) reports the aggregate occupancy as `slots`
 (`{used, max, oldest_held_s, draining, streams_used, streams_max}`), so a
-saturated gateway is a one-glance diagnosis rather than a mystery.
+saturated gateway is a one-glance diagnosis rather than a mystery. The
+`429` detail names the refusing pool's occupancy; the oldest holder's
+method and path are shown to admins only.
 
 The old `ABSTRACTGATEWAY_MAX_CONCURRENCY` / `ABSTRACTGATEWAY_MAX_SSE`
 variables are deprecated: they still apply when neither a flag nor a stored

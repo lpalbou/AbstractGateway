@@ -21,10 +21,16 @@
 
 ### Added
 
-- **The gateway is never blind while saturated.** The `429` names the occupancy ("147/256 in flight,
-  oldest held 12s: GET …"), the authenticated probe `GET /api/gateway/ping` never queues behind the
-  pool, and `GET /api/health` reports aggregate `slots` (`{used, max, oldest_held_s, draining,
-  streams_used, streams_max}`) from outside the security layer.
+- **The gateway is never blind while saturated.** The `429` names the refusing pool's occupancy
+  ("147/256 in flight, oldest held 12s" — the oldest holder's method+path shown to admins only),
+  the authenticated probe `GET /api/gateway/ping` never queues behind the pool, and
+  `GET /api/health` reports aggregate `slots` (`{used, max, oldest_held_s, draining, streams_used,
+  streams_max}`) from outside the security layer.
+- **Released-on-disconnect work is bounded.** While as many writes are still draining for gone
+  clients as the pool holds, a new write is refused by name ("N writes are still finishing for
+  clients that left") — a client that times out and retries in a loop cannot multiply server-side
+  work — and a credential's still-draining writes stay charged against its own cap until they
+  truly finish.
 - **Concurrency limits are flags and stored settings** (ADR 0056): `serve --max-concurrency`
   (default raised 64 → 256), `--max-per-credential` (new: one token, session or app cannot hold the
   whole pool; default 64, 0 = off) and `--max-streams` (default 32), or
@@ -32,7 +38,11 @@
   — stored changes apply at the next start, and every settings surface says so.
 - **Long-lived streams hold stream-pool slots** (`register_stream_route`, called beside the route
   definition): `/me/events/stream` and `/models/downloads/stream` no longer occupy main-pool slots
-  for hours or distort the oldest-held diagnosis.
+  for hours or distort the oldest-held diagnosis. One credential may hold at most half the stream
+  pool, so a reconnect leak in one app cannot starve the others.
+- **Cost, measured** (synthetic ASGI bench, p50): the authenticated probe got faster (40.0µs
+  against 45.1µs — it skips the semaphore); a plain watched GET pays the disconnect-watch
+  machinery, 52.5µs → 218.4µs.
 
 ### Deprecated
 

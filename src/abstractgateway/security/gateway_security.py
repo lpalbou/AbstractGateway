@@ -673,6 +673,8 @@ def register_stream_route(suffix: str) -> None:
         _STREAM_ROUTE_SUFFIXES.add(s)
 
 
+# Last-writer-wins by design: one gateway process holds ONE security
+# middleware; a test that builds several reads the newest one's snapshot.
 _ACTIVE_MIDDLEWARE: Optional["weakref.ReferenceType"] = None
 
 
@@ -701,64 +703,12 @@ def concurrency_snapshot() -> Optional[Dict[str, Any]]:
     }
 
 
-def _disconnect_tail(disconnected: "asyncio.Event"):
-    """Receive tail for after a replayed body: suspends until the real
-    channel reported the client gone, then yields http.disconnect —
-    repeatedly, so a late StreamingResponse listener never hangs."""
-
-    async def receive():
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    return receive
-
-
-def _bodyless_receive(disconnected: "asyncio.Event"):
-    """The handler's receive while the watcher owns the real channel:
-    one empty http.request (what ASGI servers send for bodyless methods),
-    then http.disconnect repeatedly once the client is gone."""
-
-    state = {"sent": False}
-
-    async def receive():
-        if not state["sent"]:
-            state["sent"] = True
-            return {"type": "http.request", "body": b"", "more_body": False}
-        await disconnected.wait()
-        return {"type": "http.disconnect"}
-
-    return receive
-
-
-def _tee_arm_after_body(receive, disconnected: "asyncio.Event", arm):
-    """A Content-Length body: the handler owns the real channel and its
-    flow control WHILE the body streams (an eager tee would buffer a 75MB
-    upload in middleware memory). The moment the last body chunk passes
-    through, the watcher becomes the channel's single reader (`arm()`) —
-    so a client that leaves after uploading is still seen (the incident
-    shape: a plain JSON POST parked on a starved pool) — and any later
-    handler poll (a StreamingResponse disconnect listener) waits on the
-    watcher's verdict instead: two concurrent readers of a server's
-    receive() would race for its messages."""
-
-    state = {"handed_over": False}
-
-    async def rx():
-        if state["handed_over"]:
-            await disconnected.wait()
-            return {"type": "http.disconnect"}
-        message = await receive()
-        mtype = message.get("type")
-        if mtype == "http.disconnect":
-            state["handed_over"] = True
-            disconnected.set()
-            return message
-        if mtype == "http.request" and not message.get("more_body", False):
-            state["handed_over"] = True
-            arm()
-        return message
-
-    return rx
+# Every synthetic receive is built in asgi_receive (the R13.1 structural
+# guard keeps it that way: a hand-rolled replay that answers without
+# suspending is how the 2026-10-04 event-loop spin came in).
+from ..asgi_receive import bodyless_receive as _bodyless_receive
+from ..asgi_receive import disconnect_tail as _disconnect_tail
+from ..asgi_receive import tee_arm_after_body as _tee_arm_after_body
 
 
 async def _watch_disconnect(receive, disconnected: "asyncio.Event") -> None:
@@ -793,8 +743,14 @@ class GatewaySecurityMiddleware:
         # WHY) and concurrency_snapshot (/api/health — 2026-12-30 incident:
         # 10h of blind 429s).
         self._slots: dict = {}
-        # Main-pool slots held per credential (token fp / session / source).
-        self._cred_held: Dict[str, int] = {}
+        # Slots held per (credential, pool): token fp / session / source,
+        # "main" or "stream".
+        self._cred_held: Dict[Any, int] = {}
+        # A credential's writes still draining for gone clients: counted
+        # against its cap at ADMISSION (adversarial review 4: without this,
+        # a POST+disconnect loop multiplies server-side work unbounded).
+        # Incremented in the drain branch, decremented ONLY by _reap.
+        self._cred_draining: Dict[str, int] = {}
         # Writes whose client left: slot released, handler still finishing.
         self._draining: int = 0
         # STRONG references to abandoned handler tasks (asyncio holds tasks
@@ -1590,10 +1546,12 @@ class GatewaySecurityMiddleware:
         """The 429 names the occupancy of the pool that REFUSED (a stream
         429 must not report the main pool), so the next 10-hour incident is
         a one-glance diagnosis. The oldest holder's method+path appears
-        only for an authenticated caller: public auth paths (login,
-        onboarding) reach the semaphore without a principal, and an
-        anonymous caller must not read what the gateway is doing —
-        aggregate numbers only, the same rule as /api/health."""
+        only for an ADMIN caller: under the user registry it is another
+        user's activity (run ids, session paths), and public auth paths
+        (login, onboarding) reach the semaphore with no principal at all —
+        everyone else gets aggregate numbers only, the same rule as
+        /api/health. (On a single-owner box every local caller resolves to
+        the admin principal, so the diagnosis is as rich as before.)"""
         now = time.time()
         held_slots = [s for s in self._slots.values() if bool(s.get("stream")) == bool(stream)]
         cap = int(self._policy.max_sse_connections if stream else self._policy.max_concurrency)
@@ -2034,13 +1992,33 @@ class GatewaySecurityMiddleware:
             else:
                 credential_key = f"ip:{ip}"
             cred_counted = False
+            cred_slot_key = (credential_key, "stream" if is_stream else "main")
             if not bypass_sema:
+                # Drain ceiling (adversarial review 4, blocker 1): release-
+                # on-disconnect must not let a POST+disconnect loop stack
+                # unbounded server-side work. While as many writes are
+                # still draining for gone clients as the pool holds, a new
+                # non-stream write is refused outright, by name.
+                if is_write and not is_stream and self._draining >= int(self._policy.max_concurrency):
+                    await self._reject(
+                        _send_wrapped,
+                        status=429,
+                        detail=(
+                            f"Too Many Requests ({int(self._draining)} writes are still "
+                            "finishing for clients that left; try again shortly)"
+                        ),
+                        headers=[(b"retry-after", b"1")],
+                    )
+                    return
                 acquired = await self._try_acquire(sem)
                 if not acquired:
                     await self._reject(
                         _send_wrapped,
                         status=429,
-                        detail=self._occupancy_detail(stream=is_stream, authenticated=principal is not None),
+                        detail=self._occupancy_detail(
+                            stream=is_stream,
+                            authenticated=principal is not None and principal.is_admin(),
+                        ),
                         headers=[(b"retry-after", b"1")],
                     )
                     return
@@ -2049,25 +2027,43 @@ class GatewaySecurityMiddleware:
                 # on the event loop), and decremented by the SAME
                 # single-owner release as the global slot — two counters
                 # with two owners would be two chances to double-release.
-                cred_cap = int(self._policy.max_concurrency_per_credential)
-                if cred_cap > 0 and not is_stream:
-                    held_by_cred = int(self._cred_held.get(credential_key, 0))
-                    if held_by_cred >= cred_cap:
+                # Main pool: the configured cap, and the credential's
+                # still-draining writes count against it (freed only when
+                # the handler truly finishes, in _reap). Stream pool: a
+                # derived allowance of half the pool, so one app's
+                # EventSource reconnect leak cannot hold every stream slot.
+                if is_stream:
+                    cred_cap = max(1, int(self._policy.max_sse_connections) // 2)
+                else:
+                    cred_cap = int(self._policy.max_concurrency_per_credential)
+                if cred_cap > 0:
+                    held_by_cred = int(self._cred_held.get(cred_slot_key, 0))
+                    draining_by_cred = 0 if is_stream else int(self._cred_draining.get(credential_key, 0))
+                    if held_by_cred + draining_by_cred >= cred_cap:
                         try:
                             sem.release()
                         except Exception:
                             pass
+                        if is_stream:
+                            detail = (
+                                f"Too Many Requests (this credential holds "
+                                f"{held_by_cred}/{cred_cap} stream slots)"
+                            )
+                        else:
+                            detail = f"Too Many Requests (this credential holds {held_by_cred}"
+                            if draining_by_cred:
+                                detail += f" slots and {draining_by_cred} still-draining writes"
+                            else:
+                                detail += " slots"
+                            detail += f", cap {cred_cap})"
                         await self._reject(
                             _send_wrapped,
                             status=429,
-                            detail=(
-                                f"Too Many Requests (this credential holds "
-                                f"{held_by_cred}/{cred_cap} slots)"
-                            ),
+                            detail=detail,
                             headers=[(b"retry-after", b"1")],
                         )
                         return
-                    self._cred_held[credential_key] = held_by_cred + 1
+                    self._cred_held[cred_slot_key] = held_by_cred + 1
                     cred_counted = True
 
             # Release has exactly ONE owner: asyncio.Semaphore.release() is
@@ -2093,11 +2089,11 @@ class GatewaySecurityMiddleware:
                 slot_state["state"] = state
                 self._slots.pop(slot_key, None)
                 if cred_counted:
-                    held_now = int(self._cred_held.get(credential_key, 1))
+                    held_now = int(self._cred_held.get(cred_slot_key, 1))
                     if held_now <= 1:
-                        self._cred_held.pop(credential_key, None)
+                        self._cred_held.pop(cred_slot_key, None)
                     else:
-                        self._cred_held[credential_key] = held_now - 1
+                        self._cred_held[cred_slot_key] = held_now - 1
                 if not bypass_sema:
                     try:
                         sem.release()
@@ -2124,15 +2120,22 @@ class GatewaySecurityMiddleware:
                 # common shape). A handler that parks WITHOUT ever reading
                 # its body stays unwatched until it returns — that residue
                 # is visible in the slot registry.
+                # Body headers matter only on writes: no gateway GET/HEAD
+                # route reads a body, and honoring an attacker-supplied
+                # Content-Length on a read would let the client OPT OUT of
+                # the disconnect watch (slot held until return — the very
+                # leak this fix removes). A read's stray body chunks are
+                # drained and discarded by the watcher.
                 has_body = False
-                cl_hdr = self._header(scope, "content-length")
-                if cl_hdr is not None:
-                    try:
-                        has_body = int(cl_hdr) > 0
-                    except Exception:
+                if is_write:
+                    cl_hdr = self._header(scope, "content-length")
+                    if cl_hdr is not None:
+                        try:
+                            has_body = int(cl_hdr) > 0
+                        except Exception:
+                            has_body = True
+                    if (self._header(scope, "transfer-encoding") or "").strip():
                         has_body = True
-                if (self._header(scope, "transfer-encoding") or "").strip():
-                    has_body = True
 
                 disconnected = asyncio.Event()
                 armed: Dict[str, Any] = {"watcher": None}
@@ -2209,12 +2212,22 @@ class GatewaySecurityMiddleware:
                     # — a sync route cannot be awaited-after-cancel
                     # (review F3).
                     draining = False
+                    drain_cred = False
                     if method in {"GET", "HEAD"}:
                         handler_task.cancel()
                         _release_once("cancelled-client-gone")
                     else:
                         draining = True
                         self._draining += 1
+                        if cred_counted and not is_stream:
+                            # The credential's budget stays charged while
+                            # its write drains (decremented only by _reap):
+                            # without this, a POST+disconnect loop frees
+                            # its budget at drain time and stacks work.
+                            self._cred_draining[credential_key] = (
+                                int(self._cred_draining.get(credential_key, 0)) + 1
+                            )
+                            drain_cred = True
                         _release_once("draining-client-gone")
                         # The audit row waits for the handler's real
                         # outcome: finalizing now would record status 0 for
@@ -2228,9 +2241,16 @@ class GatewaySecurityMiddleware:
                     self._abandoned.add(handler_task)
 
                     def _reap(task) -> None:
+                        nonlocal error
                         self._abandoned.discard(task)
                         if draining:
                             self._draining -= 1
+                        if drain_cred:
+                            n_drain = int(self._cred_draining.get(credential_key, 1))
+                            if n_drain <= 1:
+                                self._cred_draining.pop(credential_key, None)
+                            else:
+                                self._cred_draining[credential_key] = n_drain - 1
                         if not task.cancelled():
                             exc = task.exception()
                             if exc is not None:
@@ -2240,6 +2260,9 @@ class GatewaySecurityMiddleware:
                                     path,
                                     exc,
                                 )
+                                # A drained handler that died pre-response
+                                # would otherwise audit as a bare status 0.
+                                error = f"{type(exc).__name__}: {exc}"
                         if audit_deferred["deferred"]:
                             _finalize_audit()
 

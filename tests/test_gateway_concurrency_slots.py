@@ -437,20 +437,28 @@ def test_content_length_write_disconnect_frees_the_slot_after_body_read():
 
 def test_draining_write_survives_garbage_collection():
     """asyncio holds tasks weakly: the drain path must keep a STRONG
-    reference, or a draining write awaiting request-local state is
-    destroyed mid-write by the garbage collector — a silent torn write."""
+    reference, or a draining write awaiting purely request-local state (a
+    frame-local future — an unreachable cycle once the middleware returns)
+    is destroyed mid-write by the garbage collector: "Task was destroyed
+    but it is pending", the write's second step silently lost. Mutation-
+    verified: deleting the middleware's strong-reference add turns this
+    red (an externally anchored await would keep the mutant green)."""
     import gc
 
     async def _run():
-        local_gate = {"event": None}
-        finished = {"n": 0}
+        unwound = {"n": 0, "second_step": 0}
 
         async def inner(scope, receive, send):
             await receive()  # the replayed body
-            # Request-local await state: nothing outside the task holds it.
-            local_gate["event"] = asyncio.Event()
-            await local_gate["event"].wait()
-            finished["n"] += 1
+            # Frame-local await state: NOTHING outside this task's frame
+            # references it — the pure cycle the collector would reap.
+            fut = asyncio.get_running_loop().create_future()
+            try:
+                await fut
+                unwound["second_step"] += 1
+            except asyncio.CancelledError:
+                unwound["n"] += 1
+                raise
 
         app = GatewaySecurityMiddleware(inner, policy=_policy(max_concurrency=1))
         sent = {"n": 0}
@@ -470,12 +478,18 @@ def test_draining_write_survives_garbage_collection():
         assert write_task.done(), "the middleware should have returned (drain path)"
         gc.collect()
         await asyncio.sleep(0.1)
-        assert local_gate["event"] is not None, "the handler never reached its await"
-        local_gate["event"].set()
-        await asyncio.sleep(0.1)
-        assert finished["n"] == 1, (
-            "the draining handler was garbage-collected mid-write (no strong reference held)"
+        # The draining handler must still be alive and strongly held.
+        abandoned = list(app._abandoned)
+        assert len(abandoned) == 1, (
+            "the draining handler is not strongly held — the collector reaps it mid-write"
         )
+        task = abandoned[0]
+        assert not task.done(), "the draining handler was destroyed by gc"
+        # End deterministically: cancel the drain; the handler must unwind
+        # through its except (proving the frame survived collection).
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert unwound["n"] == 1 and unwound["second_step"] == 0
 
     asyncio.run(_run())
 
@@ -544,5 +558,117 @@ def test_unauthenticated_429_is_aggregate_only():
         stuck.set()
         await asyncio.sleep(0.1)
         await _cleanup([held[0], task])
+
+    asyncio.run(_run())
+
+
+def _draining_write(app, *, token=TOKEN_A):
+    """A chunked POST whose client disconnects right after the body: the
+    slot frees, the handler drains until the test releases it."""
+    sent = {"n": 0}
+
+    async def receive():
+        sent["n"] += 1
+        if sent["n"] == 1:
+            return {"type": "http.request", "body": b"x" * 1024, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    statuses: list[int] = []
+
+    async def send(message):
+        if message.get("type") == "http.response.start":
+            statuses.append(int(message.get("status") or 0))
+
+    task = asyncio.ensure_future(app(_scope("/api/gateway/runs/start", method="POST", token=token), receive, send))
+    return task, statuses
+
+
+def test_post_disconnect_loop_is_refused_at_the_drain_ceiling():
+    """The DoS the fix could otherwise create (adversarial review 4): a
+    POST+disconnect loop frees each slot at disconnect while the handler
+    keeps working — without a ceiling the limiter no longer bounds
+    server-side write work at all. While as many writes are draining as
+    the pool holds, a new write is refused by name; reads still pass; the
+    budget frees when the drains truly finish."""
+
+    async def _run():
+        proceed = asyncio.Event()
+        finished = {"n": 0}
+
+        async def inner(scope, receive, send):
+            path = scope.get("path", "")
+            if path.endswith("/ping"):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": b"{}"})
+                return
+            await receive()
+            await proceed.wait()
+            finished["n"] += 1
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"done"})
+
+        app = GatewaySecurityMiddleware(inner, policy=_policy(max_concurrency=2))
+        drains = [_draining_write(app), _draining_write(app)]
+        await asyncio.sleep(0.3)
+        assert all(not s for _, s in drains), "the draining writes answered early"
+
+        refused_task, refused_status = _draining_write(app)
+        read_task, read_status, _ = _drive(app, "/api/gateway/runs/ping")
+        await asyncio.sleep(0.2)
+        assert refused_status and refused_status[0] == 429, (
+            f"a write past the drain ceiling got {refused_status} — the POST+disconnect loop is unbounded"
+        )
+        assert read_status and read_status[0] == 200, f"a read was refused by the drain ceiling: {read_status}"
+
+        proceed.set()
+        await asyncio.sleep(0.3)
+        assert finished["n"] == 2, "the drains did not finish"
+        after_task, after_status = _draining_write(app)
+        await asyncio.sleep(0.2)
+        assert not after_status or after_status[0] != 429, (
+            f"a write after the drains finished was refused: {after_status} — the budget never freed"
+        )
+        proceed.set()
+        await _cleanup([t for t, _ in drains] + [refused_task, read_task, after_task])
+
+    asyncio.run(_run())
+
+
+def test_credential_drain_budget_charges_until_the_handler_finishes():
+    """A credential's still-draining writes count against ITS cap at
+    admission (freed only by the reaper), while another credential is
+    untouched — the drain budget is fairness-scoped like the slot cap."""
+
+    async def _run():
+        proceed = asyncio.Event()
+
+        async def inner(scope, receive, send):
+            await receive()
+            await proceed.wait()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"done"})
+
+        app = GatewaySecurityMiddleware(
+            inner, policy=_policy(max_concurrency=8, max_concurrency_per_credential=2)
+        )
+        drains = [_draining_write(app, token=TOKEN_A), _draining_write(app, token=TOKEN_A)]
+        await asyncio.sleep(0.3)
+
+        a_task, a_status = _draining_write(app, token=TOKEN_A)
+        b_task, b_status = _draining_write(app, token=TOKEN_B)
+        await asyncio.sleep(0.2)
+        assert a_status and a_status[0] == 429, (
+            f"credential A's write got {a_status} with 2 of its writes still draining (cap 2)"
+        )
+        assert not b_status or b_status[0] != 429, f"credential B was refused by A's drains: {b_status}"
+
+        proceed.set()
+        await asyncio.sleep(0.3)
+        a2_task, a2_status = _draining_write(app, token=TOKEN_A)
+        await asyncio.sleep(0.2)
+        assert not a2_status or a2_status[0] != 429, (
+            f"credential A still refused after its drains finished: {a2_status}"
+        )
+        await _cleanup([t for t, _ in drains] + [a_task, b_task, a2_task])
 
     asyncio.run(_run())

@@ -1395,7 +1395,15 @@ def resolve_concurrency_limit(
         if raw is not None and str(raw).strip():
             try:
                 value = parse_slot_count(key, raw, minimum=1)
-            except RuntimeConfigError:
+            except RuntimeConfigError as exc:
+                # Refuse-in-words, even for a deprecated variable: garbage
+                # must not silently become the default.
+                import logging
+
+                logging.getLogger("abstractgateway.runtime_config").warning(
+                    "#FALLBACK %s=%r ignored (%s) — the default %s applies",
+                    name, raw, exc, row["default"],
+                )
                 break
             if name not in _warned_env_fallbacks:
                 _warned_env_fallbacks.add(name)
