@@ -2010,6 +2010,14 @@ class GatewaySecurityMiddleware:
                         headers=[(b"retry-after", b"1")],
                     )
                     return
+                # ORDER MATTERS for the refusal's words: the pool check
+                # runs before the credential check, so when BOTH are
+                # binding the 429 describes the pool ("2/2 in flight"),
+                # which is the constraint every caller shares. Flipping
+                # the order would make the message the per-credential one
+                # — if that ever happens, the message must still describe
+                # the binding constraint (gates_extended case J watches
+                # this).
                 acquired = await self._try_acquire(sem)
                 if not acquired:
                     await self._reject(
