@@ -312,6 +312,35 @@ pub fn activity_time_at(epoch: i64, offset: i64, today: &str) -> String {
     }
 }
 
+/// The kind badge's tooltip, in the web's words.
+pub fn kind_help(kind_label: &str) -> &'static str {
+    match kind_label {
+        "Admin" => "Admin — manages this gateway",
+        "Entity" => "Entity — a member that is an AI, with its own memory and mailbox; its creator configures it",
+        _ => "Member — signs in and runs their own agents",
+    }
+}
+
+/// The Accounts page's own view state (ride `Store::acc`).
+#[derive(Clone, Copy)]
+pub struct AccountsPage {
+    /// "Show archived" (the web remembers it per browser; here per session).
+    pub show_archived: abstracttui::reactive::Signal<bool>,
+    /// 0 = Accounts, 1 = Email for everyone (admin).
+    pub tab: abstracttui::reactive::Signal<usize>,
+    pub expanded: abstracttui::reactive::Signal<Option<usize>>,
+}
+
+impl AccountsPage {
+    pub fn create(cx: abstracttui::reactive::Scope) -> AccountsPage {
+        AccountsPage {
+            show_archived: cx.signal(false),
+            tab: cx.signal(0),
+            expanded: cx.signal(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,34 +452,5 @@ mod tests {
         .unwrap();
         assert_eq!(d.events[0].observer_path.as_deref(), Some("/runs/r1"));
         assert!(d.note.unwrap().contains("audit log"));
-    }
-}
-
-/// The kind badge's tooltip, in the web's words.
-pub fn kind_help(kind_label: &str) -> &'static str {
-    match kind_label {
-        "Admin" => "Admin — manages this gateway",
-        "Entity" => "Entity — a member that is an AI, with its own memory and mailbox; its creator configures it",
-        _ => "Member — signs in and runs their own agents",
-    }
-}
-
-/// The Accounts page's own view state (ride `Store::acc`).
-#[derive(Clone, Copy)]
-pub struct AccountsPage {
-    /// "Show archived" (the web remembers it per browser; here per session).
-    pub show_archived: abstracttui::reactive::Signal<bool>,
-    /// 0 = Accounts, 1 = Email for everyone (admin).
-    pub tab: abstracttui::reactive::Signal<usize>,
-    pub expanded: abstracttui::reactive::Signal<Option<usize>>,
-}
-
-impl AccountsPage {
-    pub fn create(cx: abstracttui::reactive::Scope) -> AccountsPage {
-        AccountsPage {
-            show_archived: cx.signal(false),
-            tab: cx.signal(0),
-            expanded: cx.signal(None),
-        }
     }
 }

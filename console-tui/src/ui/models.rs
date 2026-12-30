@@ -1699,12 +1699,13 @@ pub fn hints(ctx: &Ctx) -> Vec<(&'static str, &'static str)> {
 fn head_rows(t: &TokenSet, d: &HostStateData) -> Vec<View> {
     let mut rows: Vec<View> = Vec::new();
     if let Some(ram) = &d.ram {
-        let frac = ram.percent.map(|p| (p / 100.0) as f32).or_else(|| {
-            match (ram.used_bytes, ram.total_bytes) {
-                (Some(u), Some(total)) if total > 0 => Some(u as f32 / total as f32),
-                _ => None,
-            }
-        });
+        let frac =
+            ram.percent
+                .map(|p| (p / 100.0) as f32)
+                .or(match (ram.used_bytes, ram.total_bytes) {
+                    (Some(u), Some(total)) if total > 0 => Some(u as f32 / total as f32),
+                    _ => None,
+                });
         if let Some(frac) = frac {
             let mut text = format!("{:.0}%", f64::from(frac) * 100.0);
             if let (Some(u), Some(total)) = (ram.used_bytes, ram.total_bytes) {

@@ -172,6 +172,9 @@ impl Row {
 type ActionFn = Rc<dyn Fn(&str, &'static str)>;
 type ToggleFn = Rc<dyn Fn(&str, &'static str, bool)>;
 type KeyFn = Rc<dyn Fn(&str)>;
+/// A right-click on a row: its key and the press's screen position
+/// (the anchor for a `ContextMenu`).
+type ContextFn = Rc<dyn Fn(&str, abstracttui::base::Point)>;
 
 pub struct DataTable {
     cols: Vec<Col>,
@@ -183,6 +186,7 @@ pub struct DataTable {
     on_activate: Option<KeyFn>,
     on_space: Option<KeyFn>,
     on_focus: Option<Rc<dyn Fn()>>,
+    on_context: Option<ContextFn>,
     empty: String,
     width: i32,
     max_rows: i32,
@@ -204,6 +208,7 @@ impl DataTable {
             on_activate: None,
             on_space: None,
             on_focus: None,
+            on_context: None,
             empty: String::new(),
             width: 80,
             max_rows: 1000,
@@ -234,6 +239,14 @@ impl DataTable {
     /// Called when the table gains focus (the status bar's hint context).
     pub fn on_focus(mut self, f: impl Fn() + 'static) -> DataTable {
         self.on_focus = Some(Rc::new(f));
+        self
+    }
+    /// Right-click on a row: the row becomes the selection first, then
+    /// `f(key, screen_position)` — the seat for a `ContextMenu` carrying
+    /// the row's actions. Keyboard parity needs nothing here: every row
+    /// action already has its own key.
+    pub fn on_context(mut self, f: impl Fn(&str, abstracttui::base::Point) + 'static) -> DataTable {
+        self.on_context = Some(Rc::new(f));
         self
     }
     pub fn empty(mut self, s: impl Into<String>) -> DataTable {
@@ -348,6 +361,7 @@ impl DataTable {
             on_activate,
             on_space,
             on_focus,
+            on_context,
             empty,
             width,
             max_rows,
@@ -525,6 +539,7 @@ impl DataTable {
                     on_action.clone(),
                     on_toggle.clone(),
                     on_activate.clone(),
+                    on_context.clone(),
                 ));
             }
             col.build()
@@ -757,6 +772,7 @@ fn row_view(
     on_action: Option<ActionFn>,
     on_toggle: Option<ToggleFn>,
     on_activate: Option<KeyFn>,
+    on_context: Option<ContextFn>,
 ) -> View {
     let zebra = derive::mix(t.surface, t.surface_raised, 0.35);
     let bg = if selected {
@@ -919,19 +935,32 @@ fn row_view(
         })
         .on(Phase::Bubble, move |ectx, ev| {
             if let UiEvent::Mouse(m) = ev {
-                if matches!(m.kind, MouseKind::Down(MouseButton::Left)) {
-                    let was = selection.get_untracked().as_deref() == Some(k2.as_str())
-                        || (selected && selection.get_untracked().is_none());
-                    mark_refocus(selection);
-                    selection.set(Some(k2.clone()));
-                    // Never keep the pointer: a double-click may open a
-                    // dialog (see w::segmented).
-                    ectx.release_pointer();
-                    if ectx.click_count() >= 2 && was {
-                        if let Some(f) = &act {
-                            f(&k2);
+                match m.kind {
+                    MouseKind::Down(MouseButton::Left) => {
+                        let was = selection.get_untracked().as_deref() == Some(k2.as_str())
+                            || (selected && selection.get_untracked().is_none());
+                        mark_refocus(selection);
+                        selection.set(Some(k2.clone()));
+                        // Never keep the pointer: a double-click may open a
+                        // dialog (see w::segmented).
+                        ectx.release_pointer();
+                        if ectx.click_count() >= 2 && was {
+                            if let Some(f) = &act {
+                                f(&k2);
+                            }
                         }
                     }
+                    MouseKind::Down(MouseButton::Right) => {
+                        // Desktop convention: right-click selects, then the
+                        // row's menu opens AT the pointer.
+                        mark_refocus(selection);
+                        selection.set(Some(k2.clone()));
+                        ectx.release_pointer();
+                        if let Some(f) = &on_context {
+                            f(&k2, m.pos);
+                        }
+                    }
+                    _ => {}
                 }
             }
         });

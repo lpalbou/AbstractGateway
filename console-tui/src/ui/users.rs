@@ -465,6 +465,7 @@ fn table_region(cx: Scope, ctx: &Ctx, t: &TokenSet) -> View {
         let ctx_t = ctx.clone();
         let ctx_e = ctx.clone();
         let ctx_s = ctx.clone();
+        let ctx_m = ctx.clone();
         DataTable::new(cols, table_rows, ui.acc_key)
             .width(w)
             .max_rows(max_rows)
@@ -473,6 +474,39 @@ fn table_region(cx: Scope, ctx: &Ctx, t: &TokenSet) -> View {
             .autofocus()
             .on_focus(move || {})
             .on_action(move |key, id| row_action(cx, &ctx_a, key, id))
+            // Right-click on a row (engine 0.13's ContextMenu): the SAME
+            // actions the row's glyphs carry, each with its key as the
+            // hint, dispatched through the SAME row_action lane — a
+            // refused pick answers with the reason in the status bar,
+            // exactly like a refused glyph press.
+            .on_context(move |key, pos| {
+                select_key(&ctx_m, key);
+                let Some(r) = selected_account(&ctx_m) else {
+                    return;
+                };
+                let admin = ctx_m.store.conn.with_untracked(ConnPhase::is_admin);
+                let acts = row_actions(&r, admin);
+                if acts.is_empty() {
+                    return;
+                }
+                let items: Vec<ContextMenuItem> = acts
+                    .iter()
+                    .map(|a| {
+                        let mut it = ContextMenuItem::new(a.id, a.label.clone());
+                        if let Some(k) = a.key {
+                            it = it.hint(key_label(k));
+                        }
+                        it
+                    })
+                    .collect();
+                let ctx_run = ctx_m.clone();
+                let key_run = key.to_string();
+                let _ = ContextMenu::new(items)
+                    .access_label(format!("actions for {}", r.id))
+                    .overlays(&ctx_m.overlays)
+                    .on_action(move |id| row_action(cx, &ctx_run, &key_run, id))
+                    .open(cx, pos);
+            })
             .on_toggle(move |key, _id, want| {
                 select_key(&ctx_t, key);
                 switch_active(cx, &ctx_t, want);

@@ -3454,6 +3454,99 @@ pub fn open_route_editor(cx: Scope, ctx: &Ctx, row: RouteRow) {
     });
 }
 
+/// How the transcription line reads (its ink).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptionLevel {
+    Ready,
+    Unset,
+    Warn,
+    Error,
+}
+
+/// The `input.voice` row's served `route_hint` (round 16), in the web's
+/// words, shown under the transcription line — only on a CONFIGURED row,
+/// like the web (`defaultRowConfigured(row) ? … routeHintMarkup(row)`).
+pub fn transcription_hint(rows: &[RouteRow]) -> Option<String> {
+    let r = rows.iter().find(|r| r.key == "input.voice")?;
+    if !r.configured {
+        return None;
+    }
+    r.route_hint.as_ref().map(|h| h.text())
+}
+
+/// The transcription (speech → text, `input.voice`) line: the engine by
+/// the name the payload carries (`engine_missing.name` when Core judged
+/// the engine, else the route's provider id) and the model, then the
+/// state — "Engine missing: <Core's reason>" only when the row carries
+/// `engine_missing`. None when the gateway serves no `input.voice` row.
+pub fn transcription_line(rows: &[RouteRow]) -> Option<(String, TranscriptionLevel)> {
+    let r = rows.iter().find(|r| r.key == "input.voice")?;
+    let model = r.model.clone().unwrap_or_default();
+    let pair = |engine: &str| {
+        if model.is_empty() {
+            engine.to_string()
+        } else {
+            format!("{engine} · {model}")
+        }
+    };
+    let provider = r.provider.clone().unwrap_or_default();
+    if let Some(by) = &r.covered_by {
+        return Some((
+            format!("(speech → text): served by {by} — {}", pair(&provider)),
+            TranscriptionLevel::Ready,
+        ));
+    }
+    if r.configured {
+        if let Some(u) = &r.route_unavailable {
+            return Some((
+                format!(
+                    "(speech → text): {} — cannot run on this computer: {}",
+                    pair(&provider),
+                    u.reason
+                ),
+                TranscriptionLevel::Error,
+            ));
+        }
+        if let Some(m) = &r.engine_missing {
+            let engine = if m.name.trim().is_empty() {
+                provider.as_str()
+            } else {
+                m.name.as_str()
+            };
+            let fix = match &m.install {
+                Some(cmd) => format!(" — install: {cmd}"),
+                None => " — pick a transcription engine (Enter on input.voice)".to_string(),
+            };
+            return Some((
+                format!(
+                    "(speech → text): {} — Engine missing: {}{fix}",
+                    pair(engine),
+                    m.reason
+                ),
+                TranscriptionLevel::Warn,
+            ));
+        }
+        return Some((
+            format!("(speech → text): {} — ready", pair(&provider)),
+            TranscriptionLevel::Ready,
+        ));
+    }
+    if let Some(u) = &r.recommendation_unavailable {
+        return Some((
+            format!(
+                "(speech → text): not set — the recommended {} cannot run on this computer: {}",
+                u.pair_text(),
+                u.reason
+            ),
+            TranscriptionLevel::Warn,
+        ));
+    }
+    Some((
+        "(speech → text): not set — pick a transcription engine (Enter on input.voice)".to_string(),
+        TranscriptionLevel::Unset,
+    ))
+}
+
 #[cfg(test)]
 mod speculation_tests {
     use super::*;
@@ -3582,97 +3675,4 @@ mod speculation_tests {
         assert!(route_save_body("p", "m", None, ("", ""), ("[1]", "[1]")).is_err());
         assert!(route_save_body("p", "m", None, ("", ""), ("{nope", "")).is_err());
     }
-}
-
-/// How the transcription line reads (its ink).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TranscriptionLevel {
-    Ready,
-    Unset,
-    Warn,
-    Error,
-}
-
-/// The `input.voice` row's served `route_hint` (round 16), in the web's
-/// words, shown under the transcription line — only on a CONFIGURED row,
-/// like the web (`defaultRowConfigured(row) ? … routeHintMarkup(row)`).
-pub fn transcription_hint(rows: &[RouteRow]) -> Option<String> {
-    let r = rows.iter().find(|r| r.key == "input.voice")?;
-    if !r.configured {
-        return None;
-    }
-    r.route_hint.as_ref().map(|h| h.text())
-}
-
-/// The transcription (speech → text, `input.voice`) line: the engine by
-/// the name the payload carries (`engine_missing.name` when Core judged
-/// the engine, else the route's provider id) and the model, then the
-/// state — "Engine missing: <Core's reason>" only when the row carries
-/// `engine_missing`. None when the gateway serves no `input.voice` row.
-pub fn transcription_line(rows: &[RouteRow]) -> Option<(String, TranscriptionLevel)> {
-    let r = rows.iter().find(|r| r.key == "input.voice")?;
-    let model = r.model.clone().unwrap_or_default();
-    let pair = |engine: &str| {
-        if model.is_empty() {
-            engine.to_string()
-        } else {
-            format!("{engine} · {model}")
-        }
-    };
-    let provider = r.provider.clone().unwrap_or_default();
-    if let Some(by) = &r.covered_by {
-        return Some((
-            format!("(speech → text): served by {by} — {}", pair(&provider)),
-            TranscriptionLevel::Ready,
-        ));
-    }
-    if r.configured {
-        if let Some(u) = &r.route_unavailable {
-            return Some((
-                format!(
-                    "(speech → text): {} — cannot run on this computer: {}",
-                    pair(&provider),
-                    u.reason
-                ),
-                TranscriptionLevel::Error,
-            ));
-        }
-        if let Some(m) = &r.engine_missing {
-            let engine = if m.name.trim().is_empty() {
-                provider.as_str()
-            } else {
-                m.name.as_str()
-            };
-            let fix = match &m.install {
-                Some(cmd) => format!(" — install: {cmd}"),
-                None => " — pick a transcription engine (Enter on input.voice)".to_string(),
-            };
-            return Some((
-                format!(
-                    "(speech → text): {} — Engine missing: {}{fix}",
-                    pair(engine),
-                    m.reason
-                ),
-                TranscriptionLevel::Warn,
-            ));
-        }
-        return Some((
-            format!("(speech → text): {} — ready", pair(&provider)),
-            TranscriptionLevel::Ready,
-        ));
-    }
-    if let Some(u) = &r.recommendation_unavailable {
-        return Some((
-            format!(
-                "(speech → text): not set — the recommended {} cannot run on this computer: {}",
-                u.pair_text(),
-                u.reason
-            ),
-            TranscriptionLevel::Warn,
-        ));
-    }
-    Some((
-        "(speech → text): not set — pick a transcription engine (Enter on input.voice)".to_string(),
-        TranscriptionLevel::Unset,
-    ))
 }

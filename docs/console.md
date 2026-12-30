@@ -1034,7 +1034,13 @@ you can click.
   buttons where the web shows labels. Hovering a button, or reaching it with
   `Tab`, shows its tooltip (the web's sentence and its key), and the status
   bar names the focused control. An action that cannot apply stays visible
-  and faint; clicking it says why.
+  and faint; clicking it says why. On Accounts, right-clicking a row opens
+  the same actions as a menu at the pointer.
+- **Command palette.** `Ctrl+K` (or the **⌘** button at the right end of the
+  status bar) lists every console command — the screen jumps, Refresh, the
+  theme switch, the setup guide, the keys panel, About, the docs assistant,
+  the gateway host window and Quit. Type to filter, `Enter` runs, `Esc`
+  closes without running anything.
 - **Tables.** Click a row to select it; `↑` / `↓`, PgUp / PgDn and Home / End
   move the selection, `Enter` runs the row's first action, and the wheel
   scrolls a long table. The selected row's buttons are reachable with `Tab`.
@@ -1054,8 +1060,8 @@ you can click.
 - **Results.** A verified change shows a short message in the corner; a
   refusal stays next to the control, in the gateway's words.
 - **Themes.** `--theme gateway-dark` (default) or `--theme gateway-light`,
-  built from the web console's palettes; ☾ / ☼ or `Ctrl+T` switches between
-  them.
+  built from the web console's palettes, or any of abstracttui's 31 built-in
+  theme ids; ☾ / ☼ or `Ctrl+T` switches between dark and light.
 - **Keys.** `?` (or the **?** button at the right end of the status bar)
   lists every key of the current screen, each next to the control it
   presses, with **Quit the console**. Screens: **1** Connection, **2** Accounts,
@@ -1064,10 +1070,11 @@ you can click.
   **H** Resources, **T** Sandbox, **N** Network, **S** Setup, **I** About
   (`W` opens Accounts). Also `Tab` / `Shift+Tab` focus, `Enter` press,
   `Esc` close or back (in a text field, the first `Esc` releases it),
-  `Ctrl+N` / `Ctrl+P` next and previous step, `Ctrl+G` setup guide, `F1`
-  About, `F2` docs assistant, `F3` gateway host panel, `r` refresh, `Ctrl+L`
-  repaint, `q` / `Ctrl+C` quit. In a text field, `←` / `→` move the caret
-  and the screen stays; in the setup guide, `Ctrl+N` walks the steps.
+  `Ctrl+N` / `Ctrl+P` next and previous step, `Ctrl+G` setup guide, `Ctrl+K`
+  command palette, `F1` About, `F2` docs assistant, `F3` gateway host panel,
+  `r` refresh, `Ctrl+L` repaint, `q` / `Ctrl+C` quit. In a text field,
+  `←` / `→` move the caret and the screen stays; in the setup guide,
+  `Ctrl+N` walks the steps.
 
 ### Setup guide and browse mode
 

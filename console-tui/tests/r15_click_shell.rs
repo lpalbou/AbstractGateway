@@ -249,6 +249,10 @@ fn every_ctrl_chord_named_in_the_ui_has_a_clickable_control() {
             'U',
             "headless_ui my_email_imap_tab_is_first_default_… (Use a different account)",
         ),
+        (
+            'K',
+            "r20_palette the_palette_is_one_click_in_the_status_bar (the ⌘ button)",
+        ),
     ];
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui");
     let mut found = std::collections::BTreeMap::<char, String>::new();

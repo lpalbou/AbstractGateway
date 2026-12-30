@@ -31,6 +31,8 @@ pub mod my_email;
 pub mod network;
 /// The OpenAI API page (round 7).
 pub mod openai_api;
+/// The command palette (Ctrl+K): every console verb, found by typing.
+pub mod palette;
 pub mod providers;
 /// The header's memory/compute widget (round 14, R10.3 parity).
 pub mod resources_widget;
@@ -1091,6 +1093,8 @@ pub fn open_form_guarded(
     let guard: GuardSlot = Rc::new(RefCell::new(None));
     let guard_esc = guard.clone();
     let c_esc = closer.clone();
+    let guard_out = guard.clone();
+    let c_out = closer.clone();
     let building = (closer.clone(), ctx.ui);
     let modal = Modal::open(&ctx.overlays, cx, viewport, size, move |mcx| {
         FORM_BUILDING.with(|f| *f.borrow_mut() = Some(building));
@@ -1126,6 +1130,20 @@ pub fn open_form_guarded(
                     .build(),
             )
             .build()
+    });
+    // Engine 0.8+: a press OUTSIDE the panel closes the modal — through
+    // the engine's default path, which would bypass the form's guard
+    // (one stray click destroying a filled form) AND this app's closer
+    // (the slot would keep a dead handle and modal_epoch would never
+    // tick). Route the outside press through the SAME guard and closer
+    // the Esc key uses; on_outside_press replaces the default rule.
+    ctx.overlays.on_outside_press(modal.layer(), move || {
+        if let Some(g) = guard_out.borrow().as_ref() {
+            if g() {
+                return; // the form asked "Discard changes?"
+            }
+        }
+        c_out()
     });
     *ctx.modal.borrow_mut() = Some(modal);
 }
@@ -1182,13 +1200,98 @@ fn install_pointer_follow(cx: Scope, ctx: &Ctx) {
     });
 }
 
+/// The `q` key and the palette's Quit: quit from browse; in the wizard a
+/// REFUSAL with a reason (a swallowed key is a dead-action experience — F3).
+pub fn quit_key(ctx: &Ctx) {
+    if !ctx.ui.wizard.get_untracked() {
+        // A download or an engine install runs ON THE GATEWAY and
+        // survives us, but the console is its only live progress
+        // view — quitting mid-download is a decision, not a keystroke.
+        if ctx.screens.store.job_running()
+            || providers::engines::engine_job_running(&ctx.store)
+            || catalog::download_running()
+        {
+            ctx.store.notice.set(Some(
+                "a models/engines job is running on the gateway — c on Models or Providers \
+                 cancels it (Ctrl+C quits anyway; the gateway keeps running it)"
+                    .into(),
+            ));
+            return;
+        }
+        ctx.quitter.quit();
+    } else {
+        ctx.store.notice.set(Some(
+            "q quits in browse mode — Ctrl+C quits anywhere".into(),
+        ));
+    }
+}
+
+/// The `r` key and the palette's Refresh: reload the screen's live data,
+/// re-probe on Connection, or retry the connection when it is down.
+pub fn refresh_key(ctx: &Ctx) {
+    let s = ctx.ui.screen.get_untracked();
+    if ctx.store.conn.with_untracked(ConnPhase::is_connected) {
+        // Screen 0 has no remote domain to reload — the old
+        // "refreshing…" notice over refresh_screen's `_ => {}`
+        // was the dead-action class (F3) wearing a live label.
+        // (Screen 5 left this list with the inline sandbox: its
+        // provider picker is live data.)
+        // On Connection the live datum IS the connection: `r`
+        // re-probes it (the Re-probe button's path).
+        if matches!(s, SCREEN_CONNECTION) {
+            let (url, _) = ctx.effective_credentials();
+            ctx.store.notice.set(Some(format!("⟳ re-probing {url}…")));
+            ctx.connect_now();
+            return;
+        }
+        // The immediate ack: fast domains repaint identically
+        // (the probe-incident class) — the notice IS the trace.
+        ctx.store
+            .notice
+            .set(Some(format!("⟳ refreshing {}…", SCREENS[s])));
+        ctx.refresh_screen(s);
+    } else if matches!(ctx.store.conn.get_untracked(), ConnPhase::Verifying(_)) {
+        ctx.store.notice.set(Some(
+            "verifying the gateway connection — retrying automatically, one moment".into(),
+        ));
+    } else if matches!(ctx.store.conn.get_untracked(), ConnPhase::Probing) {
+        ctx.store
+            .notice
+            .set(Some("already probing the gateway — one moment".into()));
+    } else {
+        // Not connected (never probed, unreachable, refused): `r`
+        // means "try again" — re-probe with the same URL and token
+        // the Probe button uses. A gateway that came back (after a
+        // quit, a restart, a reboot) is one keypress away instead
+        // of a trip to the Connection screen.
+        let (url, _) = ctx.effective_credentials();
+        ctx.store
+            .notice
+            .set(Some(format!("⟳ not connected — probing {url} again…")));
+        ctx.connect_now();
+    }
+}
+
+/// A screen key (1-9, 0, V H T N S I) and the palette's "Go to …":
+/// the jump in browse mode; in the wizard a REFUSAL with a reason, so a
+/// swallowed digit never reads as a dead app (F3). A same-screen key
+/// changes nothing.
+pub fn jump_to_screen(ctx: &Ctx, i: usize) {
+    if ctx.ui.wizard.get_untracked() {
+        ctx.store.notice.set(Some(format!(
+            "screen jumps ({SCREEN_KEYS_HINT}) work in browse mode — in the guide Ctrl+N walks, Ctrl+G jumps to a step or leaves"
+        )));
+    } else if ctx.ui.screen.get_untracked() != i {
+        ctx.ui.screen.set(i);
+    }
+}
+
 pub fn root(cx: Scope, ctx: Ctx) -> View {
     let theme = use_theme(cx);
     let ui = ctx.ui;
 
     install_effects(cx, &ctx);
 
-    let quit = ctx.quitter.clone();
     let ctx_q = ctx.clone();
     let ctx_esc = ctx.clone();
     let ctx_next = ctx.clone();
@@ -1206,29 +1309,7 @@ pub fn root(cx: Scope, ctx: Ctx) -> View {
     let mut root_el = Element::new()
         .style(LayoutStyle::column())
         .shortcut(KeyChord::plain(Key::Char('q')), move |_| {
-            // q quits from browse; in wizard it is refused WITH A REASON
-            // (a swallowed key is a dead-action experience — F3).
-            if !ui.wizard.get_untracked() {
-                // A download or an engine install runs ON THE GATEWAY and
-                // survives us, but the console is its only live progress
-                // view — quitting mid-download is a decision, not a keystroke.
-                if ctx_q.screens.store.job_running()
-                    || providers::engines::engine_job_running(&ctx_q.store)
-                    || catalog::download_running()
-                {
-                    ctx_q.store.notice.set(Some(
-                        "a models/engines job is running on the gateway — c on Models or Providers \
-                         cancels it (Ctrl+C quits anyway; the gateway keeps running it)"
-                            .into(),
-                    ));
-                    return;
-                }
-                quit.quit();
-            } else {
-                ctx_q.store.notice.set(Some(
-                    "q quits in browse mode — Ctrl+C quits anywhere".into(),
-                ));
-            }
+            quit_key(&ctx_q);
         })
         .shortcut(KeyChord::plain(Key::Escape), move |_| {
             wizard_back(&ctx_esc);
@@ -1271,60 +1352,7 @@ pub fn root(cx: Scope, ctx: Ctx) -> View {
             w::theme::flip()
         })
         .shortcut(KeyChord::plain(Key::Char('r')), move |_| {
-            let s = ui.screen.get_untracked();
-            if ctx_refresh
-                .store
-                .conn
-                .with_untracked(ConnPhase::is_connected)
-            {
-                // Screen 0 has no remote domain to reload — the old
-                // "refreshing…" notice over refresh_screen's `_ => {}`
-                // was the dead-action class (F3) wearing a live label.
-                // (Screen 5 left this list with the inline sandbox: its
-                // provider picker is live data.)
-                // On Connection the live datum IS the connection: `r`
-                // re-probes it (the Re-probe button's path).
-                if matches!(s, SCREEN_CONNECTION) {
-                    let (url, _) = ctx_refresh.effective_credentials();
-                    ctx_refresh
-                        .store
-                        .notice
-                        .set(Some(format!("⟳ re-probing {url}…")));
-                    ctx_refresh.connect_now();
-                    return;
-                }
-                // The immediate ack: fast domains repaint identically
-                // (the probe-incident class) — the notice IS the trace.
-                ctx_refresh
-                    .store
-                    .notice
-                    .set(Some(format!("⟳ refreshing {}…", SCREENS[s])));
-                ctx_refresh.refresh_screen(s);
-            } else if matches!(
-                ctx_refresh.store.conn.get_untracked(),
-                ConnPhase::Verifying(_)
-            ) {
-                ctx_refresh.store.notice.set(Some(
-                    "verifying the gateway connection — retrying automatically, one moment".into(),
-                ));
-            } else if matches!(ctx_refresh.store.conn.get_untracked(), ConnPhase::Probing) {
-                ctx_refresh
-                    .store
-                    .notice
-                    .set(Some("already probing the gateway — one moment".into()));
-            } else {
-                // Not connected (never probed, unreachable, refused): `r`
-                // means "try again" — re-probe with the same URL and token
-                // the Probe button uses. A gateway that came back (after a
-                // quit, a restart, a reboot) is one keypress away instead
-                // of a trip to the Connection screen.
-                let (url, _) = ctx_refresh.effective_credentials();
-                ctx_refresh
-                    .store
-                    .notice
-                    .set(Some(format!("⟳ not connected — probing {url} again…")));
-                ctx_refresh.connect_now();
-            }
+            refresh_key(&ctx_refresh);
         })
         .shortcut(KeyChord::new(Mods::CTRL, Key::Char('l')), |_| {
             abstracttui::app::request_full_redraw();
@@ -1364,26 +1392,14 @@ pub fn root(cx: Scope, ctx: Ctx) -> View {
         let Some(key) = screen_key(i) else { continue };
         let ctx_i = ctx.clone();
         root_el = root_el.shortcut(KeyChord::plain(Key::Char(key)), move |_| {
-            if ctx_i.ui.wizard.get_untracked() {
-                ctx_i.store.notice.set(Some(format!(
-                    "screen jumps ({SCREEN_KEYS_HINT}) work in browse mode — in the guide Ctrl+N walks, Ctrl+G jumps to a step or leaves"
-                )));
-            } else if ctx_i.ui.screen.get_untracked() != i {
-                ctx_i.ui.screen.set(i);
-            }
+            jump_to_screen(&ctx_i, i);
         });
     }
     // R14.3: the old Workspaces key opens Accounts (where workspaces live).
     {
         let ctx_w = ctx.clone();
         root_el = root_el.shortcut(KeyChord::plain(Key::Char(WORKSPACES_KEY)), move |_| {
-            if ctx_w.ui.wizard.get_untracked() {
-                ctx_w.store.notice.set(Some(format!(
-                    "screen jumps ({SCREEN_KEYS_HINT}) work in browse mode — in the guide Ctrl+N walks, Ctrl+G jumps to a step or leaves"
-                )));
-            } else if ctx_w.ui.screen.get_untracked() != SCREEN_USERS {
-                ctx_w.ui.screen.set(SCREEN_USERS);
-            }
+            jump_to_screen(&ctx_w, SCREEN_USERS);
         });
     }
 
@@ -2252,7 +2268,8 @@ fn footer(_cx: Scope, ctx: &Ctx, theme: Signal<&'static abstracttui::theme::Them
                 // The header has no room for the ☾/☼ switch under 90 columns:
                 // it sits at the status bar's right end there, one click away.
                 let theme_here = width < 90;
-                let reserve = if theme_here { 8 } else { 4 };
+                // Right-end buttons: ⌘ (palette) + ? (keys), + ☾/☼ narrow.
+                let reserve = if theme_here { 12 } else { 8 };
                 row = row.child(
                     Element::new()
                         .style(LayoutStyle::default().grow(1.0).height(Dimension::Cells(1)))
@@ -2264,6 +2281,7 @@ fn footer(_cx: Scope, ctx: &Ctx, theme: Signal<&'static abstracttui::theme::Them
                         ))
                         .build(),
                 );
+                row = row.child(shell::palette_button(fcx, &t));
                 row = row.child(shell::keys_button(fcx, _cx, &ctx_keys_btn, &t));
                 if theme_here {
                     row = row.child(shell::theme_button(fcx, &t));
@@ -2313,6 +2331,7 @@ pub fn screen_hint_pairs(ctx: &Ctx) -> Vec<(String, String)> {
         globals.push(("←/→ Ctrl+P/N", "prev/next"));
     }
     globals.push(("Tab", "focus"));
+    globals.push(("Ctrl+K", "commands"));
     match screen {
         SCREEN_CONNECTION => pairs.extend(connection::hints(&ctx_hints)), // R15 arm
         SCREEN_PROVIDERS => pairs.extend(providers::hints(&store)),

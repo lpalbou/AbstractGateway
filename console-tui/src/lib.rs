@@ -63,7 +63,10 @@ OPTIONS:
                  Neither flag: the guide opens while the gateway's first
                  run is not completed (GET /host/first-run, admins only,
                  like the web console), browse mode otherwise.
-  --theme ID     theme id: gateway-dark (default), gateway-light, or any abstracttui id (also $ABSTRACTTUI_THEME)
+  --theme ID     theme id: gateway-dark (default), gateway-light, or any
+                 of abstracttui's 31 built-in themes (abstract-graphite,
+                 abstract-oxford, abstract-pine, abstract-porcelain,
+                 abstract-sage, …)
   -h, --help     this help
   --version      print the version
   --about        print About (this console, AbstractFramework, the
@@ -73,7 +76,8 @@ OPTIONS:
 MOUSE: click a tab, a button, a toggle or a row; hover a button for
       what it does; wheel scrolls lists.
 
-KEYS: Tab focus · Enter activate · Ctrl+N next step · Ctrl+P / Esc back
+KEYS: Tab focus · Enter activate · Ctrl+K command palette ·
+      Ctrl+N next step · Ctrl+P / Esc back
       (in a text field Esc first releases the caret) ·
       ← / → previous/next screen (outside text fields) ·
       ] / [ next/back (outside text fields) ·
@@ -240,13 +244,14 @@ pub fn run_cli(argv: &[String]) -> i32 {
 
     // R15 §5: the console's own light/dark pair (the web palettes); the
     // default is gateway-dark; --theme picks any abstracttui id.
+    // Configuration travels as a parameter — no env var reads here
+    // (operator rule; the engine dropped ABSTRACTTUI_THEME in 0.12).
     for w in crate::ui::w::theme::register() {
         eprintln!("abstractgateway-console: theme {w}");
     }
     let picked = args
         .theme
         .clone()
-        .or_else(|| std::env::var("ABSTRACTTUI_THEME").ok())
         .unwrap_or_else(|| crate::ui::w::theme::DARK.to_string());
     set_theme_by_id(&picked);
 
@@ -261,6 +266,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
     let mut app = App::new(Size::new(110, 32));
     let overlays = app.overlays();
     let quitter = app.quitter();
+    let actions = app.actions();
     let (tx, rx) = mpsc::channel::<worker::Cmd>();
 
     let url0 = resolved.url.clone();
@@ -352,6 +358,9 @@ pub fn run_cli(argv: &[String]) -> i32 {
             screens,
             screens_transport: screens_transport.clone(),
         };
+        // Ctrl+K: the command palette over the engine's Actions registry
+        // (the same handlers the root shortcuts call).
+        ui::palette::install(cx, &ctx, &actions);
         ui::root(cx, ctx)
     }) {
         eprintln!("abstractgateway-console: mount failed: {e}");

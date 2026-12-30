@@ -50,17 +50,25 @@ path = "src/main.rs"
 # 0.3.6: Image follows MosaicMode::auto — quadrants (2x2 subpixels per cell)
 # wherever the terminal proves UTF-8 + color, instead of pinned half blocks.
 # The artifact preview is the whole reason this console draws bitmaps.
-abstracttui = { version = "0.7.1", features = ["avatar"] }
+# 0.13: typed stacking toasts (Toast::ok/warn/...), Block footer/stroke
+# actions + focus_within ring, StatusBar, ContextMenu, CommandPalette,
+# Tree/SplitPane, OSC-8 links, border_raised token (strict audit covers it),
+# 31 built-in themes. Behavior changes absorbed here: outside press closes a
+# Modal (guarded prompts opt out), Modal dims the page behind it, TextArea
+# draws no side strokes by default.
+abstracttui = { version = "0.13", features = ["avatar"] }
 # The shared Models (catalog/download/delete) and Engines (detect/install)
 # screens, implemented ONCE in AbstractCore's console crate and mounted
 # here as screens 9 and 0 over an HTTP transport to the gateway's
 # `/api/gateway/models/*` + `/engines/*` mirrors. It builds on the same
-# abstracttui 0.7.1: both crates MUST resolve one abstracttui (one
+# abstracttui as this crate: both MUST resolve one abstracttui (one
 # reactive runtime, one widget set) — the lockfile pins it.
 # 0.8: `display_available` / `OpenError` (Apps Open on a machine with no
 # display shows the link instead of launching a browser), `engine_missing`
 # and `needs_gpu_limit` rows.
-abstractcore-console = "0.8.1"
+# 0.9: the abstracttui 0.13 rebuild (published with AbstractCore 2.47.0,
+# 2026-12-30 — same shared-screen surface, engine pin moved to "0.13").
+abstractcore-console = "0.9.0"
 # HTTP client (blocking, small): fits the background-thread + posted-closure
 # model. "tls" is rustls (remote HTTPS gateways work with zero system
 # OpenSSL), "gzip" matches server defaults — the abstractcode-tui precedent.

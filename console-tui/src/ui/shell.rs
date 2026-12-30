@@ -453,6 +453,15 @@ pub fn keys_button(cx: Scope, open_cx: Scope, ctx: &Ctx, t: &TokenSet) -> View {
     action::button(cx, &tt, &a, On::Page, false, move || open_keys(&c, open_cx))
 }
 
+/// The status bar's ⌘ button: the command palette, one click away (the
+/// mouse parity of Ctrl+K).
+pub fn palette_button(cx: Scope, t: &TokenSet) -> View {
+    let mut tt = *t;
+    tt.surface_raised = t.bg;
+    let a = Action::label("palette", "⌘").tooltip("Every command, found by typing  (Ctrl+K)");
+    action::button(cx, &tt, &a, On::Page, false, super::palette::open_now)
+}
+
 /// `Rc` alias used by screens wiring row actions.
 pub type ActionCb = Rc<dyn Fn(&str, &'static str)>;
 

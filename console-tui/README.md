@@ -25,7 +25,11 @@ row and tab can be clicked, and every one of them has a key.
 - **Row actions as buttons** in the web's order and words — glyph buttons
   where the web shows icons, labelled buttons where it shows labels — with the
   web's tooltip on hover or keyboard focus. An action that cannot apply stays
-  visible, faint, and a click says why.
+  visible, faint, and a click says why. On Accounts, a **right-click** opens
+  the same actions as a menu at the pointer.
+- **Command palette** (`Ctrl+K`): every console verb — the screen jumps,
+  Refresh, the theme switch, the guide, About, the docs assistant, the
+  gateway host window, Quit — found by typing, run with Enter.
 - **Switches** (`━●` on, `●─` off), **choices** (segmented options or
   pickers) and **dialogs** that edit several settings at once with the web's
   apply model. Closing a dialog with unsaved edits asks **Discard changes?**.

@@ -1,6 +1,27 @@
 # Changelog — abstractgateway-console
 
 ## [Unreleased]
+### Added
+- **Command palette (Ctrl+K)** (abstracttui 0.13's `CommandPalette` over the `Actions` registry, `ui/palette.rs`).
+  Every console verb one keystroke away, found by typing: the screen jumps (their keys shown), Refresh, the theme
+  switch, the setup guide, the keys panel, About, the docs assistant, the gateway host window and Quit. A palette
+  pick runs the SAME handler its key runs — jumps refuse with the browse-mode sentence in the guide, Quit still
+  warns when a models/engines job is running. The status bar and `--help` name the chord.
+- **Right-click menus on Accounts rows** (abstracttui 0.13's `ContextMenu`; `DataTable::on_context`). Right-click
+  selects the row and opens its actions — the same set as the row's glyph buttons, each with its key as the hint —
+  at the pointer, dispatched through the same lane: a refused pick answers with the reason in the status bar.
+- **Success toasts wear the ✓ tone and stack** (engine 0.11 typed toasts): simultaneous success chips rest one
+  under another instead of overprinting, and long sentences wrap. Same 3-second stay, same instant motion.
+
+### Changed
+- **Engine abstracttui 0.7.1 → 0.13** (with `abstractcore-console` 0.9.0, the shared Models/Engines screens on the
+  same engine, published with AbstractCore 2.47.0). Behavior absorbed from the engine waves: a press outside a form modal now closes it THROUGH the
+  form's own dirty guard ("Discard changes?" — one stray click never destroys a filled form) and the console's
+  modal bookkeeping; modals dim the page behind them (engine 0.9); the gateway themes derive `border_raised` for
+  their own raised surface (engine 0.13's audited token).
+- **`--theme` is the one theme lane**: the `ABSTRACTTUI_THEME` environment fallback is gone (configuration travels
+  as parameters; the engine dropped the variable in 0.12), and `--help` names the five professional themes among
+  the engine's 31.
 
 ## [0.18.1] - 2026-11-10
 ### Changed

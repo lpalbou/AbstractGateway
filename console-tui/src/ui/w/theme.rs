@@ -48,6 +48,18 @@ fn candidate(id: &str, label: &str, dark: bool) -> ThemeCandidate {
     t.border_focus = t.accent;
     t.cursor = t.accent;
     t.link = t.info;
+    // The raised-surface stroke (engine 0.13's border_raised token, audited
+    // at 3:1 on surface_raised): the value inherited from the house base was
+    // derived for the HOUSE raised surface — re-derive it for ours, with the
+    // engine's own recipe (theme/registry.rs).
+    t.border_raised = derive::mix_until_contrast(
+        t.surface_raised,
+        t.text,
+        t.surface_raised,
+        0.12,
+        0.02,
+        theme::contrast::floors::BORDER_RAISED,
+    );
     t.selection_bg = derive::mix(t.surface, t.accent, if dark { 0.45 } else { 0.22 });
     t.selection_fg = t.text;
     ThemeCandidate {

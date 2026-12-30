@@ -94,6 +94,7 @@ pub fn harness(size: (i32, i32), mount: Mount) -> Harness {
     let mut app = App::new(size);
     let overlays = app.overlays();
     let quitter = app.quitter();
+    let actions = app.actions();
     let (tx, rx) = mpsc::channel::<Cmd>();
     let tx_keep = tx.clone();
     let slot: Rc<RefCell<Option<(Store, UiState)>>> = Rc::new(RefCell::new(None));
@@ -133,7 +134,13 @@ pub fn harness(size: (i32, i32), mount: Mount) -> Harness {
             screens_transport: transport,
         };
         match mount {
-            Mount::Root => ui::root(cx, ctx),
+            Mount::Root => {
+                // Production root wears the command palette (lib.rs does
+                // the same install): Ctrl+K and the Actions registry are
+                // part of the real shell under test.
+                ui::palette::install(cx, &ctx, &actions);
+                ui::root(cx, ctx)
+            }
             Mount::Page(page) => {
                 let notice = store.notice;
                 Element::new()

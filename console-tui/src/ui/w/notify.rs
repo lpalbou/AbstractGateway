@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use abstracttui::app::Toast;
 use abstracttui::prelude::*;
+use abstracttui::widgets::Tone;
 
 use super::super::Ctx;
 
@@ -30,7 +31,20 @@ pub fn toast(ctx: &Ctx, cx: Scope, msg: impl Into<String>) {
     });
     let vp = abstracttui::app::use_viewport(cx).get_untracked();
     if vp.w > 4 {
-        Toast::show_with_motion(&ctx.overlays, cx, vp, msg, TOAST_FOR, Duration::ZERO);
+        // The SUCCESS face (✓ tone bar): this lane carries success
+        // sentences only (§2.6 — refusals go inline). Motion stays
+        // ZERO: a config console wants snap, and the headless suite
+        // renders no wall-time animation frames. Simultaneous chips
+        // stack top-right instead of overprinting (engine 0.11).
+        Toast::show_tone_with_motion(
+            &ctx.overlays,
+            cx,
+            vp,
+            Tone::Ok,
+            msg,
+            TOAST_FOR,
+            Duration::ZERO,
+        );
     }
 }
 
