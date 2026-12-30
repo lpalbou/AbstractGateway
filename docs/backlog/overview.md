@@ -22,7 +22,7 @@ can trust without importing local gateway packages.
 ## Counts
 
 - Planned: 28
-- Proposed: 63
+- Proposed: 64
 - Completed: 69
 - Deprecated: 5
 - Recurrent: 0
@@ -367,3 +367,5 @@ Catalog performance: [0986](completed/0986_catalog_fetch_latency.md) closes the 
 2026-11-14: added planned [1212](planned/1212_gateway_login_registration_and_explicit_quit.md) for the accepted release-recovery scope (root 1209).
 
 2026-11-14: added planned [1216](planned/1216_close_resolution_notices_and_ci_reliability.md) for the accepted release-recovery scope (root 1209).
+
+2026-12-30: added proposed [1221](proposed/1221_adr_0056_env_knob_migration_to_flags_and_console_settings.md) — ADR 0056 debt: the gateway's tuning env vars (the 429 incident's security knobs first, 124 distinct ABSTRACTGATEWAY_* names total) become flags and console settings; credentials stay env.
