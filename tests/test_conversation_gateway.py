@@ -64,15 +64,26 @@ def test_existing_runner_horizon_and_due_scan_include_conversational_question(tm
 
     wf = WorkflowSpec(workflow_id="q", entry_node="ask", nodes={
         "ask": ask, "done": lambda run, ctx: StepPlan(node_id="done", complete_output=run.vars["answer"])})
-    monkeypatch.setattr("abstractruntime.core.runtime.utc_now_iso", lambda: "2027-01-01T12:00:00+00:00")
+    from datetime import datetime, timedelta, timezone
+
+    # The mocked clock sits one hour AHEAD of the wall clock: the runner's
+    # horizon clamp (overdue means due now) reads REAL time, so a due moment
+    # in the real clock's past would be clamped and the horizon assertion
+    # would depend on the day the test runs (hardcoded 2027-01-01 dates went
+    # stale on 2027-01-01).
+    base = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=1)
+    t_start = base.isoformat()
+    t_due = (base + timedelta(seconds=120)).isoformat()
+    t_after = (base + timedelta(minutes=3)).isoformat()
+    monkeypatch.setattr("abstractruntime.core.runtime.utc_now_iso", lambda: t_start)
     rid = runtime.start(workflow=wf, vars={}, actor_id="gateway")
     runtime.tick(workflow=wf, run_id=rid)
     host = SimpleNamespace(run_store=store, ledger_store=ledger, artifact_store=None)
     runner = GatewayRunner(base_dir=tmp_path, host=host, config=GatewayRunnerConfig(), enable=False)
     runner._note_next_due([store.load(rid)])
-    assert runner._next_due_epoch == _epoch_from_iso("2027-01-01T12:02:00+00:00")
-    monkeypatch.setattr("abstractruntime.core.runtime.utc_now_iso", lambda: "2027-01-01T12:03:00+00:00")
-    due = store.list_due_wait_until(now_iso="2027-01-01T12:03:00+00:00")
+    assert runner._next_due_epoch == _epoch_from_iso(t_due)
+    monkeypatch.setattr("abstractruntime.core.runtime.utc_now_iso", lambda: t_after)
+    due = store.list_due_wait_until(now_iso=t_after)
     assert [r.run_id for r in due] == [rid]
     assert runtime.tick(workflow=wf, run_id=rid).output["timed_out"] is True
 
