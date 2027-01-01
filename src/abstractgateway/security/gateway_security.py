@@ -714,13 +714,34 @@ from ..asgi_receive import tee_arm_after_body as _tee_arm_after_body
 async def _watch_disconnect(receive, disconnected: "asyncio.Event") -> None:
     """Drain the real channel until it reports http.disconnect. A transport
     error from receive() counts as the client being gone — the watcher must
-    never die unhandled (its wake is read as a departure signal)."""
+    never die unhandled (its wake is read as a departure signal).
+
+    The middleware does not control the channel it is handed: a synthetic
+    receive that answers every call immediately with end-of-body (the R13.1
+    spin class — hand-rolled test replays do exactly this) must not let this
+    loop monopolize the event loop. Two guards: after end-of-body the only
+    message a conforming channel may deliver is http.disconnect, so a SECOND
+    end-of-body ends the watch with no verdict (the handler's normal
+    completion still releases the slot); and every iteration yields to the
+    loop, because awaiting a coroutine that never suspends does not."""
+    body_done = False
     try:
         while True:
             message = await receive()
-            if message.get("type") == "http.disconnect":
+            mtype = message.get("type")
+            if mtype == "http.disconnect":
                 disconnected.set()
                 return
+            if mtype == "http.request" and not message.get("more_body", False):
+                if body_done:
+                    logging.getLogger("abstractgateway.security").warning(
+                        "disconnect watch ended with no verdict: the channel "
+                        "answered a second end-of-body without suspending "
+                        "(synthetic or non-conforming receive)"
+                    )
+                    return
+                body_done = True
+            await asyncio.sleep(0)
     except asyncio.CancelledError:
         # The handler finished first; the watch ends without a verdict.
         raise
@@ -1947,6 +1968,11 @@ class GatewaySecurityMiddleware:
                     more = True
                     while more:
                         message = await receive()
+                        # A non-suspending channel must not starve the loop
+                        # while we buffer (the R13.1 class — same guard as the
+                        # disconnect watch). Before the type checks: `continue`
+                        # must not skip the yield.
+                        await asyncio.sleep(0)
                         mtype = message.get("type")
                         if mtype == "http.disconnect":
                             # The client left mid-upload. uvicorn's receive()
