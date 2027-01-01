@@ -53,6 +53,23 @@ def unregister_worker(name: str) -> None:
         pass
 
 
+def unregister_worker_if(name: str, thread: threading.Thread) -> None:
+    """Remove a worker entry only when it still points at THIS thread.
+
+    Registration is last-writer-wins under a fixed name, so a host closing
+    AFTER a newer host registered the same name must not delete the live
+    worker's row (many hosts share one name in a process that builds
+    several services — the test suite does). Never raises.
+    """
+    try:
+        with _lock:
+            key = str(name or "").strip()
+            if _workers.get(key) is thread:
+                _workers.pop(key, None)
+    except Exception:
+        pass
+
+
 def workers_snapshot() -> Dict[str, Dict[str, object]]:
     """name -> {alive} for every registered worker. Pure read, never raises."""
     out: Dict[str, Dict[str, object]] = {}

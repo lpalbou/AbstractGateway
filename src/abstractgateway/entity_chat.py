@@ -39,6 +39,7 @@ import logging
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -46,6 +47,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 __all__ = ["EntityChatHost", "ChatOpenRefused"]
+
+# Every live host, so teardown surfaces (the test suite's per-test closer,
+# diagnostics) can find hosts whose creator forgot close() — weak, so the
+# set never keeps a host alive (backlog 0953).
+_LIVE_CHAT_HOSTS: "weakref.WeakSet" = weakref.WeakSet()
 
 DEFAULT_IDLE_TIMEOUT_S = 15 * 60
 
@@ -506,6 +512,7 @@ class EntityChatHost:
         # open(), the entity's yielded loop stayed asleep the whole time —
         # no new visitor, no wake). A daemon thread sweeps on its own clock;
         # close_hosted wakes the loop exactly as a manual close would.
+        self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
             target=self._reap_forever, name="entity-chat-idle-reaper", daemon=True
         )
@@ -516,6 +523,7 @@ class EntityChatHost:
             register_worker("entity-chat-idle-reaper", self._reaper)
         except Exception:
             pass
+        _LIVE_CHAT_HOSTS.add(self)
 
     # ------------------------------------------------------------------ open
     def open(
@@ -1432,6 +1440,11 @@ class EntityChatHost:
         # torn.
         def _close_later() -> None:
             for h in stale:
+                if self._reaper_stop.is_set():
+                    # stop_reaper() landed after this closer was spawned: the
+                    # remaining closes (each a reflection LLM call) would run
+                    # against torn-down state — skip them (backlog 0953).
+                    return
                 try:
                     with h.turn_lock:
                         if h.closed or getattr(h, "turn_in_flight", False):
@@ -1447,18 +1460,37 @@ class EntityChatHost:
         """Background sweep so idle sessions close (and yielded loops wake)
         WITHOUT waiting for the next API call. Sweep cadence is a fraction
         of the timeout — precise enough for a 15-minute idle rule."""
-        import time as _time
-
         interval = max(30.0, min(self._idle_timeout_s / 5.0, 300.0))
-        while True:
-            _time.sleep(interval)
+        # wait() doubles as the sleep and wakes instantly on close() — an
+        # unclosed host sweeps forever exactly as before.
+        while not self._reaper_stop.wait(interval):
             try:
                 with self._lock:
+                    if self._reaper_stop.is_set():
+                        break
                     self._reap_idle_locked()
             except Exception:
                 # The reaper must survive anything; a failed sweep retries
                 # on the next interval.
                 continue
+
+    def stop_reaper(self) -> None:
+        """Stop this host's reaper (`close` is the SESSION verb on this
+        class — closing a chat). A process accumulating hosts (one per
+        built service — the test suite builds hundreds) must end their
+        sweeps, or the stragglers keep reaping against torn-down state
+        (backlog 0953: the suite's deterministic mid-run hang)."""
+        self._reaper_stop.set()
+        try:
+            self._reaper.join(timeout=2.0)
+        except Exception:
+            pass
+        try:
+            from .worker_registry import unregister_worker_if
+
+            unregister_worker_if("entity-chat-idle-reaper", self._reaper)
+        except Exception:
+            pass
 
     def _marker(self, hosted: _HostedChat, kind: str, *, details: Dict[str, Any]) -> None:
         """Best-effort host marker: the observable record matters, but a

@@ -2307,6 +2307,12 @@ def _stop_gateway_service_instance(service: GatewayService) -> None:
             # run a reflection LLM call — the log line above is what tells
             # the operator this is WORK, not a hang.
             _stage("entity visits close_all (reflections may take a minute)", chat_host.close_all)
+            # Then the idle reaper itself, so no sweep outlives the service
+            # (backlog 0953: straggler reapers against torn-down state).
+            _stage("entity chat reaper stop", chat_host.stop_reaper)
+        visit_host = getattr(service, "entity_visit_host", None)
+        if visit_host is not None:
+            _stage("entity visit reaper stop", visit_host.stop_reaper)
         registry = getattr(service, "entity_registry", None)
         if registry is not None:
             _stage("entity homes close_all", registry.close_all)

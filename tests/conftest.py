@@ -1196,3 +1196,37 @@ def _no_dead_worker_left_behind(request: pytest.FixtureRequest):
     if dead:
         pytest.fail(f"{request.node.nodeid} left dead registered worker(s) behind: {dead}; a deliberately "
                     "ended worker must be unregistered (worker_registry.unregister_worker) in the test's teardown")
+
+
+@pytest.fixture(autouse=True)
+def _close_stray_entity_reapers():
+    """Stop the entity reapers of every host a test constructed (backlog 0953).
+
+    Each EntityVisitHost/EntityChatHost spawns an immortal sweeper thread; a
+    suite process accumulates one pair per built service, and the stragglers
+    keep firing real work (visit drives, port probes) against the torn-down
+    state of FINISHED tests — the deterministic mid-suite hang (the victim
+    test blocks on a lock a straggler holds, uninterruptible even by
+    pytest-timeout's SIGALRM). Stopping is snapshot-diff scoped: only hosts
+    created DURING this test are stopped, so nothing shared is touched.
+    stop_reaper() ends the sweeper thread alone — the host's data structures
+    and direct reap_now() calls on OTHER (unstopped) hosts stay untouched."""
+    from abstractgateway.entity_chat import _LIVE_CHAT_HOSTS
+    from abstractgateway.entity_visits import _LIVE_VISIT_HOSTS
+
+    def _snap() -> set:
+        # A gateway boot thread may construct a host mid-copy; WeakSet guards
+        # GC removals during iteration but a concurrent add() raises — retry.
+        while True:
+            try:
+                return set(_LIVE_VISIT_HOSTS) | set(_LIVE_CHAT_HOSTS)
+            except RuntimeError:
+                continue
+
+    before = _snap()
+    yield
+    for host in _snap() - before:
+        try:
+            host.stop_reaper()
+        except Exception:
+            pass

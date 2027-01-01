@@ -53,6 +53,7 @@ import logging
 import secrets
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -61,6 +62,11 @@ from .config import entity_iterations_ceiling
 logger = logging.getLogger(__name__)
 
 __all__ = ["EntityVisitHost", "VisitRefused", "DEFAULT_VISIT_IDLE_S"]
+
+# Every live host, so teardown surfaces (the test suite's per-test closer,
+# diagnostics) can find hosts whose creator forgot close() — weak, so the
+# set never keeps a host alive (backlog 0953).
+_LIVE_VISIT_HOSTS: "weakref.WeakSet" = weakref.WeakSet()
 
 # ~1h inactivity auto-close (laurent's ruling, relayed by assistant e-s 314:
 # a visit ends on the user explicitly ending it OR ~1h idle — never
@@ -969,6 +975,7 @@ class EntityVisitHost:
         # as the chat host's idle reaper: a due deadline fires WITHOUT any
         # client alive; the idle close stays graceful (reflection runs,
         # prior state restored, yielded loop woken).
+        self._reaper_stop = threading.Event()
         self._reaper = threading.Thread(
             target=self._reap_forever, name="entity-visit-reaper", daemon=True
         )
@@ -979,20 +986,38 @@ class EntityVisitHost:
             register_worker("entity-visit-reaper", self._reaper)
         except Exception:
             pass
+        _LIVE_VISIT_HOSTS.add(self)
 
     # ---------------------------------------------------------------- reaper
     def _reap_forever(self) -> None:
-        import time as _time
-
         # Cadence = a fraction of the idle timeout, bounded [30s, 300s]:
         # precise enough for the ruled ~1h idle close (worst overshoot 5min).
         interval = max(30.0, min(self._idle_timeout_s / 5.0, 300.0))
-        while True:
-            _time.sleep(interval)
+        # wait() doubles as the sleep and wakes instantly on close() — an
+        # unclosed host sweeps forever exactly as before.
+        while not self._reaper_stop.wait(interval):
             try:
                 self.reap_now()
             except Exception:
                 continue  # the reaper survives anything; next sweep retries
+
+    def stop_reaper(self) -> None:
+        """Stop this host's reaper (`close` is the DOOR verb on this class —
+        closing a visit). A process accumulating hosts (one per built
+        service — the test suite builds hundreds) must end their sweeps, or
+        the stragglers keep driving visits against torn-down state (backlog
+        0953: the suite's deterministic mid-run hang)."""
+        self._reaper_stop.set()
+        try:
+            self._reaper.join(timeout=2.0)
+        except Exception:
+            pass
+        try:
+            from .worker_registry import unregister_worker_if
+
+            unregister_worker_if("entity-visit-reaper", self._reaper)
+        except Exception:
+            pass
 
     def reap_now(self) -> int:
         """One sweep, two repairs. Returns the number of acts performed.
@@ -1014,6 +1039,9 @@ class EntityVisitHost:
         as sleeping for hours while locked out of personal time). Repaired
         only when the wired chat probe answers definitively and the posture
         has outlived the open-registration grace window."""
+        if self._reaper_stop.is_set():
+            # A closed host's straggler sweep must never touch torn-down state.
+            return 0
         from abstractruntime.scheduler.scheduler import utc_now_iso
 
         entities_dir = getattr(self._registry, "entities_dir", None)
@@ -1021,6 +1049,9 @@ class EntityVisitHost:
             return 0
         acts = 0
         for child in sorted(entities_dir.iterdir()):
+            if self._reaper_stop.is_set():
+                # stop_reaper() landed mid-sweep: finish nothing further.
+                return acts
             if not child.is_dir() or child.name.startswith("."):
                 continue
             slug = child.name
