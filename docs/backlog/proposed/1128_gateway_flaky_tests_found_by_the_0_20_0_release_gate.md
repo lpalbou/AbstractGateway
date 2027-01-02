@@ -19,3 +19,27 @@
   abstractuic beside it (CI, ci_local) still skips.
 - Items 1 and 7: `a86ddab9`, `a6d4b689` and `ce55cc8f` are in this branch's base. Items 2 and 8 and the
   `automation.pause` question were not looked at here.
+
+## Two more observed (2027-01-02, the 1222 push gate's full-suite receipt, branch `swarm`)
+
+Both failed in the 6,024-test receipt run and reproduce intermittently when
+hammered alone; both are PRE-EXISTING — the baseline at origin/main
+(`c9f523f7`, before the branch) fails at the same or higher rate than the
+branch, and the branch touches neither path (`git diff origin/main..swarm
+--name-only` has no `model_host.py`, no runs-listing code, and neither test
+file).
+
+- `test_gateway_sigterm_bounded_shutdown.py::test_sigterm_with_a_live_stream_exits_zero_within_the_budget`
+  — NOT a budget miss: the shutdown finishes in ~2.4 s of the 5 s budget, but
+  the serve process dies with exit -6 (SIGABRT): `Fatal Python error:
+  _enter_buffered_busy: could not acquire lock for <_io.BufferedWriter
+  name='<stderr>'> at interpreter shutdown, possibly due to daemon threads` —
+  the crashing thread is `model_host.py` `_warm_loop` → `_mh_ensure()`
+  writing stderr while the interpreter finalizes. Fail rates: 5/8 at the
+  c9f523f7 baseline, 2/6 on `swarm`. The fix shape: the warm loop must stop
+  (or stop writing) before interpreter finalization — join it in the stop
+  staging, or guard its stderr writes with a shutdown flag.
+- `test_gateway_runs_listing_coalesced.py::test_a_listing_asked_after_a_write_never_joins_an_older_computation`
+  — intermittent, 2/8 at the baseline, 1/8 on `swarm`; a timing-sensitive
+  join-vs-recompute race assertion. Not yet root-caused; reproduce with a
+  loop of the single test.
