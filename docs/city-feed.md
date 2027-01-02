@@ -1,6 +1,8 @@
 # The city feed
 
-**Contract version: 1.3** (with the producer assertions). This page is the
+**Contract version: 1.4** (1.4 adds `snapshot.root` — the designated root's
+key — and the rule that a root change rides as a journaled `resync`). This
+page is the
 authority for every consumer of the feed; a breaking change bumps the version
 here and is called out in the [CHANGELOG](../CHANGELOG.md).
 
@@ -29,6 +31,7 @@ describes:
 ```json
 {
   "seq": 812,
+  "root": "city",
   "tree":     [{"key": "room/x", "rung": "room", "parent": "hall/a", "path": ["hall/a", "room/x"], "baseline": "on"}],
   "holds":    [{"key": "hall/a", "by": "operator", "since": "…", "reason": "…", "strength": "hard"}],
   "seats":    [{"key": "agent-id", "rooms": [{"room": "room/x", "role": "member"}]}],
@@ -78,6 +81,14 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   `baseline`; `power` events carry hold rows; the EFFECTIVE power of a rung
   is the consumer's composition up the ladder (a rung is held when it or any
   ancestor — or the designated root — carries a live hold).
+- **The designated root is named in the snapshot** (`root`, v1.4). It is the
+  city-wide switch's key: for power composition, every PARENTLESS rung is an
+  implicit child of the root (the hub's rule — designated, never inferred;
+  derivation only, the tree's `parent` stays null). `root: null` means no
+  root is designated, or the feed's seat cannot see it (the hub hides a
+  private root from non-operator readers) — either way, compose with no
+  city-wide switch. A root CHANGE rides as a journaled `resync` (below):
+  re-read the snapshot rather than recomposing incrementally.
 - **Deliveries are activity, never content.** A `delivery` event marks that
   a room's mail advanced, with an opaque `id` and a `coalesced` weight. The
   weight is an activity measure, not an exact count: coalescing (below) folds
@@ -112,10 +123,11 @@ frame carries **no `id:` line** (the dead cursor must not be re-armed). A
 resync can also arrive mid-stream when history is trimmed past your cursor
 while you are connected — the reaction is the same.
 
-There is a second resync shape: when the feed's own source breaks its epoch,
-a **journaled** `resync` event (a full envelope with `seq`, `ts` and an
-`id:` line) rides the stream in order. A parser must tolerate both shapes;
-the reaction to both is re-snapshot.
+There is a second resync shape: when the feed's own source breaks its epoch
+— or the designated root CHANGES (v1.4; the payload says
+`{"reason": "root_changed"}`) — a **journaled** `resync` event (a full
+envelope with `seq`, `ts` and an `id:` line) rides the stream in order. A
+parser must tolerate both shapes; the reaction to both is re-snapshot.
 
 ## Serving the feed from a live hall
 
@@ -134,7 +146,10 @@ belongs there). A
 configured feed that cannot read its hall refuses to boot rather than serve
 an empty city, and it requires a hub that supports member lists on the
 directory read (`include_members`) and an alias that can see them (the hub
-operator, or an agent holding at least one seat). Without `--city-hub-agent`,
+operator, or an agent holding at least one seat). The designated root rides
+the hub's `GET /status` (operators and reporting delegates): an alias that
+cannot read that door still serves the feed, with one boot warning and
+`root: null` in the snapshot. Without `--city-hub-agent`,
 the doors still serve the gateway's own projection: an empty tree, and the
 runs recorded from the moment the projection first exists (it is created
 lazily at the first door access, so runs already mid-flight before that

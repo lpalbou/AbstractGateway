@@ -96,6 +96,7 @@ class HallSource:
         self._alias = alias
         self._request = _request
         self._members_seen = False
+        self._status_blind = False  # loud-once latch for an unreadable GET /status
 
     def read(self) -> Dict[str, Any]:
         """The census: tree, holds, seats, deliveries from ONE directory
@@ -192,12 +193,41 @@ class HallSource:
             {"key": agent, "rooms": sorted(rooms, key=lambda x: str(x["room"]))}
             for agent, rooms in seats.items()
         ]
+        # The designated root (v1.4) rides the hub's GET /status — a bearer
+        # door for operators and REPORTING delegates; the hub serves null for
+        # an undesignated root AND for a private root it redacts from this
+        # reader. A seat that cannot read the door at all degrades LOUDLY
+        # (one warning, root stays null) rather than refusing the feed: the
+        # census itself needs only a seated alias.
+        root: Optional[str] = None
+        try:
+            status = self._request("GET", "/status", alias=self._alias)
+        except RuntimeError as e:
+            # _request maps HTTP and transport failures to RuntimeError —
+            # exactly the refused/unreachable door this lane tolerates. A
+            # bug in our own mapping below must NOT land here: it crashes
+            # the pass (boot refusal on the first read) instead of hiding
+            # behind a permissions warning.
+            if not self._status_blind:
+                self._status_blind = True
+                logger.warning(
+                    "city feed: the hub's GET /status is not readable by alias %r "
+                    "(operators and reporting delegates only) — the designated "
+                    "root stays unknown and the snapshot serves root: null (%s)",
+                    self._alias,
+                    e,
+                )
+        else:
+            self._status_blind = False
+            raw = status.get("root") if isinstance(status, dict) else None
+            root = str(raw).strip() if isinstance(raw, str) and str(raw).strip() else None
         return {
             "channels": channels,
             "holds": holds,
             "seats": seat_rows,
             "presence": presence,
             "deliveries": deliveries,
+            "root": root,
         }
 
 
@@ -219,6 +249,9 @@ class CityFeedWorker:
 
     def _pass(self, *, first: bool) -> None:
         data = self.source.read()
+        # Root first: a changed root journals the resync BEFORE this pass's
+        # diffs, so a follower's re-snapshot never precedes the recomposition.
+        self.projection.apply_root(data.get("root"))
         self.projection.apply_directory(data["channels"])
         self.projection.apply_holds(data["holds"])
         self.projection.apply_seats(data["seats"])

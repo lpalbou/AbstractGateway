@@ -39,7 +39,13 @@ def projection(journal: CityFeedJournal) -> CityProjection:
     return CityProjection(journal)
 
 
-def _hall_source(rows: List[Dict[str, Any]], presence: List[Dict[str, Any]]) -> HallSource:
+def _hall_source(
+    rows: List[Dict[str, Any]],
+    presence: List[Dict[str, Any]],
+    *,
+    root: Any = None,
+    status_refused: bool = False,
+) -> HallSource:
     source = HallSource.__new__(HallSource)  # skip the agora_tools import: the fake IS the hub
     source._alias = "test-city"
 
@@ -48,10 +54,17 @@ def _hall_source(rows: List[Dict[str, Any]], presence: List[Dict[str, Any]]) -> 
             return rows
         if path == "/presence":
             return presence
+        if path == "/status":
+            # The hub's bearer status door: operators and reporting delegates
+            # read it; anyone else is refused (the feed degrades loudly).
+            if status_refused:
+                raise RuntimeError("403 fleet status is for operators and reporting delegates")
+            return {"root": root, "fleet": {}, "agents": []}
         raise AssertionError(f"unexpected hub call {method} {path}")
 
     source._request = _request
     source._members_seen = False
+    source._status_blind = False
     return source
 
 
@@ -106,6 +119,31 @@ def test_the_census_read_maps_hub_rows_to_contract_rows() -> None:
     assert data["presence"] == [{"key": "op", "state": "idle", "updated_at": 1.0}]
     # Deliveries: head seq per LIVE room only.
     assert data["deliveries"] == {"hall/a": 0, "room/x": 7}
+
+
+def test_the_census_read_carries_the_designated_root() -> None:
+    """v1.4: the root rides GET /status (bearer door). A blank/absent root is
+    None; a refused status door degrades LOUDLY to None instead of refusing
+    the feed (the census needs only a seated alias)."""
+    rows = [_hub_row("hall/a")]
+    assert _hall_source(rows, [], root="hall/a").read()["root"] == "hall/a"
+    assert _hall_source(rows, [], root=None).read()["root"] is None
+    assert _hall_source(rows, [], root="  ").read()["root"] is None
+    blind = _hall_source(rows, [], status_refused=True)
+    assert blind.read()["root"] is None
+    assert blind._status_blind is True  # the loud-once latch armed
+
+
+def test_the_worker_pass_carries_the_root_into_the_snapshot(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    worker = CityFeedWorker(
+        source=_hall_source([_hub_row("hall/a")], [], root="hall/a"),
+        projection=projection,
+        config=CityFeedLiveConfig(agent_alias="test-city"),
+    )
+    worker._pass(first=True)
+    assert projection.snapshot()["root"] == "hall/a"
 
 
 def test_a_hub_without_include_members_is_refused_loudly() -> None:

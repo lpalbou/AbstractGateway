@@ -318,6 +318,47 @@ def test_the_journal_refuses_an_unknown_op(journal: CityFeedJournal) -> None:
 # ------------------------------------------------------------ rebuild, seats
 
 
+def test_the_designated_root_rides_the_snapshot_and_a_change_is_a_resync(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.4: `snapshot.root` names the city-wide switch's key (None = no root
+    designated, or not visible to the feed's seat). The FIRST observation is
+    silent (boot is not a change); a CHANGE journals a resync — recomposing
+    every parentless chain deserves a re-snapshot, never a quiet flip."""
+    assert projection.snapshot()["root"] is None
+    head0 = journal.head()
+    assert projection.apply_root("city") == 0  # first observation: silent
+    assert journal.head() == head0
+    assert projection.snapshot()["root"] == "city"
+    assert projection.apply_root("city") == 0  # same value: nothing
+    seq = projection.apply_root("plaza")  # a CHANGE: journaled resync
+    assert seq == journal.head() > head0
+    event = journal.read(after=seq - 1, limit=1)[0]
+    assert (event["kind"], event["op"]) == ("resync", "update")
+    assert event["payload"] == {"reason": "root_changed"}
+    assert projection.snapshot()["root"] == "plaza"
+    assert projection.apply_root(None) > seq  # clearing the root recomposes too
+    assert projection.snapshot()["root"] is None
+
+
+def test_a_root_change_across_a_restart_still_journals_its_resync(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Round 5's fix-first: client cursors survive restarts, so 'first
+    observation' must mean meta-absent (first EVER), never process-fresh. A
+    root that changed while the gateway was down journals the resync a
+    reconnecting cursor-holder needs — and the reborn projection serves the
+    LAST KNOWN root before its first hall pass."""
+    projection.apply_root("city")
+    reborn = CityProjection(journal)  # the restart
+    assert reborn.snapshot()["root"] == "city"  # restored, not null, pre-pass
+    head0 = journal.head()
+    seq = reborn.apply_root("plaza")  # the change that happened while down
+    assert seq == journal.head() > head0
+    event = journal.read(after=seq - 1, limit=1)[0]
+    assert (event["kind"], event["payload"]) == ("resync", {"reason": "root_changed"})
+
+
 def test_the_projection_rebuilds_itself_from_its_own_journal(
     journal: CityFeedJournal, projection: CityProjection
 ) -> None:

@@ -19,5 +19,8 @@
   credential stays in the environment). One city per gateway: the hall
   worker is gateway-wide and the journal lives at the root data dir, in
   accounts mode too — every admin account sees the same city, and a user
-  plane never grows its own journal. The consumer contract is documented at
-  `docs/city-feed.md` (versioned, v1.3).
+  plane never grows its own journal. The snapshot names the designated root
+  (`root`, contract v1.4 — the city-wide switch's key, read from the hub's
+  `GET /status`; null when none is designated or the feed's seat cannot see
+  it), and a root change rides the stream as a journaled `resync`. The
+  consumer contract is documented at `docs/city-feed.md` (versioned, v1.4).

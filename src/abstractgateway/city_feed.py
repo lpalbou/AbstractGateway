@@ -142,6 +142,22 @@ class CityFeedJournal:
             row = conn.execute("SELECT value FROM meta WHERE name='coalesce_floor'").fetchone()
             return int(row["value"]) if row else 0
 
+    def meta_get(self, name: str) -> Optional[str]:
+        """A meta row's raw value, or None when the row was never written —
+        the distinction carries meaning (the root: absent = never observed)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE name=?", (str(name),)).fetchone()
+            return str(row["value"]) if row else None
+
+    def meta_set(self, name: str, value: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO meta(name, value) VALUES(?, ?) "
+                    "ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                    (str(name), str(value)),
+                )
+
     def read(self, *, after: int = 0, limit: int = 500) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -228,6 +244,18 @@ class CityProjection:
         self.presence: Dict[str, Dict[str, Any]] = {}
         self.holds: Dict[str, Dict[str, Any]] = {}
         self.runs: Dict[str, Dict[str, Any]] = {}
+        # The designated root (v1.4): named in the snapshot, never journaled
+        # as its own kind (a CHANGE rides as a journaled resync instead). It
+        # persists in the journal's meta table so a CHANGE ACROSS A RESTART
+        # still journals its resync — client cursors survive restarts, so a
+        # process-fresh "first observation" would silently recompose every
+        # parentless chain under a reconnecting client (round 5, fix-first).
+        self._root: Optional[str] = None
+        self._root_seen = False
+        raw = self.journal.meta_get("root")
+        if raw is not None:
+            self._root = json.loads(raw)
+            self._root_seen = True
         self._replay()
 
     # -- rebuild (the projection is a fold of its own journal)
@@ -389,12 +417,37 @@ class CityProjection:
         with self._lock:
             return {
                 "seq": self.journal.head(),
+                "root": self._root,
                 "tree": [{"key": k, **v} for k, v in sorted(self.tree.items())],
                 "holds": [{"key": k, **v} for k, v in sorted(self.holds.items())],
                 "seats": [{"key": k, **v} for k, v in sorted(self.seats.items())],
                 "presence": [{"key": k, **v} for k, v in sorted(self.presence.items())],
                 "runs": [{"key": k, **v} for k, v in sorted(self.runs.items())],
             }
+
+    # -- the designated root (v1.4): named in the snapshot, change = resync
+
+    def apply_root(self, root: Any) -> int:
+        """The hub's designated root — the city-wide switch's key. None means
+        no root is designated OR the feed's seat cannot see it (the hub
+        redacts a private root from non-operator readers); both compose the
+        same: no city-wide switch. A CHANGE after the first observation EVER
+        (meta-absent, not process-fresh) recomposes every parentless chain,
+        so it rides as a journaled resync (full envelope, with id) telling
+        followers to re-snapshot. Resync BEFORE state, all under the lock: a
+        failed append leaves the state unflipped so the next pass retries,
+        and a snapshot can never show a new root whose resync does not exist."""
+        value = str(root).strip() if isinstance(root, str) and str(root).strip() else None
+        with self._lock:
+            if self._root_seen and value == self._root:
+                return 0
+            seq = 0
+            if self._root_seen:
+                seq = self.journal.append("resync", "", "update", {"reason": "root_changed"})
+            self._root = value
+            self._root_seen = True
+            self.journal.meta_set("root", json.dumps(value))
+            return seq
 
     # -- the source's epoch broke (hub events_reset): tell followers, re-read
 
