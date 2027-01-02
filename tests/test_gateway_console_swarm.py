@@ -280,6 +280,11 @@ def test_a_dead_stream_never_wears_a_live_label() -> None:
     # subscription every window would silently freeze on the snapshot.
     assert "snap.health" in html and "snap.situation" in html and "snap.timezone" in html
     assert 'on("health"); on("situation");' in html
+    # …and the census-freshness rule: a snapshot whose process never read
+    # its hall (census.at null) seeds NO health rows and NO sky — replayed
+    # journal rows are history, never dressed as the present.
+    assert "snap.census && snap.census.at != null" in html
+    assert "censusFresh ? (snap.situation || null) : null" in html
 
 
 def test_the_standup_plan_is_exactly_the_hand_procedures_sequence() -> None:

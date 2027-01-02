@@ -712,6 +712,13 @@ class CityProjection:
                 "health": [{"key": k, **v} for k, v in sorted(self.health.items())],
                 "situation": dict(self.situation) if self.situation else None,
                 "timezone": self.timezone,
+                # v1.6: census freshness is SERVED, not just recorded —
+                # `at` is null when THIS process has never read its hall
+                # (e.g. a gateway serving without a hub identity replays old
+                # journal rows): the consumer's tell to render hall-derived
+                # health and the sky as unknown-age history, never the
+                # present.
+                "census": {"at": self.census_at, "failures": self.census_failures},
             }
 
     # -- the designated root (v1.4): named in the snapshot, change = resync

@@ -87,9 +87,12 @@ def test_the_timezone_is_null_before_it_is_ever_a_guess(monkeypatch) -> None:
 
 
 def test_gather_reads_the_health_doors_own_sources() -> None:
-    """Door parity: the weather's facts are the same sources /api/health
-    serves (pool_stats at least always answers in-process)."""
+    """Door parity with TEETH (the review's hedged-seam find): every source
+    that answers in-process must be PRESENT — a renamed seam that silently
+    severed a weather input forever would turn this red. `slots` is
+    legitimately absent without the security middleware."""
     from abstractgateway.city_health import gather_gateway_facts
 
     facts = gather_gateway_facts()
-    assert "pools" in facts and {"light", "heavy"} <= set(facts["pools"])
+    assert {"pools", "model_host", "watchdog", "runner", "rehydration"} <= set(facts)
+    assert {"light", "heavy"} <= set(facts["pools"])

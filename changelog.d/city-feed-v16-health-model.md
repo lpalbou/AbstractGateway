@@ -13,6 +13,8 @@
   registry's first class, `feed:orphaned` (a served rung whose naming parent
   left the served tree). Thresholds are the `--city-health-*` flag family
   with documented defaults; a stale hall census now drops every hall-derived
-  rung to unknown and rides the weather as `feed:census_stale`. The
-  console's Swarm tab renders the health window per rung, the weather with
-  its reasons, and the timezone.
+  rung to unknown and rides the weather as `feed:census_stale`, and census
+  freshness is served (`snapshot.census` — `at: null` means the process
+  never read its hall, so replayed health rows are history, not the
+  present). The console's Swarm tab renders the health window per rung, the
+  weather with its reasons, and the timezone.

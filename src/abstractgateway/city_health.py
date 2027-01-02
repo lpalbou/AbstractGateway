@@ -48,46 +48,44 @@ class CityHealthConfig:
 
 def gather_gateway_facts() -> Dict[str, Any]:
     """The weather's gateway-local inputs, read from the SAME sources the
-    `/api/health` door reads (verified shapes, 2027-01-02 rig). Door parity
-    includes the tolerance posture: a source that raises contributes nothing
-    this pass — the door's own try/except stance, kept so the feed can never
-    be taken down by a diagnostics read."""
+    `/api/health` door reads (verified shapes, 2027-01-02 rig).
+
+    The IMPORTS are the seams and sit outside the try blocks: a renamed
+    source raises out of the first worker pass — a boot refusal, never a
+    weather input silently severed forever (the review's hedged-seam find).
+    Only the CALLS carry door parity's runtime tolerance: a source that
+    fails this pass contributes nothing, and the feed never goes down for a
+    diagnostics read."""
+    from . import model_host
+    from .loop_watchdog import health_snapshot as watchdog_snapshot
+    from .security.gateway_security import concurrency_snapshot
+    from .service import gateway_runner_health_snapshot, rehydration_status
+    from .work_pools import pool_stats
+
     facts: Dict[str, Any] = {}
     try:
-        from .work_pools import pool_stats
-
         facts["pools"] = pool_stats()
     except Exception:  # noqa: BLE001 - door parity: diagnostics never break the pass
         pass
     try:
-        from .security.gateway_security import concurrency_snapshot
-
         slots = concurrency_snapshot()
         if slots is not None:
             facts["slots"] = slots
     except Exception:  # noqa: BLE001
         pass
     try:
-        from . import model_host
-
         facts["model_host"] = model_host.health_snapshot()
     except Exception:  # noqa: BLE001
         pass
     try:
-        from .loop_watchdog import health_snapshot as watchdog_snapshot
-
         facts["watchdog"] = watchdog_snapshot()
     except Exception:  # noqa: BLE001
         pass
     try:
-        from .service import gateway_runner_health_snapshot
-
         facts["runner"] = gateway_runner_health_snapshot()
     except Exception:  # noqa: BLE001
         pass
     try:
-        from .service import rehydration_status
-
         facts["rehydration"] = rehydration_status()
     except Exception:  # noqa: BLE001
         pass
@@ -128,7 +126,10 @@ class WeatherEvaluator:
         # pools:starved — sustained queue depth. pool_stats serves
         # {size, threads, queued}: a queue above Q means every worker is busy
         # (the executor only queues what no thread can take), and one held
-        # above Q for S seconds means the pool cannot drain.
+        # above Q for S seconds means the pool cannot drain. A pass whose
+        # pools fact is MISSING (the source raised) leaves the clocks
+        # untouched on purpose: a sustained condition survives a blind pass
+        # rather than resetting its own evidence.
         pools = facts.get("pools")
         if isinstance(pools, dict):
             for kind in sorted(pools):

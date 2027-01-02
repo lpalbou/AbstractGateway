@@ -903,6 +903,12 @@ def test_feed_orphaned_is_phase_1_rung_red_and_clears_by_update(
     assert ops["payload"]["reasons"] == [
         {"code": "feed:orphaned", "detail": "parent 'hq' is not in the served tree"}
     ]
+    # An orphan with FRESH mail is still red: the problems lane outranks
+    # `working` (the review's priority pin — a busy orphan is not fine).
+    projection.apply_activity({"ops": {"head": 9, "at": 1004.0}})
+    projection.apply_health_pass(census_fresh=True, now=1006.0, activity_fresh_s=600.0)
+    (row,) = [r for r in projection.snapshot()["health"] if r["key"] == "ops"]
+    assert row["state"] == "attention_required"
     # The parent returns: the orphan clears by UPDATE; hq re-enters the lane.
     projection.apply_directory([_rung("hq", rung="building"), _rung("ops", parent="hq")])
     mark = journal.head()
@@ -910,7 +916,9 @@ def test_feed_orphaned_is_phase_1_rung_red_and_clears_by_update(
     events = [e for e in _events(journal, after=mark) if e["kind"] == "health"]
     assert {(e["key"], e["op"]) for e in events} == {("ops", "update"), ("hq", "add")}
     (ops,) = [e for e in events if e["key"] == "ops"]
-    assert ops["payload"] == {"scope": "rung", "state": "ok", "reasons": []}
+    # With its parent back (and its mail fresh), the room is red no more.
+    assert ops["payload"]["state"] == "working"
+    assert [r["code"] for r in ops["payload"]["reasons"]] == ["activity:fresh"]
 
 
 def test_working_rides_the_activity_clocks_and_details_never_journal(
@@ -1007,8 +1015,14 @@ def test_run_failures_count_in_the_window_and_census_outcomes_are_recorded(
     assert projection.run_failures_in(600.0, now=110.0) == 1
     assert projection.run_failures_in(600.0, now=800.0) == 0  # out the window
     assert projection.census_at is None and projection.census_failures == 0
+    # Freshness is SERVED, not just recorded (the card's own sentence): a
+    # null `at` is the consumer's tell that this process never read its
+    # hall — replayed health rows are history, never the present.
+    assert projection.snapshot()["census"] == {"at": None, "failures": 0}
     projection.note_census(False)
     projection.note_census(False)
     assert projection.census_failures == 2
+    assert projection.snapshot()["census"] == {"at": None, "failures": 2}
     projection.note_census(True, at=50.0)
     assert projection.census_failures == 0 and projection.census_at == 50.0
+    assert projection.snapshot()["census"] == {"at": 50.0, "failures": 0}

@@ -23434,7 +23434,8 @@ describes:
   "health":   [{"key": "room/x", "scope": "rung", "state": "working",
                 "reasons": [{"code": "activity:fresh", "detail": "mail 41s ago"}]}],
   "situation": {"weather": "clear", "reasons": [], "evaluated_at": 1798890042.0},
-  "timezone": "Europe/Paris"
+  "timezone": "Europe/Paris",
+  "census": {"at": 1798890041.2, "failures": 0}
 }
 ```
 
@@ -23521,9 +23522,19 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   present, possibly empty for `ok`) say why any other state holds, in
   source-namespaced codes (`pools:*`, `slots:*`, `runs:*`, `feed:*`,
   `host:*`, `activity:*`; `hub:*` is reserved for the hub's attention
-  signals). When the feed's own hall census goes stale, every hall-derived
-  rung LEAVES the lane (tombstone → unknown): the feed says it cannot see
-  rather than guessing.
+  signals, adopted when the hub's census-borne attention read lands —
+  run→room failure attribution and seat-scope health, `scope: "seat"`, are
+  reserved extensions with the same shape, arriving with the projects
+  linkage and the seat identity mapping respectively). When the feed's own
+  hall census goes stale, every hall-derived rung LEAVES the lane
+  (tombstone → unknown): the feed says it cannot see rather than guessing.
+  Census freshness is SERVED (`snapshot.census`): `at` is the unix time of
+  this process's last successful hall read — `null` when the process has
+  never read its hall (for example, a gateway serving without a hub
+  identity replays its old journal) — and `failures` counts consecutive
+  failed reads. A consumer that receives `at: null` renders hall-derived
+  health rows and the situation as unknown-age history, never as the
+  present.
 - **Rung health states (v1.6).** `ok` (blue), `working` (green — the rung's
   mail advanced within the activity window, keyed off the same v1.5 `at`
   clocks the activity lane serves), `attention_optional` (orange),

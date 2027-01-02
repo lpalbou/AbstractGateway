@@ -279,11 +279,17 @@ SWARM_JS = r"""
         }
         // v1.6: the health lane (a key the snapshot does not name is
         // unknown), the weather (null until the first evaluation), the zone.
+        // snap.census.at null means THIS gateway process never read its hall
+        // (it is replaying an old journal): its health rows and sky are
+        // unknown-age history, rendered as unknown — never as the present.
+        const censusFresh = !!(snap.census && snap.census.at != null);
         swarm.health.clear();
-        for (const h of (snap.health || [])) {
-          swarm.health.set(String(h.key), { scope: h.scope, state: h.state, reasons: Array.isArray(h.reasons) ? h.reasons : [] });
+        if (censusFresh) {
+          for (const h of (snap.health || [])) {
+            swarm.health.set(String(h.key), { scope: h.scope, state: h.state, reasons: Array.isArray(h.reasons) ? h.reasons : [] });
+          }
         }
-        swarm.situation = snap.situation || null;
+        swarm.situation = censusFresh ? (snap.situation || null) : null;
         swarm.timezone = snap.timezone == null ? null : String(snap.timezone);
         swNote("");
         swRender();
