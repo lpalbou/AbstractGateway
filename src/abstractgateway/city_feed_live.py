@@ -58,12 +58,17 @@ class CityFeedLiveConfig:
     hub_url: Optional[str] = None  # None = the toolset's default hub
     prune_every_passes: int = 720  # with poll_s=5: about once an hour
     prune_hot_window: int = 2000
+    # v1.5 cadence: an unchanged-state presence row journals at most once per
+    # window. 0 journals every bump (the pre-1.5 wire). Served in the
+    # snapshot so clients key staleness off the live value.
+    presence_heartbeat_s: float = 60.0
 
 
 _config: Optional[CityFeedLiveConfig] = None
 
 
-def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] = None) -> None:
+def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] = None,
+              presence_heartbeat_s: float = 60.0) -> None:
     """Called by the CLI (`serve --city-hub-agent [--city-hub-url]`), before
     the service builds. The hub ADDRESS is configuration and arrives here as
     a parameter (the agora toolset's own rule — env carries only the
@@ -78,6 +83,7 @@ def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] =
         agent_alias=alias,
         poll_s=max(0.5, float(poll_s)),
         hub_url=(str(hub_url).strip().rstrip("/") or None) if hub_url else None,
+        presence_heartbeat_s=max(0.0, float(presence_heartbeat_s)),
     )
 
 
@@ -159,7 +165,7 @@ class HallSource:
         channels: List[Dict[str, Any]] = []
         holds: List[Dict[str, Any]] = []
         seats: Dict[str, List[Dict[str, Any]]] = {}
-        deliveries: Dict[str, int] = {}
+        deliveries: Dict[str, Dict[str, Any]] = {}
         for name, r in by_name.items():
             # The census row's archive fact is the boolean `archived` — the
             # row never carries archived_at/by (those live behind the
@@ -169,6 +175,13 @@ class HallSource:
             # reach the same tombstone through the disappearance diff.
             # (Countersigned: agorahub swarm 474fab2, room post 033000.)
             archived = bool(r.get("archived"))
+            # The architect (v1.5): the census serves it top-level, null when
+            # unset — null ≡ absent, NO third state (hub's normal form; a
+            # non-string or empty value projects the same null). The field
+            # rides the tree row, so a seating reaches consumers as one
+            # ordinary tree update on the same key.
+            architect = r.get("architect")
+            architect = architect if isinstance(architect, str) and architect.strip() else None
             channels.append(
                 {
                     "key": name,
@@ -177,6 +190,7 @@ class HallSource:
                     "path": _path(name),
                     "archived": archived,
                     "baseline": "on",  # the hub has no non-hold power: absence = on
+                    "architect": architect,
                 }
             )
             power = r.get("power_own")
@@ -197,7 +211,11 @@ class HallSource:
                 if agent:
                     seats.setdefault(agent, []).append({"room": name, "role": m.get("role")})
             if not archived:
-                deliveries[name] = int(r.get("last_seq") or 0)
+                # v1.5 activity baseline: head = positions ever minted
+                # (monotonic, tombstones included); at = newest message
+                # time, null for a message-less room. Counts and a clock,
+                # never content.
+                deliveries[name] = {"head": int(r.get("last_seq") or 0), "at": r.get("last_at")}
 
         presence_rows = self._request("GET", "/presence", alias=self._alias)
         presence = [
@@ -260,7 +278,6 @@ class CityFeedWorker:
         self.config = config
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._last_seqs: Dict[str, int] = {}
         self._passes = 0
 
     def _pass(self, *, first: bool) -> None:
@@ -272,12 +289,10 @@ class CityFeedWorker:
         self.projection.apply_holds(data["holds"])
         self.projection.apply_seats(data["seats"])
         self.projection.apply_presence(data["presence"])
-        for room, seq in data["deliveries"].items():
-            prev = self._last_seqs.get(room)
-            if prev is not None and seq > prev and not first:
-                self.projection.apply_delivery(room, str(seq), count=seq - prev)
-            # The first pass records the baseline: history is not activity.
-            self._last_seqs[room] = seq
+        # The projection owns the activity baselines and the gap logic
+        # (v1.5); the first pass records baselines silently — history is
+        # not activity.
+        self.projection.apply_activity(data["deliveries"], first=first)
         self._passes += 1
         if self._passes % max(1, self.config.prune_every_passes) == 0:
             pruned = self.projection.journal.prune(hot_window=self.config.prune_hot_window)
@@ -316,9 +331,13 @@ def build_city_feed_worker(data_dir: Path) -> Optional[CityFeedWorker]:
     # route_city_aliases — never here: this build runs at boot, AFTER the
     # composed call, and a second configure_agora_hub call (REPLACE
     # semantics) would silently wipe the lead alias's route.
+    projection = projection_for(Path(data_dir))
+    # The projection SERVES the window (snapshot.presence_heartbeat_s) and
+    # enforces it in apply_presence; the flag's value flows in here.
+    projection.presence_heartbeat_s = cfg.presence_heartbeat_s
     return CityFeedWorker(
         source=HallSource(cfg.agent_alias),
-        projection=projection_for(Path(data_dir)),
+        projection=projection,
         config=cfg,
     )
 

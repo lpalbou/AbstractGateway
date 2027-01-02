@@ -23386,9 +23386,12 @@ yours only: another account's mailbox or connection answers 404. Reference: [api
 
 # The city feed
 
-**Contract version: 1.4** (1.4 adds `snapshot.root` — the designated root's
-key — and the rule that a root change rides as a journaled `resync`). This
-page is the
+**Contract version: 1.5** (1.5 adds the per-room activity baselines —
+`snapshot.activity` and `head`/`at` on delivery markers — the `architect`
+field on tree rows, and the presence cadence rule with its served window
+`snapshot.presence_heartbeat_s`. 1.4 added `snapshot.root` — the designated
+root's key — and the rule that a root change rides as a journaled `resync`).
+This page is the
 authority for every consumer of the feed; a breaking change bumps the version
 here and is called out in the [CHANGELOG](CHANGELOG.md).
 
@@ -23418,11 +23421,13 @@ describes:
 {
   "seq": 812,
   "root": "city",
-  "tree":     [{"key": "room/x", "rung": "room", "parent": "hall/a", "path": ["hall/a", "room/x"], "baseline": "on"}],
+  "tree":     [{"key": "room/x", "rung": "room", "parent": "hall/a", "path": ["hall/a", "room/x"], "baseline": "on", "architect": null}],
   "holds":    [{"key": "hall/a", "by": "operator", "since": "…", "reason": "…", "strength": "hard"}],
   "seats":    [{"key": "agent-id", "rooms": [{"room": "room/x", "role": "member"}]}],
   "presence": [{"key": "agent-id", "state": "idle", "updated_at": 0.0}],
-  "runs":     [{"key": "run-id", "state": "running", "room": null}]
+  "runs":     [{"key": "run-id", "state": "running", "room": null}],
+  "activity": [{"key": "room/x", "head": 7, "at": 1798890000.5}],
+  "presence_heartbeat_s": 60.0
 }
 ```
 
@@ -23442,12 +23447,12 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
 
 | Kind | Keyed by | Payload | Tombstone means |
 |---|---|---|---|
-| `tree` | the rung's channel name | `rung`, `parent`, `path`, `baseline` | the rung was archived (`reason: "archived"`) |
+| `tree` | the rung's channel name | `rung`, `parent`, `path`, `baseline`, `architect` (v1.5) | the rung was archived (`reason: "archived"`) |
 | `power` | the held rung | `by`, `since`, `reason?`, `strength?` | the hold was resumed (empty payload) |
 | `seat` | the agent id | `rooms: [{room, role}]` | the agent left the directory |
 | `presence` | the agent id | `state` (`idle`/`working`/`active`/`offline`), `updated_at` | no longer visible |
 | `run` | the run id | `state`, `room` | the run reached a terminal state |
-| `delivery` | the room | `id` (opaque), `coalesced` | — (markers are never tombstoned) |
+| `delivery` | the room | `id` (opaque), `coalesced`, `head` + `at` (v1.5) | — (markers are never tombstoned) |
 | `resync` | — | see below | — |
 
 ## The rules consumers rely on
@@ -23480,6 +23485,33 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   weight is an activity measure, not an exact count: coalescing (below) folds
   skipped markers into the surviving one, so a client resuming from a
   mid-window snapshot may see a weight that includes activity it predates.
+- **Activity baselines (v1.5).** `snapshot.activity` carries one row per
+  live room: `head` is the hall's head sequence — it counts **positions
+  ever minted** in the room (a retraction keeps its position, so the number
+  never decreases and includes tombstones; it is not "readable messages") —
+  and `at` is the newest message's unix time, `null` for a message-less
+  room. A `delivery` marker carries the room's `head` and `at` after the
+  advance: a consumer showing a total **reconciles to the served head**,
+  never baseline-plus-increment arithmetic. Heads are per-room monotonic;
+  a head that goes backwards means the source's epoch broke — treat it as
+  the resync signal it accompanies and re-read the snapshot. Counts and a
+  clock, never content.
+- **The architect rides the tree row (v1.5).** `architect` is the rung's
+  architect seat id, or `null` — and `null` ≡ absent, there is no third
+  state. Render the row's value and nothing else: `null` renders as
+  "no architect seated yet", never derived from members, roles, the
+  delegate field or charter prose. A seating or unseating reaches consumers
+  as ONE ordinary `tree` update on the same key.
+- **Presence cadence and the liveness rule (v1.5).** The producer journals
+  a `presence` event when the agent's `state` changes, when the agent
+  appears or disappears, and otherwise at most once per
+  `presence_heartbeat_s` (an `updated_at`-only bump inside the window stays
+  off the wire; the snapshot always carries the fresh `updated_at`). The
+  matching CLIENT rule: silence is not staleness — a presence row that
+  stopped bumping may not be inferred idle or offline until the served
+  window (`snapshot.presence_heartbeat_s`) has passed. Key any staleness
+  readout off the served value, never a constant: the window is a flag
+  (`--city-feed-presence-heartbeat-s`) and may differ per gateway.
 
 ## Cursors, coalescing and resync
 
@@ -23521,8 +23553,14 @@ The feed projects the agora hub when the gateway is started with a hub
 identity:
 
 ```bash
-abstractgateway serve --city-hub-agent <alias> [--city-hub-url URL] [--city-feed-poll-s 5.0]
+abstractgateway serve --city-hub-agent <alias> [--city-hub-url URL] [--city-feed-poll-s 5.0] \
+  [--city-feed-presence-heartbeat-s 60]
 ```
+
+`--city-feed-presence-heartbeat-s` is the presence cadence window (the rule
+above): it bounds how often an unchanged agent's heartbeat reaches the wire,
+which keeps a large city's feed quiet between real changes. `0` journals
+every bump. The live value is served as `snapshot.presence_heartbeat_s`.
 
 The alias is not a secret. The hub address is configuration, so it is a flag:
 `--city-hub-url` routes the feed's alias to its hub (every other alias keeps
@@ -23565,7 +23603,10 @@ city, live: the ladder of buildings, floors and rooms; seats with presence on
 their rungs; holds composed up the ladder — a rung under a held ancestor, or
 under a held designated root, renders dark with the governing hold named;
 archived rungs render degraded while their children stay live; per-room mail
-activity as coalesced weights; live runs beside the tree. It draws from
+activity as the room's served head (positions ever minted — contract v1.5 —
+with the since-connect weight in the tooltip; a coalesced weight alone when
+no baseline is known yet); a rung's architect seat named on its row when one
+is seated; live runs beside the tree. It draws from
 `GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
 rules — both resync shapes re-read the snapshot — and the stream follows the
 tab: leaving Swarm closes it (the view says "Paused", it never pretends to be

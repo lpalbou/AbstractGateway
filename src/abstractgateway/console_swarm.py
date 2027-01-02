@@ -147,6 +147,7 @@ SWARM_CSS = r"""
     .swarm-badge--held { border-color: var(--warning); color: var(--warning); }
     .swarm-badge--archived { text-decoration: line-through; }
     .swarm-badge--activity { color: var(--info); border-color: var(--info); }
+    .swarm-badge--architect { color: var(--accent); border-color: var(--accent); }
     .swarm-badge--root { color: var(--accent); border-color: var(--accent); }
     .swarm-seatline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
       margin: 2px 0 0; font-size: var(--font-size-sm); }
@@ -239,11 +240,17 @@ SWARM_JS = r"""
         swarm.activity.clear();
         swarm.seq = Number(snap.seq || 0);
         swarm.root = snap.root == null ? null : String(snap.root);
-        for (const r of (snap.tree || [])) swarm.tree.set(String(r.key), { rung: r.rung, parent: r.parent, baseline: r.baseline, archived: false });
+        for (const r of (snap.tree || [])) swarm.tree.set(String(r.key), { rung: r.rung, parent: r.parent, baseline: r.baseline, architect: r.architect || null, archived: false });
         for (const h of (snap.holds || [])) swarm.holds.set(String(h.key), h);
         for (const s of (snap.seats || [])) swarm.seats.set(String(s.key), Array.isArray(s.rooms) ? s.rooms : []);
         for (const p of (snap.presence || [])) swarm.presence.set(String(p.key), p);
         for (const r of (snap.runs || [])) swarm.runs.set(String(r.key), { state: r.state, room: r.room });
+        // v1.5 activity baselines: the head is the room's true total
+        // (positions ever minted); `count` stays the since-connect weight.
+        for (const a of (snap.activity || [])) {
+          const head = Number(a.head);
+          swarm.activity.set(String(a.key), { head: Number.isFinite(head) ? head : null, count: 0, at: a.at });
+        }
         swNote("");
         swRender();
         swFeed();
@@ -314,7 +321,7 @@ SWARM_JS = r"""
         const row = swarm.tree.get(key);
         if (row) row.archived = true;
       } else {
-        swarm.tree.set(key, { rung: p.rung, parent: p.parent, baseline: p.baseline, archived: false });
+        swarm.tree.set(key, { rung: p.rung, parent: p.parent, baseline: p.baseline, architect: p.architect || null, archived: false });
       }
     }
     function swApplyPower(key, op, p) {
@@ -334,9 +341,14 @@ SWARM_JS = r"""
       else swarm.runs.set(key, { state: p.state, room: p.room });
     }
     function swApplyDelivery(key, _op, p) {
-      const row = swarm.activity.get(key) || { count: 0, at: 0 };
+      const row = swarm.activity.get(key) || { head: null, count: 0, at: 0 };
       row.count += Math.max(1, Number(p.coalesced || 1));
-      row.at = Date.now();
+      // v1.5: the marker carries the room's head and clock — the total
+      // RECONCILES to the served head (self-healing), never
+      // baseline+increment arithmetic.
+      const head = Number(p && p.head);
+      if (Number.isFinite(head)) row.head = head;
+      row.at = (p && p.at != null) ? p.at : Date.now() / 1000;
       swarm.activity.set(key, row);
     }
     function swScheduleRender() {
@@ -386,13 +398,24 @@ SWARM_JS = r"""
         badges.push('<span class="swarm-badge swarm-badge--root" data-af-tip="The designated root: the city-wide switch">root</span>');
       }
       if (row.archived) badges.push('<span class="swarm-badge swarm-badge--archived">archived</span>');
+      // The architect (v1.5): render the row's value, nothing else — an
+      // absent architect renders as absence, never derived from members.
+      if (row.architect) {
+        badges.push(`<span class="swarm-badge swarm-badge--architect" data-af-tip="The rung's architect seat (the channel's meta row)">architect: ${esc(String(row.architect))}</span>`);
+      }
       if (dark) {
         const own = hold ? "held" : "dark (held above)";
         const why = governing ? `${governing.by || "?"}${governing.reason ? ": " + governing.reason : ""}` : "";
         badges.push(`<span class="swarm-badge swarm-badge--held" data-af-tip="${esc(why)}">${esc(own)}</span>`);
       }
       const act = swarm.activity.get(key);
-      if (act && act.count) badges.push(`<span class="swarm-badge swarm-badge--activity" data-af-tip="Mail activity since this view connected (a coalesced weight, not an exact count)">~${esc(String(act.count))} msgs</span>`);
+      if (act && act.head != null) {
+        // v1.5: the served head — positions ever minted in the room
+        // (monotonic, tombstones included), never "readable messages".
+        badges.push(`<span class="swarm-badge swarm-badge--activity" data-af-tip="Positions ever minted in this room (tombstones included); +${esc(String(act.count))} since this view connected">${esc(String(act.head))} msgs</span>`);
+      } else if (act && act.count) {
+        badges.push(`<span class="swarm-badge swarm-badge--activity" data-af-tip="Mail activity since this view connected (a coalesced weight, not an exact count)">~${esc(String(act.count))} msgs</span>`);
+      }
       const runsHere = [...swarm.runs].filter(([, r]) => String((r && r.room) || "") === key).length;
       if (runsHere) badges.push(`<span class="swarm-badge">${esc(String(runsHere))} run${runsHere > 1 ? "s" : ""}</span>`);
       const seats = swSeatsIn(key);

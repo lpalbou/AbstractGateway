@@ -1176,6 +1176,17 @@ def main(argv: list[str] | None = None) -> None:
         "Only meaningful together with --city-hub-agent.",
     )
     serve.add_argument(
+        "--city-feed-presence-heartbeat-s",
+        type=float,
+        default=60.0,
+        metavar="SECONDS",
+        help="The city feed's presence heartbeat window (contract v1.5): an agent whose state "
+        "is unchanged journals a presence event at most once per window; the snapshot always "
+        "carries the fresh updated_at, and serves this value (presence_heartbeat_s) so clients "
+        "key staleness off the live number. 0 journals every bump. Default: 60. "
+        "Only meaningful together with --city-hub-agent.",
+    )
+    serve.add_argument(
         "--city-hub-url",
         default=None,
         metavar="URL",
@@ -1607,6 +1618,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.city_hub_agent,
                 poll_s=float(args.city_feed_poll_s),
                 hub_url=getattr(args, "city_hub_url", None),
+                presence_heartbeat_s=float(getattr(args, "city_feed_presence_heartbeat_s", 60.0)),
             )
 
     if args.cmd == "serve" and getattr(args, "city_lead_agent", None):

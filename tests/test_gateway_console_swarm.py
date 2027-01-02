@@ -193,10 +193,21 @@ const runGone = !swarm.runs.has("run-1");
 f(23, "delivery", "ops", "update", { id: "x", coalesced: 3 });
 f(24, "delivery", "ops", "update", { id: "y" });
 const weight = (swarm.activity.get("ops") || {}).count;
+// v1.5: a marker carrying the head RECONCILES the total (never
+// baseline+increment arithmetic) and keeps counting the connect weight.
+f(25, "delivery", "ops", "update", { id: "z", coalesced: 2, head: 9, at: 42.5 });
+const act = swarm.activity.get("ops") || {};
+const reconciled = { head: act.head, count: act.count, at: act.at };
+// v1.5: the architect rides the tree row — seated and unseated are both
+// ordinary updates on the same key, null === absent.
+f(26, "tree", "ops", "update", { rung: "room", parent: "hq", architect: "architect-seat" });
+const seated = (swarm.tree.get("ops") || {}).architect;
+f(27, "tree", "ops", "update", { rung: "room", parent: "hq" });
+const unseated = (swarm.tree.get("ops") || {}).architect;
 const seqBefore = swarm.seq;
 f(12, "tree", "late", "add", { rung: "room", parent: null });  // an old frame
 const monotonic = swarm.seq === seqBefore;
-console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, monotonic }));
+console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, reconciled, seated, unseated, monotonic }));
 """
     )
     result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
@@ -210,6 +221,9 @@ console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight
     assert out["gone"] is True
     assert out["runGone"] is True
     assert out["weight"] == 4  # 3 coalesced + 1 default-weight marker
+    assert out["reconciled"] == {"head": 9, "count": 6, "at": 42.5}
+    assert out["seated"] == "architect-seat"
+    assert out["unseated"] is None
     assert out["monotonic"] is True
 
 
@@ -229,6 +243,9 @@ def test_a_dead_stream_never_wears_a_live_label() -> None:
     # One run/give at a time: the in-flight guards exist (a double-click
     # would interleave runs or post a duplicate project ask).
     assert "swarm.suBusy" in html and "swarm.prBusy" in html
+    # v1.5: the snapshot loop seeds the activity baselines — without this
+    # the heads only exist after the first live marker.
+    assert "snap.activity" in html
 
 
 def test_the_standup_plan_is_exactly_the_hand_procedures_sequence() -> None:
@@ -370,11 +387,11 @@ def test_every_rendered_string_rides_esc() -> None:
         + fns
         + r"""
 const evil = '<img src=x onerror=alert(1)>';
-swarm.tree.set(evil, { rung: evil, parent: null });
+swarm.tree.set(evil, { rung: evil, parent: null, architect: evil });
 swarm.holds.set(evil, { by: evil, reason: evil });
 swarm.seats.set(evil, [{ room: evil, role: evil }]);
 swarm.presence.set(evil, { state: evil });
-swarm.activity.set(evil, { count: 3, at: 1 });
+swarm.activity.set(evil, { head: 7, count: 3, at: 1 });
 const out = swRungHtml(evil, new Map());
 console.log(JSON.stringify({ raw: out.includes(evil), escaped: out.includes("&lt;img") }));
 """

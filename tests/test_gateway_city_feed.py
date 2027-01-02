@@ -680,8 +680,10 @@ def test_the_feed_door_honors_the_contract_cursor_rule_on_the_wire(
             assert [(e["id"], e["event"]) for e in live] == [(4, "seat")]
 
             # A stale cursor (past the coalesce floor) gets the typed resync.
+            # (STATE changes: v1.5 journals an unchanged state at most once
+            # per heartbeat window.)
             for i in range(30):
-                projection.apply_presence([{"key": "s", "state": "awake", "n": i}])
+                projection.apply_presence([{"key": "s", "state": f"awake-{i}"}])
             projection.journal.prune(hot_window=0)
             assert projection.journal.coalesce_floor() > 2
             stale = _read_city_sse(port, admin, want=1, path="/api/gateway/city/feed?from=1")
@@ -691,3 +693,122 @@ def test_the_feed_door_honors_the_contract_cursor_rule_on_the_wire(
         finally:
             server.should_exit = True
             thread.join(10)
+
+
+# ------------------------------------------------- v1.5: stats and cadence
+
+
+def test_presence_heartbeat_an_unchanged_state_journals_once_per_window(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """The cadence rule (v1.5): updated_at-only bumps journal at most once
+    per heartbeat window — measured on the live rig they were 98% of ALL
+    feed events. The SNAPSHOT still carries every fresh updated_at: silence
+    quiets the wire, never the present. Delete the rule in apply_presence
+    and the zero-new-events assertions go red."""
+    assert projection.presence_heartbeat_s == 60.0  # the served default
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1000.0}])
+    mark = journal.head()
+
+    # Two in-window bumps, state unchanged: ZERO events, fresh snapshot.
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1005.0}])
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1059.0}])
+    assert _events(journal, after=mark) == []
+    snap = projection.snapshot()
+    assert snap["presence"] == [{"key": "s", "state": "active", "updated_at": 1059.0}]
+    assert snap["presence_heartbeat_s"] == 60.0  # served, never a constant
+
+    # A state CHANGE journals immediately, whatever the clock says.
+    projection.apply_presence([{"key": "s", "state": "idle", "updated_at": 1060.0}])
+    (changed,) = _events(journal, after=mark)
+    assert (changed["kind"], changed["op"], changed["payload"]["state"]) == ("presence", "update", "idle")
+    mark = journal.head()
+
+    # The window measures from the last JOURNALED row: +59.9 stays silent,
+    # +60 journals the staleness heartbeat.
+    projection.apply_presence([{"key": "s", "state": "idle", "updated_at": 1119.9}])
+    assert _events(journal, after=mark) == []
+    projection.apply_presence([{"key": "s", "state": "idle", "updated_at": 1120.0}])
+    (beat,) = _events(journal, after=mark)
+    assert beat["payload"] == {"state": "idle", "updated_at": 1120.0}
+    mark = journal.head()
+
+    # Disappearance still tombstones immediately.
+    projection.apply_presence([])
+    (tomb,) = _events(journal, after=mark)
+    assert (tomb["kind"], tomb["op"]) == ("presence", "tombstone")
+
+
+def test_activity_baselines_serve_gaps_journal_and_vanished_rooms_drop(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Delta A (v1.5): the first sight of a room's head is a silent baseline
+    the SNAPSHOT serves; an advance journals ONE weighted marker carrying
+    the new head and clock; a backwards head (epoch break) is adopted
+    silently; a vanished room drops its baseline."""
+    projection.apply_activity({"room/x": {"head": 3, "at": None}}, first=True)
+    assert [e for e in _events(journal) if e["kind"] == "delivery"] == []
+    assert projection.snapshot()["activity"] == [{"key": "room/x", "head": 3, "at": None}]
+
+    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}}, first=False)
+    (d,) = [e for e in _events(journal) if e["kind"] == "delivery"]
+    assert d["key"] == "room/x"
+    assert d["payload"] == {"id": "8", "coalesced": 5, "head": 8, "at": 99.0}
+    assert projection.snapshot()["activity"] == [{"key": "room/x", "head": 8, "at": 99.0}]
+    mark = journal.head()
+
+    # Backwards (the hall's epoch broke): adopt silently — the resync lane
+    # tells consumers to re-read, and a lower head IS that signal to them.
+    projection.apply_activity({"room/x": {"head": 2, "at": None}}, first=False)
+    assert _events(journal, after=mark) == []
+    assert projection.snapshot()["activity"] == [{"key": "room/x", "head": 2, "at": None}]
+
+    # The room left the census (archived): its baseline leaves the present.
+    projection.apply_activity({}, first=False)
+    assert _events(journal, after=mark) == []
+    assert projection.snapshot()["activity"] == []
+
+
+def test_the_projection_rebuilds_v15_state_from_its_own_journal(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """A restart rebuilds activity heads from delivery markers and measures
+    the presence window from what the journal last SAID — the first pass
+    after a restart must not re-journal every agent."""
+    projection.apply_activity({"room/x": {"head": 3, "at": None}}, first=True)
+    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}}, first=False)
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1000.0}])
+
+    reborn = CityProjection(journal)
+    assert reborn.snapshot()["activity"] == [{"key": "room/x", "head": 8, "at": 99.0}]
+    mark = journal.head()
+    reborn.apply_presence([{"key": "s", "state": "active", "updated_at": 1030.0}])
+    assert _events(journal, after=mark) == []  # within the window: silent
+    assert reborn.snapshot()["presence"] == [{"key": "s", "state": "active", "updated_at": 1030.0}]
+
+
+def test_the_architect_rides_the_tree_row_and_a_seating_is_one_update(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Delta C (v1.5): the tree row carries `architect` (null ≡ absent, no
+    third state). A seating or unseating is ONE ordinary tree update on the
+    same key; an unchanged null never churns."""
+    projection.apply_directory([_rung("hq", rung="building")])
+    (born,) = _events(journal)
+    assert born["payload"]["architect"] is None
+    mark = journal.head()
+
+    # The same null again: a stable diff, zero events.
+    projection.apply_directory([_rung("hq", rung="building")])
+    assert _events(journal, after=mark) == []
+
+    projection.apply_directory([_rung("hq", rung="building", architect="architect-seat")])
+    (seated,) = _events(journal, after=mark)
+    assert (seated["kind"], seated["op"]) == ("tree", "update")
+    assert seated["payload"]["architect"] == "architect-seat"
+    assert seated["payload"]["rung"] == "building"  # the whole row rides
+    mark = journal.head()
+
+    projection.apply_directory([_rung("hq", rung="building")])
+    (unseated,) = _events(journal, after=mark)
+    assert unseated["payload"]["architect"] is None

@@ -14,7 +14,10 @@ city, live: the ladder of buildings, floors and rooms; seats with presence on
 their rungs; holds composed up the ladder — a rung under a held ancestor, or
 under a held designated root, renders dark with the governing hold named;
 archived rungs render degraded while their children stay live; per-room mail
-activity as coalesced weights; live runs beside the tree. It draws from
+activity as the room's served head (positions ever minted — contract v1.5 —
+with the since-connect weight in the tooltip; a coalesced weight alone when
+no baseline is known yet); a rung's architect seat named on its row when one
+is seated; live runs beside the tree. It draws from
 `GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
 rules — both resync shapes re-read the snapshot — and the stream follows the
 tab: leaving Swarm closes it (the view says "Paused", it never pretends to be

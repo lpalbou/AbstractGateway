@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 
 
+def _as_float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
 
@@ -244,6 +251,18 @@ class CityProjection:
         self.presence: Dict[str, Dict[str, Any]] = {}
         self.holds: Dict[str, Dict[str, Any]] = {}
         self.runs: Dict[str, Dict[str, Any]] = {}
+        # Per-room activity baselines (v1.5): {room: {"head": N, "at": t|None}}
+        # — the hall's per-room head seq and newest-message time, served in
+        # the snapshot as the activity BASELINE (counts and a clock, never
+        # content). head counts positions ever minted: it never decreases
+        # and includes tombstones.
+        self.activity: Dict[str, Dict[str, Any]] = {}
+        # Presence journaling window (v1.5): an updated_at-only bump journals
+        # only once per window; the value is SERVED in the snapshot so a
+        # client's staleness inference keys off the live number, never a
+        # constant. The live worker overwrites it from its config.
+        self.presence_heartbeat_s: float = 60.0
+        self._presence_journaled_at: Dict[str, float] = {}
         # The designated root (v1.4): named in the snapshot, never journaled
         # as its own kind (a CHANGE rides as a journaled resync instead). It
         # persists in the journal's meta table so a CHANGE ACROSS A RESTART
@@ -268,6 +287,15 @@ class CityProjection:
                 break
             for e in events:
                 after = e["seq"]
+                if e["kind"] == "delivery":
+                    # v1.5: markers carry the room's head; the fold keeps the
+                    # latest one as the activity baseline (old journals
+                    # without `head` rebuild nothing — the live worker's
+                    # first pass re-records every baseline anyway).
+                    head = e["payload"].get("head")
+                    if isinstance(head, int):
+                        self.activity[e["key"]] = {"head": head, "at": e["payload"].get("at")}
+                    continue
                 target = {
                     "tree": self.tree, "seat": self.seats, "presence": self.presence,
                     "power": self.holds, "run": self.runs,
@@ -278,6 +306,12 @@ class CityProjection:
                     target.pop(e["key"], None)
                 else:
                     target[e["key"]] = dict(e["payload"])
+        # What the journal last SAID about each agent's freshness — the
+        # heartbeat window (apply_presence) measures from here, so a restart
+        # never re-journals every agent on its first pass.
+        self._presence_journaled_at = {
+            k: _as_float(v.get("updated_at")) for k, v in self.presence.items()
+        }
 
     # -- directory (tree): full-read diff; ARCHIVE NEVER EDITS POWER
 
@@ -307,6 +341,10 @@ class CityProjection:
                 row = {
                     "rung": ch.get("rung"), "parent": ch.get("parent"),
                     "path": ch.get("path"), "baseline": ch.get("baseline", "on"),
+                    # v1.5: the building's architect seat id, null ≡ absent
+                    # (no third state) — a seating or unseating diffs into
+                    # one ordinary tree update on the same key.
+                    "architect": ch.get("architect"),
                 }
                 old = self.tree.get(key)
                 if old is None:
@@ -377,8 +415,41 @@ class CityProjection:
             return self._diff_simple("seat", self.seats, rows)
 
     def apply_presence(self, rows: List[Mapping[str, Any]]) -> int:
+        """v1.5 cadence rule: an agent whose STATE is unchanged journals a
+        presence event at most once per `presence_heartbeat_s` — measured on
+        the live rig, updated_at-only bumps were 98% of ALL feed events (one
+        per agent per poll pass, state never changing). The projection state
+        keeps every fresh updated_at regardless, so the SNAPSHOT never goes
+        stale; only the wire quiets down. The contract page states the
+        matching client rule: silence is not staleness until the served
+        window has passed."""
+        emitted = 0
         with self._lock:
-            return self._diff_simple("presence", self.presence, rows)
+            seen = {str(r["key"]): {k: v for k, v in r.items() if k != "key"} for r in rows}
+            for key, row in seen.items():
+                old = self.presence.get(key)
+                fresh = _as_float(row.get("updated_at"))
+                if old is None:
+                    self.presence[key] = row
+                    self._presence_journaled_at[key] = fresh
+                    self.journal.append("presence", key, "add", row)
+                    emitted += 1
+                    continue
+                state_changed = row.get("state") != old.get("state")
+                window_passed = (
+                    fresh - self._presence_journaled_at.get(key, 0.0) >= self.presence_heartbeat_s
+                )
+                self.presence[key] = row  # the snapshot is always the present
+                if state_changed or window_passed:
+                    self._presence_journaled_at[key] = fresh
+                    self.journal.append("presence", key, "update", row)
+                    emitted += 1
+            for key in [k for k in self.presence if k not in seen]:
+                self.presence.pop(key, None)
+                self._presence_journaled_at.pop(key, None)
+                self.journal.append("presence", key, "tombstone", {})
+                emitted += 1
+        return emitted
 
     # -- runs and deliveries: single facts from the gateway's own side
 
@@ -401,15 +472,53 @@ class CityProjection:
             self.runs[key] = row
             return self.journal.append("run", key, op, row)
 
-    def apply_delivery(self, room_key: str, message_id: str, *, count: int = 1) -> int:
+    def apply_delivery(self, room_key: str, message_id: str, *, count: int = 1,
+                       head: Optional[int] = None) -> int:
         """An opaque-id activity marker — never a body (contract §delivery).
         `count` folds a source-side gap (the hall's head seq advanced by n
         since the last pass) into one marker, same semantics as the
-        coalescer's own folding."""
-        return self.journal.append(
-            "delivery", str(room_key), "add",
-            {"id": str(message_id), "coalesced": max(1, int(count))},
-        )
+        coalescer's own folding. `head` (v1.5) is the room's mail head after
+        this advance: a consumer reconciles its total to the head instead of
+        doing baseline+increment arithmetic."""
+        payload: Dict[str, Any] = {"id": str(message_id), "coalesced": max(1, int(count))}
+        if head is not None:
+            payload["head"] = int(head)
+        return self.journal.append("delivery", str(room_key), "add", payload)
+
+    def apply_activity(self, rows: Mapping[str, Mapping[str, Any]], *, first: bool) -> int:
+        """The hall's per-room activity baselines, one full read per pass
+        (v1.5): `rows` is {room: {"head": last_seq, "at": last_at|None}}.
+        Owns the gap logic the live worker used to keep privately: a head
+        that ADVANCED journals one weighted marker carrying the new head and
+        clock; the FIRST pass records baselines silently (history is not
+        activity); a room absent from the read drops its baseline (its tree
+        rung is tombstoning in the same pass — the snapshot serves the
+        present); a head that went BACKWARDS (the hall's epoch broke) is
+        adopted silently — the epoch lane's resync tells consumers to
+        re-read, and the contract tells them a lower head IS that signal."""
+        emitted = 0
+        with self._lock:
+            seen: Dict[str, Dict[str, Any]] = {}
+            for room, row in rows.items():
+                try:
+                    head = int(row.get("head"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    continue
+                seen[str(room)] = {"head": head, "at": row.get("at")}
+            for room, row in seen.items():
+                prev = self.activity.get(room)
+                self.activity[room] = row
+                prev_head = prev.get("head") if prev else None
+                if isinstance(prev_head, int) and row["head"] > prev_head and not first:
+                    self.journal.append(
+                        "delivery", room, "add",
+                        {"id": str(row["head"]), "coalesced": row["head"] - prev_head,
+                         "head": row["head"], "at": row.get("at")},
+                    )
+                    emitted += 1
+            for room in [r for r in self.activity if r not in seen]:
+                self.activity.pop(room, None)
+        return emitted
 
     # -- the snapshot: the present, seq-stamped; never history
 
@@ -423,6 +532,11 @@ class CityProjection:
                 "seats": [{"key": k, **v} for k, v in sorted(self.seats.items())],
                 "presence": [{"key": k, **v} for k, v in sorted(self.presence.items())],
                 "runs": [{"key": k, **v} for k, v in sorted(self.runs.items())],
+                # v1.5: the activity BASELINE (per-room mail heads — counts,
+                # never content) and the presence heartbeat window, served so
+                # a client's staleness rule follows the live flag value.
+                "activity": [{"key": k, **v} for k, v in sorted(self.activity.items())],
+                "presence_heartbeat_s": self.presence_heartbeat_s,
             }
 
     # -- the designated root (v1.4): named in the snapshot, change = resync

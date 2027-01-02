@@ -98,8 +98,12 @@ def test_the_census_read_maps_hub_rows_to_contract_rows() -> None:
             power_own={"on": False, "switched_by": "op", "since": "t1", "reason": "quiet", "strength": "hard"},
             members=[{"id": "op", "role": "owner"}, {"id": "seat-b", "role": "member"}],
             last_seq=7,
+            last_at=42.5,
+            architect="architect-seat",
         ),
         _hub_row("room/old", archived=True, members=[]),
+        # A blank architect normalizes to null — null ≡ absent, no third state.
+        _hub_row("hall/b", architect="   "),
     ]
     presence = [{"agent_id": "op", "state": "idle", "updated_at": 1.0}]
     data = _hall_source(rows, presence).read()
@@ -114,11 +118,21 @@ def test_the_census_read_maps_hub_rows_to_contract_rows() -> None:
         {"key": "room/x", "by": "op", "since": "t1", "reason": "quiet", "strength": "hard"}
     ]
     seats = {s["key"]: s["rooms"] for s in data["seats"]}
-    assert [r["room"] for r in seats["op"]] == ["hall/a", "room/x"]
+    assert [r["room"] for r in seats["op"]] == ["hall/a", "hall/b", "room/x"]
     assert [r["room"] for r in seats["seat-b"]] == ["room/x"]
     assert data["presence"] == [{"key": "op", "state": "idle", "updated_at": 1.0}]
-    # Deliveries: head seq per LIVE room only.
-    assert data["deliveries"] == {"hall/a": 0, "room/x": 7}
+    # The architect (v1.5) rides the tree row: pass-through when a non-empty
+    # string, null otherwise — null ≡ absent, no third state.
+    assert by_key["room/x"]["architect"] == "architect-seat"
+    assert by_key["hall/a"]["architect"] is None
+    assert by_key["hall/b"]["architect"] is None
+    # Activity baselines (v1.5): {head, at} per LIVE room only — head counts
+    # positions ever minted; at is the newest message time (null = no mail).
+    assert data["deliveries"] == {
+        "hall/a": {"head": 0, "at": None},
+        "room/x": {"head": 7, "at": 42.5},
+        "hall/b": {"head": 0, "at": None},
+    }
 
 
 def test_the_census_read_carries_the_designated_root() -> None:
@@ -184,7 +198,8 @@ class _ScriptedSource:
 def _pass_data(**over: Any) -> Dict[str, Any]:
     data: Dict[str, Any] = {
         "channels": [{"key": "hall/a", "rung": "hall", "parent": None, "path": ["hall/a"], "baseline": "on"}],
-        "holds": [], "seats": [], "presence": [], "deliveries": {"hall/a": 3},
+        "holds": [], "seats": [], "presence": [],
+        "deliveries": {"hall/a": {"head": 3, "at": None}},
     }
     data.update(over)
     return data
@@ -195,7 +210,7 @@ def test_the_first_pass_records_the_delivery_baseline_without_emitting(
 ) -> None:
     """History is not activity: the worker's first sight of a room's head seq
     is a baseline, not a burst of markers."""
-    source = _ScriptedSource([_pass_data(), _pass_data(deliveries={"hall/a": 8})])
+    source = _ScriptedSource([_pass_data(), _pass_data(deliveries={"hall/a": {"head": 8, "at": 99.0}})])
     worker = CityFeedWorker(
         source=source, projection=projection,  # type: ignore[arg-type]
         config=CityFeedLiveConfig(agent_alias="t", poll_s=0.01),
@@ -203,11 +218,16 @@ def test_the_first_pass_records_the_delivery_baseline_without_emitting(
     worker._pass(first=True)
     deliveries = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
     assert deliveries == []
+    # The baseline still SERVES (v1.5): silent for the wire, present for the
+    # snapshot.
+    assert projection.snapshot()["activity"] == [{"key": "hall/a", "head": 3, "at": None}]
 
     worker._pass(first=False)
     (d,) = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
     assert d["key"] == "hall/a"
-    assert d["payload"] == {"id": "8", "coalesced": 5}  # seqs 4..8 folded
+    # seqs 4..8 folded; the marker carries the new head and clock (v1.5).
+    assert d["payload"] == {"id": "8", "coalesced": 5, "head": 8, "at": 99.0}
+    assert projection.snapshot()["activity"] == [{"key": "hall/a", "head": 8, "at": 99.0}]
 
 
 def test_the_worker_prunes_on_its_cadence(
@@ -218,9 +238,10 @@ def test_the_worker_prunes_on_its_cadence(
         source=source, projection=projection,  # type: ignore[arg-type]
         config=CityFeedLiveConfig(agent_alias="t", poll_s=0.01, prune_every_passes=2, prune_hot_window=0),
     )
-    # Build pruneable history: one key updated repeatedly.
+    # Build pruneable history: one key updated repeatedly (STATE changes —
+    # v1.5 journals an unchanged state at most once per heartbeat window).
     for i in range(5):
-        projection.apply_presence([{"key": "s", "state": "awake", "n": i}])
+        projection.apply_presence([{"key": "s", "state": f"awake-{i}"}])
     worker._pass(first=True)   # pass 1: no prune
     assert journal.coalesce_floor() == 0
     worker._pass(first=False)  # pass 2: prune fires
