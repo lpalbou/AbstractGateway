@@ -326,10 +326,13 @@ def test_configure_clamps_a_busy_loop_interval() -> None:
         live._config = before
 
 
-def test_the_hub_url_flag_routes_the_alias_not_the_world(tmp_path: Path, monkeypatch) -> None:
-    """--city-hub-url reaches agora_tools as a PER-ALIAS route: the feed's
-    alias talks to its hub, every other alias keeps the toolset default
-    (bridge residents must not be silently retargeted)."""
+def test_the_hub_url_routes_the_city_aliases_not_the_world(tmp_path: Path) -> None:
+    """route_city_aliases is THE one composed configure_agora_hub call
+    (REPLACE semantics: a second caller wipes the first's route, so the feed
+    and lead aliases ride together): both route to the city's hub, every
+    other alias (bridge residents) keeps the toolset default — and
+    build_city_feed_worker routes NOTHING (it runs at boot, after the
+    composed call; a call there would wipe the lead's route)."""
     import abstractgateway.city_feed_live as live
     from abstractruntime.integrations.abstractcore.agora_tools import (
         DEFAULT_AGORA_URL,
@@ -339,13 +342,20 @@ def test_the_hub_url_flag_routes_the_alias_not_the_world(tmp_path: Path, monkeyp
 
     before = live._config
     try:
+        live.route_city_aliases("http://127.0.0.1:9999/", "dev-city", "dev-lead", None)
+        assert agora_base_url("dev-city") == "http://127.0.0.1:9999"
+        assert agora_base_url("dev-lead") == "http://127.0.0.1:9999"
+        assert agora_base_url("some-resident") == DEFAULT_AGORA_URL
+        # The worker build must not touch the table: a configured hub_url on
+        # the feed config plus a build must leave the lead's route standing.
         configure("dev-city", hub_url="http://127.0.0.1:9999/")
-        cfg = configured()
-        assert cfg is not None and cfg.hub_url == "http://127.0.0.1:9999"
         worker = live.build_city_feed_worker(tmp_path)
         assert worker is not None
+        assert agora_base_url("dev-lead") == "http://127.0.0.1:9999"  # survived the build
+        # A blank url or no aliases is a no-op, never a reset.
+        live.route_city_aliases(None, "dev-city")
+        live.route_city_aliases("http://x", None)
         assert agora_base_url("dev-city") == "http://127.0.0.1:9999"
-        assert agora_base_url("some-resident") == DEFAULT_AGORA_URL
     finally:
         live._config = before
         configure_agora_hub()  # reset the toolset's address table

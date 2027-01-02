@@ -330,8 +330,11 @@ app.include_router(me_events_router, prefix="/api")
 # The city feed (backlog 1222): /gateway/city/snapshot (JSON) and
 # /gateway/city/feed (SSE), operator-only in v1; literal paths.
 from .routes.city import router as city_router  # noqa: E402
+# The swarm-lead doors (backlog 1223): the operator's write hand on the city.
+from .routes.city_lead import router as city_lead_router  # noqa: E402
 
 app.include_router(city_router, prefix="/api")
+app.include_router(city_lead_router, prefix="/api")
 
 from .routes.session_reads import router as session_reads_router  # noqa: E402
 app.include_router(session_reads_router, prefix="/api")

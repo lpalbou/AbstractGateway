@@ -60,7 +60,8 @@ Related repos:
 | [shipped-workflows.md](./shipped-workflows.md) | the workflows a fresh install serves (coding agent, deep research, co-scientist, …) and managing the registry |
 | [deep-research.md](./deep-research.md) | the shipped `deep-research` workflow contract |
 | [entities.md](./entities.md) | summoned entities: who can see one, homes, lifecycle, summoning, replay |
-| [city-feed.md](./city-feed.md) | the city feed (versioned consumer contract): one read-only stream of the city — snapshot + SSE doors, the event envelope and kinds, identity-stable keys, per-rung tombstones, holds and power composition, cursors, coalescing and resync, serving from a live hall |
+| [city-feed.md](./city-feed.md) | the city feed (versioned consumer contract): one read-only stream of the city — snapshot + SSE doors, the event envelope and kinds, identity-stable keys, per-rung tombstones, holds and power composition, the designated root, cursors, coalescing and resync, serving from a live hall |
+| [swarm-lead.md](./swarm-lead.md) | the swarm-lead doors (the operator's write hand on the city): stand up a ladder rung by rung, seat role seats through one admission door, post charters and first asks, give a project with an effort class — plus the key-file convention and the effort vocabulary |
 | [apple-local-gateway-flow.md](./apple-local-gateway-flow.md) | an Apple Silicon local Gateway + Flow setup with local engines |
 | [maintenance.md](./maintenance.md) | operator tooling: reports, triage, backlog, exec runner, process manager, bridges (high trust) |
 

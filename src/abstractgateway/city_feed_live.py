@@ -45,6 +45,7 @@ __all__ = [
     "configure",
     "configured",
     "observe_run",
+    "route_city_aliases",
     "start_city_feed_worker",
     "stop_city_feed_worker",
 ]
@@ -82,6 +83,21 @@ def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] =
 
 def configured() -> Optional[CityFeedLiveConfig]:
     return _config
+
+
+def route_city_aliases(hub_url: Optional[str], *aliases: Optional[str]) -> None:
+    """THE one composed `configure_agora_hub` call in the serve process —
+    REPLACE semantics makes it a single-owner function (round 4's fragility
+    note, now load-bearing: the feed alias and the lead alias both route
+    here; a second independent caller would silently wipe the first's
+    route). Every other alias (bridge residents) keeps the toolset default."""
+    url = (str(hub_url).strip().rstrip("/") or None) if hub_url else None
+    routed = [str(a).strip() for a in aliases if a and str(a).strip()]
+    if not url or not routed:
+        return
+    from abstractruntime.integrations.abstractcore.agora_tools import configure_agora_hub
+
+    configure_agora_hub(alias_urls={alias: url for alias in routed})
 
 
 class HallSource:
@@ -296,14 +312,10 @@ def build_city_feed_worker(data_dir: Path) -> Optional[CityFeedWorker]:
     cfg = configured()
     if cfg is None:
         return None
-    if cfg.hub_url:
-        # Route THIS alias to its hub; every other alias (bridge residents)
-        # keeps the toolset default. REPLACE semantics makes this a
-        # SINGLE-OWNER call: nothing else in the serve process calls
-        # configure_agora_hub — a second caller must compose, not call.
-        from abstractruntime.integrations.abstractcore.agora_tools import configure_agora_hub
-
-        configure_agora_hub(alias_urls={cfg.agent_alias: cfg.hub_url})
+    # Hub routing happens ONCE, in the CLI serve handler via
+    # route_city_aliases — never here: this build runs at boot, AFTER the
+    # composed call, and a second configure_agora_hub call (REPLACE
+    # semantics) would silently wipe the lead alias's route.
     return CityFeedWorker(
         source=HallSource(cfg.agent_alias),
         projection=projection_for(Path(data_dir)),

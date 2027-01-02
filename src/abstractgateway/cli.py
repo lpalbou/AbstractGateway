@@ -1179,10 +1179,20 @@ def main(argv: list[str] | None = None) -> None:
         "--city-hub-url",
         default=None,
         metavar="URL",
-        help="The hall's hub address for the city feed's alias (default: the agora toolset's "
+        help="The hall's hub address for the city aliases (default: the agora toolset's "
         "default hub). An address is configuration, so it is a flag — only the "
         "AGORA_API_KEY__<ALIAS> credential stays in the environment. "
-        "Only meaningful together with --city-hub-agent.",
+        "Only meaningful together with --city-hub-agent or --city-lead-agent.",
+    )
+    serve.add_argument(
+        "--city-lead-agent",
+        default=None,
+        metavar="ALIAS",
+        help="The swarm-lead doors' hall identity (backlog 1223): a PLAIN hub seat "
+        "holding the mint delegation (the hub refuses row-borne powers to "
+        "operators), whose key lives in AGORA_API_KEY__<ALIAS>. Enables "
+        "POST /gateway/city/{rungs,seats,projects}; without it those doors "
+        "answer 503. The alias is not a secret.",
     )
     serve.add_argument(
         "--backlog-root",
@@ -1598,6 +1608,32 @@ def main(argv: list[str] | None = None) -> None:
                 poll_s=float(args.city_feed_poll_s),
                 hub_url=getattr(args, "city_hub_url", None),
             )
+
+    if args.cmd == "serve" and getattr(args, "city_lead_agent", None):
+        if getattr(args, "reload", False):
+            _stderr(
+                "[WARN] --city-lead-agent is ignored with --reload: the app runs in "
+                "uvicorn's reloader child, which never runs main(), so the swarm-lead "
+                "doors answer 503 (lead not configured)"
+            )
+        else:
+            # `--city-lead-agent`: the swarm-lead doors' hall identity (1223),
+            # same module-state-before-build lane as the feed's alias.
+            from . import city_lead
+
+            city_lead.configure_lead(args.city_lead_agent)
+
+    if args.cmd == "serve" and not getattr(args, "reload", False):
+        # THE one composed hub-routing call (single owner: REPLACE semantics
+        # on configure_agora_hub means a second caller wipes the first's
+        # route — the feed and lead aliases must ride together).
+        from .city_feed_live import route_city_aliases
+
+        route_city_aliases(
+            getattr(args, "city_hub_url", None),
+            getattr(args, "city_hub_agent", None),
+            getattr(args, "city_lead_agent", None),
+        )
 
     if args.cmd == "serve" and getattr(args, "tray", False) and getattr(args, "no_tray", False):
         parser.error("--tray and --no-tray contradict each other")
