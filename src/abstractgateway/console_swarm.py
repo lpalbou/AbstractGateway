@@ -132,7 +132,7 @@ SWARM_CSS = r"""
       font-family: var(--font-mono); }
     .swarm-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px;
       align-items: start; }
-    @media (max-width: 900px) { .swarm-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 1023.98px) { .swarm-grid { grid-template-columns: 1fr; } }
     .swarm-card { border: 1px solid var(--ui-border-1); border-radius: var(--radius-lg);
       background: var(--ui-surface-1); padding: 12px 14px; min-width: 0; }
     .swarm-card-title { margin: 0 0 8px; font-size: var(--font-size-md); color: var(--text-primary); }

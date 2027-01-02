@@ -349,6 +349,21 @@ GATEWAY_ROUTE_POLICIES: tuple[GatewayRoutePolicy, ...] = (
         pattern=r"^/api/gateway/entities/templates/[^/]+$",
         methods=("POST", "PUT", "PATCH", "DELETE"),
     ),
+    # The swarm-lead doors (routes/city_lead.py): standing up rungs, minting
+    # seats and giving projects act on the shared hub as the lead agent —
+    # operator surfaces, like the console tab that drives them. Every handler
+    # resolves the lead through the admin principal gate; the city READS
+    # (snapshot, feed, effort-classes) stay visibility for any admin client
+    # and are not touched by this row.
+    GatewayRoutePolicy(
+        resource="city_lead",
+        reason_code="admin_required",
+        prefixes=(
+            "/api/gateway/city/rungs",
+            "/api/gateway/city/seats",
+            "/api/gateway/city/projects",
+        ),
+    ),
 )
 
 
