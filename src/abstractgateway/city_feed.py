@@ -205,6 +205,11 @@ class CityFeedJournal:
                     "ON CONFLICT(name) DO UPDATE SET value=excluded.value",
                     (str(floor),),
                 )
+        # A raised floor is a stream-visible fact: wake the SSE loops so a
+        # client whose cursor the journal can no longer honor hears the typed
+        # resync NOW, not at the next unrelated append (prune moves no head,
+        # so the timeout poll alone would never notice).
+        self._notify()
         return {"pruned": pruned, "floor": floor}
 
 
@@ -294,13 +299,15 @@ class CityProjection:
     # -- power: holds are their own rows; `resumed` IS the hold's tombstone
 
     def apply_holds(self, holds: List[Mapping[str, Any]]) -> int:
-        """`holds`: {key(scope), by, since}. v1.3 §1: one encoding per fact —
-        a hold's add and its tombstone are the ONLY power events."""
+        """`holds`: {key(scope), by, since, reason?, strength?, ...}. v1.3 §1:
+        one encoding per fact — a hold's add and its tombstone are the ONLY
+        power events. Every field the source serves beyond the key rides the
+        payload (the contract page promises reason/strength to consumers)."""
         emitted = 0
         with self._lock:
             seen = {str(h["key"]): h for h in holds}
             for key, h in seen.items():
-                row = {"by": h.get("by"), "since": h.get("since")}
+                row = {k: v for k, v in h.items() if k != "key"}
                 old = self.holds.get(key)
                 if old is None:
                     self.holds[key] = row
@@ -366,10 +373,14 @@ class CityProjection:
             self.runs[key] = row
             return self.journal.append("run", key, op, row)
 
-    def apply_delivery(self, room_key: str, message_id: str) -> int:
-        """An opaque-id activity marker — never a body (contract §delivery)."""
+    def apply_delivery(self, room_key: str, message_id: str, *, count: int = 1) -> int:
+        """An opaque-id activity marker — never a body (contract §delivery).
+        `count` folds a source-side gap (the hall's head seq advanced by n
+        since the last pass) into one marker, same semantics as the
+        coalescer's own folding."""
         return self.journal.append(
-            "delivery", str(room_key), "add", {"id": str(message_id), "coalesced": 1}
+            "delivery", str(room_key), "add",
+            {"id": str(message_id), "coalesced": max(1, int(count))},
         )
 
     # -- the snapshot: the present, seq-stamped; never history

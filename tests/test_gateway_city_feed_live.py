@@ -1,0 +1,301 @@
+"""The city feed's live wiring gates (backlog 1222): the hall source's
+mapping, the 0193 refusal, the worker's pass semantics, the run tap, and the
+mid-stream resync (the review's S2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+
+from abstractgateway.city_feed import CityFeedJournal, CityProjection, _projections
+from abstractgateway.city_feed_live import (
+    CityFeedLiveConfig,
+    CityFeedWorker,
+    HallSource,
+    configure,
+    configured,
+    observe_run,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_projection_cache():
+    """The projection cache is process-global; a projection rooted in a dead
+    tmp dir must never leak into later tests (the run tap would write to it)."""
+    yield
+    _projections.clear()
+
+
+@pytest.fixture()
+def journal(tmp_path: Path) -> CityFeedJournal:
+    return CityFeedJournal(tmp_path / "city" / "feed.sqlite3")
+
+
+@pytest.fixture()
+def projection(journal: CityFeedJournal) -> CityProjection:
+    return CityProjection(journal)
+
+
+def _hall_source(rows: List[Dict[str, Any]], presence: List[Dict[str, Any]]) -> HallSource:
+    source = HallSource.__new__(HallSource)  # skip the agora_tools import: the fake IS the hub
+    source._alias = "test-city"
+
+    def _request(method: str, path: str, **kwargs: Any) -> Any:
+        if path == "/channels":
+            return rows
+        if path == "/presence":
+            return presence
+        raise AssertionError(f"unexpected hub call {method} {path}")
+
+    source._request = _request
+    source._members_seen = False
+    return source
+
+
+def _hub_row(name: str, **extra: Any) -> Dict[str, Any]:
+    """One census row EXACTLY as the hub serves it (the pinned seam shape):
+    `archived` is a bool (never archived_at), the 0173 structure fields
+    (kind/parent/delegate/architect) ride top-level (never a `meta` key),
+    `members` attaches only where visible, and the service layer adds
+    power_own/power_effective."""
+    row = {
+        "name": name, "private": False, "created_by": "op", "member": True,
+        "member_count": 1, "last_seq": 0, "last_at": None, "archived": False,
+        "kind": None, "parent": None, "delegate": None, "architect": None,
+        "power_own": None, "power_effective": {"on": True},
+        "members": [{"id": "op", "role": "owner"}],
+    }
+    row.update(extra)
+    return row
+
+
+# ------------------------------------------------------------- the hall source
+
+
+def test_the_census_read_maps_hub_rows_to_contract_rows() -> None:
+    rows = [
+        _hub_row("hall/a", kind="hall"),
+        _hub_row(
+            "room/x",
+            kind="room",
+            parent="hall/a",
+            power_own={"on": False, "switched_by": "op", "since": "t1", "reason": "quiet", "strength": "hard"},
+            members=[{"id": "op", "role": "owner"}, {"id": "seat-b", "role": "member"}],
+            last_seq=7,
+        ),
+        _hub_row("room/old", archived=True, members=[]),
+    ]
+    presence = [{"agent_id": "op", "state": "idle", "updated_at": 1.0}]
+    data = _hall_source(rows, presence).read()
+
+    by_key = {c["key"]: c for c in data["channels"]}
+    assert by_key["room/x"]["parent"] == "hall/a"
+    assert by_key["room/x"]["path"] == ["hall/a", "room/x"]
+    assert by_key["room/x"]["rung"] == "room"
+    assert by_key["room/x"]["baseline"] == "on"  # holds never ride the tree row
+    assert by_key["room/old"]["archived"] is True
+    assert data["holds"] == [
+        {"key": "room/x", "by": "op", "since": "t1", "reason": "quiet", "strength": "hard"}
+    ]
+    seats = {s["key"]: s["rooms"] for s in data["seats"]}
+    assert [r["room"] for r in seats["op"]] == ["hall/a", "room/x"]
+    assert [r["room"] for r in seats["seat-b"]] == ["room/x"]
+    assert data["presence"] == [{"key": "op", "state": "idle", "updated_at": 1.0}]
+    # Deliveries: head seq per LIVE room only.
+    assert data["deliveries"] == {"hall/a": 0, "room/x": 7}
+
+
+def test_a_hub_without_include_members_is_refused_loudly() -> None:
+    """agora-0193 is the seam: a census with no member list anywhere means
+    the hub predates the census read — the feed refuses, never projects a
+    city with no seats."""
+    rows = [{k: v for k, v in _hub_row("hall/a").items() if k != "members"}]
+    with pytest.raises(RuntimeError, match="include_members"):
+        _hall_source(rows, []).read()
+
+
+def test_a_blind_alias_is_refused_not_half_blind() -> None:
+    """An alias that holds no seat and is not the operator gets every row
+    with `members` stripped — the feed must refuse, not silently project a
+    city with no seats forever."""
+    rows = [
+        {k: v for k, v in _hub_row("hall/a", member=False).items() if k != "members"},
+        {k: v for k, v in _hub_row("room/x", member=False).items() if k != "members"},
+    ]
+    with pytest.raises(RuntimeError, match="operator alias"):
+        _hall_source(rows, []).read()
+
+
+# ----------------------------------------------------------------- the worker
+
+
+class _ScriptedSource:
+    def __init__(self, passes: List[Dict[str, Any]]) -> None:
+        self.passes = list(passes)
+        self.reads = 0
+
+    def read(self) -> Dict[str, Any]:
+        data = self.passes[min(self.reads, len(self.passes) - 1)]
+        self.reads += 1
+        return data
+
+
+def _pass_data(**over: Any) -> Dict[str, Any]:
+    data: Dict[str, Any] = {
+        "channels": [{"key": "hall/a", "rung": "hall", "parent": None, "path": ["hall/a"], "baseline": "on"}],
+        "holds": [], "seats": [], "presence": [], "deliveries": {"hall/a": 3},
+    }
+    data.update(over)
+    return data
+
+
+def test_the_first_pass_records_the_delivery_baseline_without_emitting(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """History is not activity: the worker's first sight of a room's head seq
+    is a baseline, not a burst of markers."""
+    source = _ScriptedSource([_pass_data(), _pass_data(deliveries={"hall/a": 8})])
+    worker = CityFeedWorker(
+        source=source, projection=projection,  # type: ignore[arg-type]
+        config=CityFeedLiveConfig(agent_alias="t", poll_s=0.01),
+    )
+    worker._pass(first=True)
+    deliveries = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
+    assert deliveries == []
+
+    worker._pass(first=False)
+    (d,) = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
+    assert d["key"] == "hall/a"
+    assert d["payload"] == {"id": "8", "coalesced": 5}  # seqs 4..8 folded
+
+
+def test_the_worker_prunes_on_its_cadence(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    source = _ScriptedSource([_pass_data()])
+    worker = CityFeedWorker(
+        source=source, projection=projection,  # type: ignore[arg-type]
+        config=CityFeedLiveConfig(agent_alias="t", poll_s=0.01, prune_every_passes=2, prune_hot_window=0),
+    )
+    # Build pruneable history: one key updated repeatedly.
+    for i in range(5):
+        projection.apply_presence([{"key": "s", "state": "awake", "n": i}])
+    worker._pass(first=True)   # pass 1: no prune
+    assert journal.coalesce_floor() == 0
+    worker._pass(first=False)  # pass 2: prune fires
+    assert journal.coalesce_floor() > 0
+
+
+# ----------------------------------------------------------------- the run tap
+
+
+def test_the_run_tap_reaches_every_active_projection(tmp_path: Path) -> None:
+    from abstractgateway.city_feed import projection_for
+
+    projection = projection_for(tmp_path)
+    run = SimpleNamespace(run_id="r1", status=SimpleNamespace(value="running"))
+    observe_run(run)
+    assert projection.runs == {"r1": {"state": "running", "room": None}}
+
+    run_done = SimpleNamespace(run_id="r1", status="completed")
+    observe_run(run_done)
+    assert projection.runs == {}
+    events = projection.journal.read(after=0, limit=10)
+    assert [(e["kind"], e["op"]) for e in events] == [("run", "add"), ("run", "tombstone")]
+
+
+def test_the_run_tap_is_inert_with_no_active_projection() -> None:
+    observe_run(SimpleNamespace(run_id="r9", status="running"))  # no raise, no state
+
+
+def test_a_malformed_run_is_ignored(tmp_path: Path) -> None:
+    from abstractgateway.city_feed import projection_for
+
+    projection = projection_for(tmp_path)
+    observe_run(SimpleNamespace(run_id="", status="running"))
+    observe_run(SimpleNamespace(run_id="r1", status=None))
+    assert projection.runs == {}
+
+
+# ------------------------------------------------------------- the mid-stream resync
+
+
+def test_a_prune_during_a_live_stream_yields_the_resync_frame(
+    journal: CityFeedJournal,
+) -> None:
+    """The review's S2: a floor raised past a live client's cursor must say
+    so (the typed resync) instead of silently replaying across pruned ground."""
+    import asyncio
+
+    from abstractgateway.routes.city import city_frames
+
+    journal.append("tree", "hall/a", "add", {"rung": "hall"})
+
+    async def main() -> list:
+        chunks: list = []
+
+        async def never_disconnected() -> bool:
+            return False
+
+        gen = city_frames(journal, after=0, heartbeat_s=30.0, disconnected=never_disconnected, poll_s=0.05)
+        try:
+            # Catch up (comment + the one event): cursor now 1.
+            while sum(c.count(b"\n\n") for c in chunks) < 2:
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+            # While the client is idle, history grows and is pruned past it.
+            for i in range(10):
+                journal.append("presence", "s", "update", {"n": i})
+            journal.prune(hot_window=0)
+            assert journal.coalesce_floor() > 2
+            while sum(c.count(b"\n\n") for c in chunks) < 3:
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+            # After the resync the stream rides from head: a new event arrives.
+            journal.append("tree", "room/x", "add", {"rung": "room"})
+            while sum(c.count(b"\n\n") for c in chunks) < 4:
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+        finally:
+            await gen.aclose()
+        return chunks
+
+    blob = b"".join(asyncio.run(main()))
+    frames = [b for b in blob.split(b"\n\n") if b]
+    assert b"event: resync" in frames[2]
+    assert b"id:" not in frames[2]  # the dead cursor is not re-armed
+    assert b"cursor_past_window" in frames[2]
+    assert b'"key":"room/x"' in frames[3]  # live again from head
+
+
+# ----------------------------------------------------------------- the config
+
+
+def test_configure_refuses_a_blank_alias() -> None:
+    with pytest.raises(ValueError):
+        configure("  ")
+
+
+def test_configure_clamps_a_busy_loop_interval() -> None:
+    import abstractgateway.city_feed_live as live
+
+    before = live._config
+    try:
+        configure("dev-city", poll_s=0.0)
+        cfg = configured()
+        assert cfg is not None and cfg.poll_s == 0.5
+    finally:
+        live._config = before
+
+
+def test_configure_sets_what_the_worker_reads() -> None:
+    import abstractgateway.city_feed_live as live
+
+    before = live._config
+    try:
+        configure("dev-city", poll_s=2.5)
+        cfg = configured()
+        assert cfg is not None
+        assert (cfg.agent_alias, cfg.poll_s) == ("dev-city", 2.5)
+    finally:
+        live._config = before

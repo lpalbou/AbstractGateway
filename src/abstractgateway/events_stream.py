@@ -428,6 +428,9 @@ def record_run_started(stream: UserEventStream, run: Any) -> bool:
         time=str(getattr(run, "created_at", "") or "") or None,
         data=_pointer_data(run),
     )
+    from .city_feed_live import observe_run  # the city feed's run tap (1222)
+
+    observe_run(run)
     return created or c
 
 
@@ -447,6 +450,9 @@ def record_run_finished(stream: UserEventStream, run: Any) -> bool:
         time=str(getattr(run, "updated_at", "") or "") or None,
         data=data,
     )
+    from .city_feed_live import observe_run  # the city feed's run tap (1222)
+
+    observe_run(run)
     return started or c
 
 

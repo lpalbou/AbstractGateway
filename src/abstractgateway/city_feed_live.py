@@ -1,0 +1,279 @@
+"""The city feed's live wiring (backlog 1222): hall source, worker, run tap.
+
+The hall is the agora hub. The hub's own design makes its event stream
+invalidation HINTS and the read surfaces authoritative ("a tree mirror
+re-reads the directory row it owns" — agorahub service.py), so v1 is a
+one-pass reader on an interval: `GET /channels?include_members=true&
+include_archived=true` (the 0193 census read — one request serves the tree,
+the holds, the seats AND the per-room head seq) plus `GET /presence`. The
+WS hint follower (families `channel_meta`/`store_write`, `events_reset`) is
+the queued latency upgrade, not a semantic change: the projection diffs
+full reads, so cadence only delays events, never corrupts them.
+
+IDENTITY (H8, the agora bridge's rule): this module threads a NON-secret
+agent alias; the hub address and the key are runtime's agora toolset
+configuration (`agora_base_url`, `AGORA_API_KEY__<ALIAS>` resolved at call
+time). Secrets never rest in gateway config or state.
+
+CONFIGURATION is flags, never env: `abstractgateway serve
+--city-hub-agent <alias> [--city-feed-poll-s N]` calls `configure(...)`
+before the service builds (the `--flows-dir` precedent).
+
+FAIL LOUDLY (the seams rule): the first read probes the hub for
+`include_members` (agora-0193). A hub that serves rows without member
+lists on rooms we are told we are a member of predates the census read —
+the worker refuses to start instead of projecting a city with no seats.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+from .city_feed import CityProjection, projection_for
+
+logger = logging.getLogger("abstractgateway.city_feed")
+
+__all__ = [
+    "CityFeedLiveConfig",
+    "CityFeedWorker",
+    "HallSource",
+    "build_city_feed_worker",
+    "configure",
+    "configured",
+    "observe_run",
+]
+
+
+@dataclass(frozen=True)
+class CityFeedLiveConfig:
+    agent_alias: str
+    poll_s: float = 5.0
+    prune_every_passes: int = 720  # with poll_s=5: about once an hour
+    prune_hot_window: int = 2000
+
+
+_config: Optional[CityFeedLiveConfig] = None
+
+
+def configure(agent_alias: str, *, poll_s: float = 5.0) -> None:
+    """Called by the CLI (`serve --city-hub-agent`), before the service builds."""
+    global _config
+    alias = str(agent_alias or "").strip()
+    if not alias:
+        raise ValueError("--city-hub-agent requires a non-empty agent alias")
+    # Below half a second the interval is a hub-hammering busy loop, not a
+    # poll; the clamp keeps a typo'd 0 from becoming one.
+    _config = CityFeedLiveConfig(agent_alias=alias, poll_s=max(0.5, float(poll_s)))
+
+
+def configured() -> Optional[CityFeedLiveConfig]:
+    return _config
+
+
+class HallSource:
+    """One-pass reads of the hall, as the configured hub identity."""
+
+    def __init__(self, alias: str) -> None:
+        # The import IS the seam: runtime's agora toolset owns the hub
+        # address and the per-alias key resolution. Renamed or absent, this
+        # raises at build — never a silently hall-less feed.
+        from abstractruntime.integrations.abstractcore.agora_tools import _request
+
+        self._alias = alias
+        self._request = _request
+        self._members_seen = False
+
+    def read(self) -> Dict[str, Any]:
+        """The census: tree, holds, seats, deliveries from ONE directory
+        read (0193), presence from its own endpoint."""
+        rows = self._request(
+            "GET", "/channels",
+            query={"include_members": "true", "include_archived": "true"},
+            alias=self._alias,
+        )
+        if not isinstance(rows, list):
+            raise RuntimeError(f"the hub's /channels answered {type(rows).__name__}, not a list")
+        if rows and not any("members" in r for r in rows):
+            # agora-0193: member lists attach to every row the caller is a
+            # member of, and to ALL rows for the operator. A census with no
+            # list anywhere means either a hub that predates
+            # include_members, or an alias that holds no seat and is not the
+            # operator — both project a city with no seats, silently.
+            raise RuntimeError(
+                "the hub's census carries no member lists: either the hub "
+                "predates include_members (agora-0193) or the configured "
+                "alias holds no seat and is not the hub operator. Use an "
+                "operator alias (or join rooms); the feed refuses to run "
+                "half-blind."
+            )
+        by_name: Dict[str, Mapping[str, Any]] = {str(r.get("name")): r for r in rows}
+
+        def _parent(name: str) -> Optional[str]:
+            # The ladder's structure fields ride TOP-LEVEL on the census row
+            # (the hub's 0173 `_structure_of` spread) — there is no `meta`
+            # key on the wire.
+            parent = by_name[name].get("parent")
+            return str(parent) if parent else None
+
+        def _path(name: str) -> List[str]:
+            chain, cursor = [name], name
+            for _ in range(32):  # the hub's own parent-walk bound
+                parent = _parent(cursor)
+                if not parent or parent in chain or parent not in by_name:
+                    break
+                chain.append(parent)
+                cursor = parent
+            return list(reversed(chain))
+
+        channels: List[Dict[str, Any]] = []
+        holds: List[Dict[str, Any]] = []
+        seats: Dict[str, List[Dict[str, Any]]] = {}
+        deliveries: Dict[str, int] = {}
+        for name, r in by_name.items():
+            # The census row's archive fact is the boolean `archived` — the
+            # row never carries archived_at/by (those live behind the
+            # per-room door). Only PUBLIC archived rooms appear (operator
+            # census); a PRIVATE room that archives VANISHES for everyone,
+            # and a non-operator's census delists all archived rooms — both
+            # reach the same tombstone through the disappearance diff.
+            # (Countersigned: agorahub swarm 474fab2, room post 033000.)
+            archived = bool(r.get("archived"))
+            channels.append(
+                {
+                    "key": name,
+                    "rung": r.get("kind"),
+                    "parent": _parent(name),
+                    "path": _path(name),
+                    "archived": archived,
+                    "baseline": "on",  # the hub has no non-hold power: absence = on
+                }
+            )
+            power = r.get("power_own")
+            if isinstance(power, dict) and not power.get("on", True):
+                hold = {
+                    "key": name,
+                    "by": power.get("switched_by"),
+                    "since": power.get("since"),
+                }
+                # reason/strength are optional on the wire: present when the
+                # switch carries them, never a None placeholder.
+                for field in ("reason", "strength"):
+                    if power.get(field) is not None:
+                        hold[field] = power.get(field)
+                holds.append(hold)
+            for m in r.get("members") or []:
+                agent = str(m.get("id") or "")
+                if agent:
+                    seats.setdefault(agent, []).append({"room": name, "role": m.get("role")})
+            if not archived:
+                deliveries[name] = int(r.get("last_seq") or 0)
+
+        presence_rows = self._request("GET", "/presence", alias=self._alias)
+        presence = [
+            {"key": str(p.get("agent_id")), "state": p.get("state"), "updated_at": p.get("updated_at")}
+            for p in (presence_rows if isinstance(presence_rows, list) else [])
+            if p.get("agent_id")
+        ]
+        seat_rows = [
+            {"key": agent, "rooms": sorted(rooms, key=lambda x: str(x["room"]))}
+            for agent, rooms in seats.items()
+        ]
+        return {
+            "channels": channels,
+            "holds": holds,
+            "seats": seat_rows,
+            "presence": presence,
+            "deliveries": deliveries,
+        }
+
+
+class CityFeedWorker:
+    """One background thread: read the hall, diff into the projection, prune.
+
+    A hall read failure after start is logged and retried at the next tick
+    (the hub being down must not take the gateway down); the FIRST read runs
+    at start() and raises — a misconfigured feed refuses loudly at boot."""
+
+    def __init__(self, *, source: HallSource, projection: CityProjection, config: CityFeedLiveConfig) -> None:
+        self.source = source
+        self.projection = projection
+        self.config = config
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._last_seqs: Dict[str, int] = {}
+        self._passes = 0
+
+    def _pass(self, *, first: bool) -> None:
+        data = self.source.read()
+        self.projection.apply_directory(data["channels"])
+        self.projection.apply_holds(data["holds"])
+        self.projection.apply_seats(data["seats"])
+        self.projection.apply_presence(data["presence"])
+        for room, seq in data["deliveries"].items():
+            prev = self._last_seqs.get(room)
+            if prev is not None and seq > prev and not first:
+                self.projection.apply_delivery(room, str(seq), count=seq - prev)
+            # The first pass records the baseline: history is not activity.
+            self._last_seqs[room] = seq
+        self._passes += 1
+        if self._passes % max(1, self.config.prune_every_passes) == 0:
+            pruned = self.projection.journal.prune(hot_window=self.config.prune_hot_window)
+            if pruned["pruned"]:
+                logger.info("city feed pruned %s rows (floor %s)", pruned["pruned"], pruned["floor"])
+
+    def start(self) -> None:
+        self._pass(first=True)  # loud: a boot that cannot read its hall refuses
+        self._thread = threading.Thread(target=self._loop, name="city-feed-hall", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.config.poll_s):
+            try:
+                self._pass(first=False)
+            except Exception:  # noqa: BLE001 - hub down must not kill the loop; next tick retries
+                logger.warning("city feed hall read failed; retrying next tick", exc_info=True)
+
+    def stop(self) -> None:
+        self._stop.set()
+        t = self._thread
+        if t is not None:
+            t.join(timeout=10.0)
+            self._thread = None
+
+
+def build_city_feed_worker(data_dir: Path) -> Optional[CityFeedWorker]:
+    """The service's build hook: a worker when `--city-hub-agent` was given,
+    None otherwise (the doors still serve the gateway's own projection)."""
+    cfg = configured()
+    if cfg is None:
+        return None
+    return CityFeedWorker(
+        source=HallSource(cfg.agent_alias),
+        projection=projection_for(Path(data_dir)),
+        config=cfg,
+    )
+
+
+def observe_run(run: Any) -> None:
+    """The run tap (events_stream.record_run_* call it): every ACTIVE
+    projection learns the run's state. The feed is a projection, never the
+    record — a journal failure degrades the feed and is said out loud, it
+    never fails the run path."""
+    from .city_feed import _projections
+
+    if not _projections:
+        return
+    rid = str(getattr(run, "run_id", "") or "")
+    raw = getattr(run, "status", None)
+    status = str(getattr(raw, "value", raw) or "").strip().lower()
+    if not rid or not status:
+        return
+    for projection in list(_projections.values()):
+        try:
+            projection.apply_run(rid, status, None)
+        except Exception:  # noqa: BLE001 - the feed is a projection, the run store is the record
+            logger.warning("city feed run tap failed for run %s", rid, exc_info=True)

@@ -1159,6 +1159,23 @@ def main(argv: list[str] | None = None) -> None:
     )
     serve.add_argument("--flows-dir", default=None, metavar="FOLDER", help=_FLOWS_FOLDER_HELP)
     serve.add_argument(
+        "--city-hub-agent",
+        default=None,
+        metavar="ALIAS",
+        help="Serve the city feed (/api/gateway/city/*) from the agora hub, reading as this agent "
+        "alias (backlog 1222). The alias is not a secret; the hub address and the key are runtime's "
+        "agora toolset configuration (AGORA_API_KEY__<ALIAS>). A configured feed that cannot read "
+        "its hall refuses to boot.",
+    )
+    serve.add_argument(
+        "--city-feed-poll-s",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="How often the city feed re-reads the hall directory (default: 5.0, floor 0.5). "
+        "Only meaningful together with --city-hub-agent.",
+    )
+    serve.add_argument(
         "--backlog-root",
         default=None,
         metavar="PATH",
@@ -1554,6 +1571,20 @@ def main(argv: list[str] | None = None) -> None:
         workflow_folder.chosen = _pathlib.Path(args.flows_dir).expanduser().resolve()
         workflow_folder.chosen.mkdir(parents=True, exist_ok=True)  # a child must find a directory
         workflow_folder.remember(_flows_data_dir(), workflow_folder.chosen)
+
+    if args.cmd == "serve" and getattr(args, "city_hub_agent", None):
+        if getattr(args, "reload", False):
+            _stderr(
+                "[WARN] --city-hub-agent is ignored with --reload: the app runs in "
+                "uvicorn's reloader child, which never runs main(), so the city feed "
+                "serves the gateway's own projection only"
+            )
+        else:
+            # `--city-hub-agent`: the city feed's hall identity (backlog 1222),
+            # module state before the service builds (the --flows-dir precedent).
+            from . import city_feed_live
+
+            city_feed_live.configure(args.city_hub_agent, poll_s=float(args.city_feed_poll_s))
 
     if args.cmd == "serve" and getattr(args, "tray", False) and getattr(args, "no_tray", False):
         parser.error("--tray and --no-tray contradict each other")

@@ -130,7 +130,18 @@ async def city_frames(
                 return
             if dirty.is_set():
                 dirty.clear()
-                token = await off_loop("light", journal.head)
+                head_now = await off_loop("light", journal.head)
+                token = head_now  # the timeout poll's change detector
+                # A prune may have raised the floor past our cursor while we
+                # streamed (prune wakes the listeners): replaying across
+                # pruned ground would be silently incomplete — say so (the
+                # typed resync) and ride from head.
+                floor = await off_loop("light", journal.coalesce_floor)
+                if cursor < floor - 1:
+                    yield _resync_frame(floor=floor, head=int(head_now))
+                    cursor = int(head_now)
+                    last_emit = loop.time()
+                    continue
                 events = await off_loop("light", journal.read, after=cursor, limit=BATCH)
                 if events:
                     cursor = int(events[-1]["seq"])

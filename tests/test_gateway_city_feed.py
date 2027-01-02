@@ -15,6 +15,16 @@ import pytest
 from abstractgateway.city_feed import CityFeedJournal, CityProjection
 
 
+@pytest.fixture(autouse=True)
+def _clean_projection_cache():
+    """The projection cache is process-global; a projection rooted in a dead
+    tmp dir must never leak into later tests (the run tap would write to it)."""
+    from abstractgateway.city_feed import _projections
+
+    yield
+    _projections.clear()
+
+
 @pytest.fixture()
 def journal(tmp_path: Path) -> CityFeedJournal:
     return CityFeedJournal(tmp_path / "city" / "feed.sqlite3")
@@ -263,6 +273,35 @@ def test_a_tombstone_that_is_a_key_s_last_state_survives_pruning(
     remaining = journal.read(after=0, limit=100)
     tree_rows = [e for e in remaining if e["kind"] == "tree"]
     assert [(e["key"], e["op"]) for e in tree_rows] == [("room/x", "tombstone")]
+
+
+def test_prune_wakes_the_listeners(journal: CityFeedJournal) -> None:
+    """A raised floor is stream-visible: prune must notify, or an idle client
+    whose cursor just died hears nothing until an unrelated append (prune
+    moves no head, so the timeout poll can never notice)."""
+    for i in range(4):
+        journal.append("presence", "s", "update", {"n": i})
+    wakes: list = []
+    journal.add_listener(lambda: wakes.append(1))
+
+    journal.prune(hot_window=0)
+    assert wakes, "prune with victims must wake the stream loops"
+
+    wakes.clear()
+    journal.prune(hot_window=0)  # nothing left to prune
+    assert not wakes, "a no-op prune must not wake anyone"
+
+
+def test_hold_payloads_carry_every_field_the_source_serves(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """F3 (docs-truth): the contract page promises reason/strength on power
+    events — the projection must pass through what the source collects."""
+    projection.apply_holds(
+        [{"key": "hall/a", "by": "op", "since": "t1", "reason": "quiet", "strength": "hard"}]
+    )
+    (e,) = _events(journal)
+    assert e["payload"] == {"by": "op", "since": "t1", "reason": "quiet", "strength": "hard"}
 
 
 def test_the_journal_refuses_an_unknown_kind(journal: CityFeedJournal) -> None:

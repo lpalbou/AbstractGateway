@@ -8,4 +8,10 @@
   one update, an archive tombs exactly its rung and never touches holds; a
   reconnecting client's `Last-Event-ID` wins over `?from`, and a cursor older
   than the journal's coalesce floor receives a typed `resync` frame telling
-  it to re-snapshot. Operator-only in v1.
+  it to re-snapshot — including mid-stream, when history is trimmed past a
+  connected client's cursor. Operator-only in v1. Served live from the agora
+  hub with `serve --city-hub-agent <alias>` (one census read projects the
+  tree, holds, seats and per-room activity; presence from its own endpoint;
+  a configured feed that cannot read its hall refuses to boot), and the
+  gateway's own runs ride the feed through the run ledger tap. The consumer
+  contract is documented at `docs/city-feed.md` (versioned, v1.3).
