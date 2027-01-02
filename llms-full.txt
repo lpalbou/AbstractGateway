@@ -6848,7 +6848,8 @@ Server-sent events:
   items by id, and re-sort each list by its `order`. That is `abstractruntime.replay.apply_delta`,
   about 40 lines to port.
 - `: keep-alive` comments, every `heartbeat_s` seconds (default 5).
-- `event: done` once the tree is terminal and every record was sent.
+- `event: done` once the tree is terminal and every record was sent, with `id:` set to the final
+  cursor token — a reconnect after `done` resumes there and is sent nothing until the next change.
 
 **To open a run, read the view with a GET, then follow the stream from its token:**
 `GET /view` (gzip-compressed, cacheable with its ETag), then

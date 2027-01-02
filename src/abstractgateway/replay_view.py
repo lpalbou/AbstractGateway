@@ -400,6 +400,14 @@ def read_view(entry: ViewEntry) -> Tuple[str, bytes, Optional[Dict[str, Any]]]:
     return token, body, delta
 
 
+def final_token(entry: ViewEntry) -> str:
+    """Worker thread: the view's cursor token as folded now — the `done`
+    frame's `id:`, so a reconnect after `done` resumes at the final cursor
+    (nothing to replay) instead of replaying the whole view."""
+    with entry.lock:
+        return str(entry.view.cursor["token"])
+
+
 def subscribe(entry: ViewEntry, sub: _Subscriber, last_token: Optional[str]) -> Tuple[List[bytes], bool]:
     """Worker thread: register `sub` and return the frames that bring it to the current view.
 

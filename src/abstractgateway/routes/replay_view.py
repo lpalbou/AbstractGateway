@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
 from .. import host_control
-from ..replay_view import _Subscriber, followed, get_view_hub, poll, read_view, read_view_at, subscribe, unsubscribe
+from ..replay_view import _Subscriber, final_token, followed, get_view_hub, poll, read_view, read_view_at, subscribe, unsubscribe
 from ..work_pools import off_loop
 
 router = APIRouter(prefix="/gateway", tags=["runs"])
@@ -47,7 +47,8 @@ async def _entry_for(run_id: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load run: {e}")
     if run is None:
-        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found")
+        # Identifier-free refusal: a gateway door never echoes a wire id back.
+        raise HTTPException(status_code=404, detail="No such run is reachable from this account.")
     entry = get_view_hub().entry(ledger_store=svc.host.ledger_store, run_store=rs, root_run_id=str(run_id))
     return svc, entry
 
@@ -151,8 +152,15 @@ async def stream_run_view(
                 if terminal or entry.terminal:
                     # One final drain (the terminal record can precede the last appends).
                     folded, terminal = await off_loop("heavy", poll, entry)
+                    # The token is read BEFORE the emptiness check: a fold that
+                    # slips in after it leaves the queue non-empty and re-enters
+                    # the loop, so `done` never names a state whose frames were
+                    # not sent. Its `id:` is the final cursor — a reconnect
+                    # after `done` resumes there and replays nothing.
+                    token = await off_loop("light", final_token, entry)
                     if not folded and sub.queue.empty():
-                        yield b'event: done\ndata: ' + json.dumps({"run_id": str(run_id), "status": "terminal"}).encode() + b"\n\n"
+                        yield (b"id: " + token.encode("utf-8") + b"\nevent: done\ndata: "
+                               + json.dumps({"run_id": str(run_id), "status": "terminal"}).encode() + b"\n\n")
                         return
                     continue
                 if sub.queue.empty():
