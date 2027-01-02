@@ -147,6 +147,7 @@ SWARM_CSS = r"""
     .swarm-badge--held { border-color: var(--warning); color: var(--warning); }
     .swarm-badge--archived { text-decoration: line-through; }
     .swarm-badge--activity { color: var(--info); border-color: var(--info); }
+    .swarm-badge--root { color: var(--accent); border-color: var(--accent); }
     .swarm-seatline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
       margin: 2px 0 0; font-size: var(--font-size-sm); }
     .swarm-seat { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); }
@@ -378,7 +379,12 @@ SWARM_JS = r"""
       const hold = swarm.holds.get(key) || null;
       const governing = swHeldBy(key);
       const dark = !!governing;
-      const badges = [`<span class="swarm-badge">${esc(String(row.rung || "rung"))}</span>`];
+      // A channel without a rung word is a plain hall channel, not a ladder
+      // rung — no badge beats a made-up word.
+      const badges = row.rung ? [`<span class="swarm-badge">${esc(String(row.rung))}</span>`] : [];
+      if (swarm.root && key === swarm.root) {
+        badges.push('<span class="swarm-badge swarm-badge--root" data-af-tip="The designated root: the city-wide switch">root</span>');
+      }
       if (row.archived) badges.push('<span class="swarm-badge swarm-badge--archived">archived</span>');
       if (dark) {
         const own = hold ? "held" : "dark (held above)";

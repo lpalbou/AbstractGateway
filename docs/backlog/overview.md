@@ -49,6 +49,11 @@ requests with zero bytes instead of a typed error — observed live during the
 re-using an existing room stops the run at the duplicate's 409 before
 charter/asks/seats land; from the landing-3 adversarial review of 1223):
 proposed 68.
+2027-01-02: 1229 proposed (the console's sign-in burst wedges the worker
+pools for minutes on an accounts-mode gateway — admin/users and
+voice/defaults measured >200s each, heavy pool 4 busy + 14 queued with zero
+drain over 60s; measured during the 1223 landing-4 drill, needs a
+main-baseline repro): proposed 69.
 2026-11-29: 1217 proposed (on Windows the gateway binds its port exclusively; security review of the local terminal sign-in): proposed 60.
 2026-12-04: 1218 proposed (the Models tab lists a capability plugin's models that are not installed) and 1219 proposed (no host path in ledger answers; typed bodies for the music route's own 400s), both from the 0.27.0 review: proposed 62.
 2026-12-04: 1220 proposed (the watchdog's re-check waits two ticks before calling a live loop hung; measured during the 0.27.0 release): proposed 63.
@@ -195,6 +200,7 @@ Priority P1: push every registered device (0940) — the phone-first rule leaves
 | --- | --- |
 | [1227 A failed service build hangs authenticated requests](proposed/1227_a_failed_service_build_hangs_authenticated_requests.md) | P1 bug, observed live 2027-01-02 (boot6 of the 1222 acceptance mount): a build that raises leaves every authenticated request hanging with zero bytes while health answers; promote with a red gate — the next request answers a typed error in bounded time. |
 | [1228 The stand-up act cannot address an existing rung](proposed/1228_the_standup_act_cannot_address_an_existing_rung.md) | Normal UX gap from the landing-3 review of 1223: the act only creates rungs, so re-using a standing room 409s before charter/asks/seats land. Promote with the lane owner's word; exit = explicit continue-past-409 opt-in or a third "into an existing room" act — never a silent skip. |
+| [1229 The console's sign-in burst wedges the worker pools for minutes](proposed/1229_console_signin_burst_wedges_the_worker_pools_for_minutes.md) | P1-smelling, measured live (accounts rig): admin/users and voice/defaults >200s each, heavy pool zero drain over 60s, every later door queued minutes; client aborts hide it from [SLOW]. Promote after a main-baseline repro; exit = listing doors never build planes or probe synchronously + a bounded-time red gate. |
 | [1226 Project effort classes: prototype / standard / fully-featured](proposed/1226_project_effort_classes.md) | Normal priority, strictly behind the 1222 lane; promote only on the operator's word. Effort class per project shapes depth/iteration/polish; time ("finish in X hours/days") is the second dimension; tokens uncapped by default; every limit that triggers is LOUD — silent truncation is an ADR violation. Prior art: abstractflow's quick/standard/thorough effort profiles. |
 | [1217 On Windows the gateway binds its port exclusively](proposed/1217_on_windows_the_gateway_binds_its_port_exclusively.md) | P2 security hardening; promote with a Windows CI job (no Windows machine here); inferred by the 2026-11-29 security review, not reproduced. |
 | [1156 Run listing stays fast under load](proposed/1156_run_listing_stays_fast_under_load.md) | P1 investigation; the 3-hour-old process answered the listing in >60 s under swap pressure, a fresh one in 0.15 s (2026-11-08). |
