@@ -18,9 +18,20 @@ activity as coalesced weights; live runs beside the tree. It draws from
 `GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
 rules — both resync shapes re-read the snapshot — and the stream follows the
 tab: leaving Swarm closes it (the view says "Paused", it never pretends to be
-live), returning re-reads the snapshot. The stand-up, seat and project forms
-land on this tab next; in the read-side landing the tab renders and never
-mutates.
+live), returning re-reads the snapshot.
+
+Above the city stand the two acts. **Stand up** takes the ladder (building /
+floor / room, blank = skip, parents chained automatically), a purpose and
+charter, first asks (one per line) and seats to mint (`agent-id [role]`, one
+per line) — everything beyond the rungs lands on the deepest rung named. The
+run is one door call per step, in order; a refused step stops the run and
+shows the door's own sentence, and what already landed stays, visible live in
+the city above. A minted seat's answer shows its key file **path**, never the
+key. **Give a project** picks a live room, shows each effort class with its
+derived-knobs sentence (read from `GET /city/effort-classes`), takes an
+optional finish-in-X-hours deadline and an optional token cap — tokens are
+uncapped by default, and the form says so. The page holds no hub logic at
+all: every write is exactly one swarm-lead door call.
 
 All doors are operator-only and answer identifier-free refusals: a missing
 and a foreign rung answer the same sentence ("No such rung is reachable from

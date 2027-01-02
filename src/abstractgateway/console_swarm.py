@@ -19,8 +19,16 @@ for everyone else, the Runtimes precedent. The stream follows the tab:
 leaving Swarm closes it (a paused view says "Paused", never pretends to be
 live), returning re-reads the snapshot.
 
-The write side (stand-up, seats, projects) is landing 3 — this module
-renders, it never mutates.
+The write side (landing 3) is the two acts above the city: **Stand up** (a
+ladder of rungs, its charter and first asks, role seats) and **Give a
+project** (the 1226 effort vocabulary: class + derived-knobs sentence from
+``GET /city/effort-classes``, optional finish-in-X-hours deadline, tokens
+uncapped by default). Every write is ONE swarm-lead door call — the page
+holds no hub logic at all, so deleting a door call turns the act red (the
+1223 gate). The stand-up runs its steps in order and a refused step STOPS
+the run with the door's own sentence; what already landed stays, visible
+live in the city above. A seat's answer shows the key file PATH, never the
+key.
 """
 
 from __future__ import annotations
@@ -36,6 +44,57 @@ SWARM_HTML = r"""
     <span id="swarm-seq" class="swarm-seq" data-af-tip="The feed sequence this view has applied">seq —</span>
   </div>
   <p id="swarm-note" class="section-note hidden"></p>
+  <div class="swarm-acts">
+    <button id="swarm-act-standup" class="swarm-act-btn" type="button"
+            data-af-tip="Create a ladder of rungs, post its charter and first asks, seat role seats">Stand up…</button>
+    <button id="swarm-act-project" class="swarm-act-btn" type="button"
+            data-af-tip="Give a room a project with an effort class; tokens stay uncapped unless you cap them">Give a project…</button>
+  </div>
+  <form id="swarm-standup" class="swarm-form hidden" novalidate>
+    <h3 class="swarm-card-title">Stand up a swarm</h3>
+    <p class="swarm-form-note">Name the rungs to create (blank = skip). The charter, asks and
+      seats land on the deepest rung named. Each step is one door call; a refused step stops
+      the run and says why — what already landed stays, live in the city above.</p>
+    <div class="swarm-form-row">
+      <label>Building <input id="swarm-su-building" autocomplete="off" placeholder="hq"></label>
+      <label>Floor <input id="swarm-su-floor" autocomplete="off" placeholder="hq-floor-1"></label>
+      <label>Room <input id="swarm-su-room" autocomplete="off" placeholder="ops"></label>
+    </div>
+    <label class="swarm-form-wide">Purpose (one line, rides the rung's meta)
+      <input id="swarm-su-purpose" autocomplete="off"></label>
+    <label class="swarm-form-wide">Charter (posted as the rung's first pinned message)
+      <textarea id="swarm-su-charter" rows="3"></textarea></label>
+    <label class="swarm-form-wide">First asks — one per line
+      <textarea id="swarm-su-asks" rows="3"></textarea></label>
+    <label class="swarm-form-wide">Seats to mint — one per line: <code>agent-id [role]</code>
+      <textarea id="swarm-su-seats" rows="2"></textarea></label>
+    <div class="swarm-form-foot">
+      <button type="submit" class="swarm-act-btn">Stand up</button>
+      <span id="swarm-su-progress" class="swarm-progress"></span>
+    </div>
+    <p id="swarm-su-msg" class="swarm-form-msg"></p>
+    <ul id="swarm-su-keys" class="swarm-keylist"></ul>
+  </form>
+  <form id="swarm-project" class="swarm-form hidden" novalidate>
+    <h3 class="swarm-card-title">Give a project</h3>
+    <div class="swarm-form-row">
+      <label>Room <select id="swarm-pr-room"></select></label>
+      <label>Name <input id="swarm-pr-name" autocomplete="off" placeholder="city-view"></label>
+    </div>
+    <fieldset id="swarm-pr-effort" class="swarm-effort">
+      <legend>Effort class</legend>
+      <p class="swarm-form-note">Loading the vocabulary…</p>
+    </fieldset>
+    <div class="swarm-form-row">
+      <label>Deadline, hours (optional) <input id="swarm-pr-deadline" type="number" min="1" step="1"></label>
+      <label>Token cap (optional — <strong>tokens are uncapped by default</strong>)
+        <input id="swarm-pr-cap" type="number" min="1" step="1"></label>
+    </div>
+    <div class="swarm-form-foot">
+      <button type="submit" class="swarm-act-btn">Give the project</button>
+    </div>
+    <p id="swarm-pr-msg" class="swarm-form-msg"></p>
+  </form>
   <div class="swarm-grid">
     <section class="swarm-card" aria-label="The ladder">
       <h3 class="swarm-card-title">The city</h3>
@@ -103,6 +162,35 @@ SWARM_CSS = r"""
     .swarm-run-id { font-family: var(--font-mono); color: var(--text-primary);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
     .swarm-run-room { color: var(--text-muted); font-size: var(--font-size-xs); }
+    .swarm-acts { display: flex; gap: 8px; }
+    .swarm-act-btn { padding: 4px 12px; border: 1px solid var(--ui-border-2);
+      border-radius: var(--radius-md); background: var(--ui-surface-2); color: var(--text-primary);
+      font-size: var(--font-size-sm); cursor: pointer; }
+    .swarm-act-btn:hover { border-color: var(--accent); }
+    .swarm-form { border: 1px solid var(--ui-border-1); border-radius: var(--radius-lg);
+      background: var(--ui-surface-1); padding: 12px 14px; display: flex;
+      flex-direction: column; gap: 8px; }
+    .swarm-form label { display: flex; flex-direction: column; gap: 3px;
+      font-size: var(--font-size-sm); color: var(--text-secondary); min-width: 0; }
+    .swarm-form input, .swarm-form textarea, .swarm-form select {
+      font: inherit; color: var(--text-primary); background: var(--ui-surface-2);
+      border: 1px solid var(--ui-border-2); border-radius: var(--radius-md); padding: 4px 8px; }
+    .swarm-form-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .swarm-form-row > label { flex: 1 1 140px; }
+    .swarm-form-note { margin: 0; font-size: var(--font-size-xs); color: var(--text-muted); }
+    .swarm-form-foot { display: flex; align-items: center; gap: 10px; }
+    .swarm-progress { font-size: var(--font-size-xs); color: var(--text-muted); }
+    .swarm-form-msg { margin: 0; font-size: var(--font-size-sm); }
+    .swarm-form-msg[data-kind="ok"] { color: var(--success); }
+    .swarm-form-msg[data-kind="err"] { color: var(--error); }
+    .swarm-effort { border: 1px solid var(--ui-border-2); border-radius: var(--radius-md);
+      padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .swarm-effort legend { font-size: var(--font-size-sm); color: var(--text-secondary); padding: 0 4px; }
+    .swarm-effort .swarm-effort-row { display: flex; align-items: baseline; gap: 8px;
+      font-size: var(--font-size-sm); flex-direction: row; }
+    .swarm-effort .swarm-effort-means { color: var(--text-muted); font-size: var(--font-size-xs); }
+    .swarm-keylist { margin: 0; padding-left: 18px; font-size: var(--font-size-xs);
+      color: var(--text-secondary); font-family: var(--font-mono); }
 """
 
 SWARM_JS = r"""
@@ -354,6 +442,159 @@ SWARM_JS = r"""
               + `<span class="swarm-run-room">${esc(r && r.room ? String(r.room) : "no room")}</span></div>`).join("")
           : '<p class="swarm-empty">No live runs.</p>';
       }
+      swRoomOptions();  // rooms arrive live; the picker follows (selection kept)
+    }
+    // ---- The two acts (landing 3): every write is ONE door call — the page
+    // holds no hub logic at all (delete a door call and the act goes red).
+    // A refused step STOPS the run and says the door's own sentence; what
+    // already landed stays, visible live in the city above.
+    function swStandupPlan(f) {
+      const building = String(f.building || "").trim();
+      const floor = String(f.floor || "").trim();
+      const room = String(f.room || "").trim();
+      const deepest = room || floor || building;
+      if (!deepest) return { error: "Name at least one rung (building, floor or room)." };
+      const steps = [];
+      if (building) steps.push({ label: `building ${building}`, path: "/api/gateway/city/rungs",
+        body: { key: building, rung: "building", parent: null } });
+      if (floor) steps.push({ label: `floor ${floor}`, path: "/api/gateway/city/rungs",
+        body: { key: floor, rung: "floor", parent: building || null } });
+      if (room) steps.push({ label: `room ${room}`, path: "/api/gateway/city/rungs",
+        body: { key: room, rung: "room", parent: floor || building || null } });
+      const purpose = String(f.purpose || "").trim();
+      const charter = String(f.charter || "").trim();
+      if (purpose || charter) steps.push({ label: `charter of ${deepest}`,
+        path: `/api/gateway/city/rungs/${encodeURIComponent(deepest)}/charter`,
+        body: { purpose, charter } });
+      const asks = String(f.asks || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      if (asks.length) steps.push({ label: `first asks in ${deepest}`,
+        path: `/api/gateway/city/rungs/${encodeURIComponent(deepest)}/asks`,
+        body: { posts: asks.map((body) => ({ body })) } });
+      for (const line of String(f.seats || "").split("\n")) {
+        const parts = line.trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) continue;
+        steps.push({ label: `seat ${parts[0]}`, seat: true, path: "/api/gateway/city/seats",
+          body: { agent: parts[0], room: deepest, role: parts[1] || "member", class: "role" } });
+      }
+      return { steps };
+    }
+    function swProjectBody(f) {
+      const name = String(f.name || "").trim();
+      const room = String(f.room || "").trim();
+      const effort = String(f.effort || "").trim();
+      if (!name) return { error: "Name the project." };
+      if (!room) return { error: "Pick the room the project lands in." };
+      if (!effort) return { error: "Pick an effort class." };
+      const body = { name, room, effort };
+      const deadline = Number(f.deadline_hours);
+      if (Number.isFinite(deadline) && deadline > 0) body.deadline_hours = deadline;
+      const cap = Number(f.token_cap);
+      if (Number.isFinite(cap) && cap > 0) body.token_cap = cap;
+      // No cap key at all = the door's default: tokens UNCAPPED.
+      return { body };
+    }
+    function swFormMsg(id, kind, text) {
+      const el = $(id);
+      if (el) { el.dataset.kind = kind; el.textContent = text; }
+    }
+    async function swStandupRun(steps) {
+      const progress = $("swarm-su-progress");
+      const keys = $("swarm-su-keys");
+      if (keys) keys.innerHTML = "";
+      for (let i = 0; i < steps.length; i += 1) {
+        const step = steps[i];
+        if (progress) progress.textContent = `${i + 1}/${steps.length}: ${step.label}…`;
+        let out = null;
+        try {
+          out = await api(step.path, { method: "POST", body: JSON.stringify(step.body) });
+        } catch (err) {
+          if (progress) progress.textContent = "";
+          swFormMsg("swarm-su-msg", "err",
+            `The step "${step.label}" was refused: ${String((err && err.message) || err)} `
+            + `(${i} of ${steps.length} steps landed and stay — the city above shows them).`);
+          return false;
+        }
+        // A seat's answer carries the key file PATH — never the key itself.
+        if (step.seat && out && out.key_path && keys) {
+          const li = document.createElement("li");
+          li.textContent = `${step.body.agent}: ${out.key_path}`;
+          keys.appendChild(li);
+        }
+      }
+      if (progress) progress.textContent = "";
+      swFormMsg("swarm-su-msg", "ok",
+        `Done — ${steps.length} step${steps.length > 1 ? "s" : ""} landed. `
+        + "Seats join their room themselves with the invite token in their key file.");
+      return true;
+    }
+    async function swEffortLoad() {
+      if (swarm.effort) return;
+      const box = $("swarm-pr-effort");
+      if (!box) return;
+      try {
+        const out = await api("/api/gateway/city/effort-classes");
+        swarm.effort = out;
+        const rows = (out.classes || []).map((c, i) =>
+          `<label class="swarm-effort-row"><input type="radio" name="swarm-effort" value="${esc(c.effort)}"${i === 1 ? " checked" : ""}>`
+          + `<span>${esc(c.effort)}</span><span class="swarm-effort-means">${esc(c.means)}</span></label>`).join("");
+        box.innerHTML = `<legend>Effort class</legend>${rows}`
+          + `<p class="swarm-form-note">Tokens are ${esc(String(out.tokens_default || "uncapped"))} by default; a limit that ever triggers is loud, never a silent truncation.</p>`;
+      } catch (err) {
+        box.innerHTML = `<legend>Effort class</legend><p class="swarm-form-note">The vocabulary is unavailable: ${esc(String((err && err.message) || err))}</p>`;
+      }
+    }
+    function swRoomOptions() {
+      const sel = $("swarm-pr-room");
+      if (!sel) return;
+      const current = sel.value;
+      const rooms = [...swarm.tree].filter(([, r]) => r && r.rung === "room" && !r.archived)
+        .map(([k]) => k).sort();
+      sel.innerHTML = rooms.length
+        ? rooms.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("")
+        : '<option value="">(no rooms yet)</option>';
+      if (current && rooms.includes(current)) sel.value = current;
+    }
+    function swWireActs() {
+      if (swarm.wired) return;
+      swarm.wired = true;
+      const standup = $("swarm-standup");
+      const project = $("swarm-project");
+      $("swarm-act-standup").onclick = () => { standup.classList.toggle("hidden"); project.classList.add("hidden"); };
+      $("swarm-act-project").onclick = () => {
+        project.classList.toggle("hidden"); standup.classList.add("hidden");
+        swEffortLoad(); swRoomOptions();
+      };
+      standup.onsubmit = async (ev) => {
+        ev.preventDefault();
+        swFormMsg("swarm-su-msg", "ok", "");
+        const plan = swStandupPlan({
+          building: $("swarm-su-building").value, floor: $("swarm-su-floor").value,
+          room: $("swarm-su-room").value, purpose: $("swarm-su-purpose").value,
+          charter: $("swarm-su-charter").value, asks: $("swarm-su-asks").value,
+          seats: $("swarm-su-seats").value,
+        });
+        if (plan.error) { swFormMsg("swarm-su-msg", "err", plan.error); return; }
+        await swStandupRun(plan.steps);
+      };
+      project.onsubmit = async (ev) => {
+        ev.preventDefault();
+        swFormMsg("swarm-pr-msg", "ok", "");
+        const effort = (document.querySelector('input[name="swarm-effort"]:checked') || {}).value || "";
+        const built = swProjectBody({
+          name: $("swarm-pr-name").value, room: $("swarm-pr-room").value, effort,
+          deadline_hours: $("swarm-pr-deadline").value, token_cap: $("swarm-pr-cap").value,
+        });
+        if (built.error) { swFormMsg("swarm-pr-msg", "err", built.error); return; }
+        try {
+          const row = await api("/api/gateway/city/projects", { method: "POST", body: JSON.stringify(built.body) });
+          const capWords = row.token_cap ? `token cap ${row.token_cap}` : "tokens uncapped";
+          const deadlineWords = row.deadline_hours ? `; finish in ${row.deadline_hours} hours` : "";
+          swFormMsg("swarm-pr-msg", "ok",
+            `Project ${row.name} given to ${built.body.room} — effort ${row.effort}, ${capWords}${deadlineWords}.`);
+        } catch (err) {
+          swFormMsg("swarm-pr-msg", "err", String((err && err.message) || err));
+        }
+      };
     }
     // The stream follows the tab (setActiveTab calls this): leaving Swarm
     // closes it — a paused view says so, never pretends to be live —
@@ -362,6 +603,7 @@ SWARM_JS = r"""
       const entering = next === "swarm";
       if (entering && !swarm.open) {
         swarm.open = true;
+        swWireActs();
         swSnapshot();
       } else if (!entering && swarm.open) {
         swarm.open = false;

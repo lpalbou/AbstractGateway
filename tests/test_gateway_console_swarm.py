@@ -49,17 +49,25 @@ def test_the_page_carries_the_swarm_tab_operator_only() -> None:
     assert "swOnTabChange(next)" in html  # the stream follows the tab
 
 
-def test_the_view_reads_only_the_two_public_city_doors() -> None:
-    """First-party consumer means NO second read path: the page consumes
-    /city/snapshot + /city/feed and, in this landing, no other city door."""
+def test_the_city_state_reads_only_the_two_public_doors() -> None:
+    """First-party consumer means NO second read path for city STATE: the
+    page consumes /city/snapshot + /city/feed (plus the effort VOCABULARY
+    door for the project form). The writes go through the swarm-lead doors
+    and nothing else — no hub endpoint ever appears on the page."""
     html = gateway_console_html()
     assert "/api/gateway/city/snapshot" in html
     assert "/api/gateway/city/feed?from=" in html
-    # The write doors are landing 3 — a read-side page that already posts
-    # to them would be an unreviewed write surface.
-    assert "/api/gateway/city/rungs" not in html
-    assert "/api/gateway/city/seats" not in html
-    assert "/api/gateway/city/projects" not in html
+    assert "/api/gateway/city/effort-classes" in html
+    # The acts ride the doors (landing 3)...
+    assert "/api/gateway/city/rungs" in html
+    assert "/api/gateway/city/seats" in html
+    assert "/api/gateway/city/projects" in html
+    # ...and the page holds NO hub logic: the hub's own endpoints never
+    # appear (mint/invite/store live behind the gateway's doors — H8).
+    swarm_js = html[html.index("swStandupPlan"):]
+    assert "/agents" not in swarm_js
+    assert "/invites" not in swarm_js
+    assert "/store/" not in swarm_js
 
 
 def test_the_composition_law_is_the_contracts() -> None:
@@ -215,6 +223,115 @@ def test_a_dead_stream_never_wears_a_live_label() -> None:
     assert "swResync()" in html[closed:closed + 120]
     # Snapshot-then-follow: the feed URL rides the view's applied seq.
     assert "/api/gateway/city/feed?from=${encodeURIComponent(swarm.seq)}" in html
+
+
+def test_the_standup_plan_is_exactly_the_hand_procedures_sequence() -> None:
+    """swStandupPlan (pure, sliced from the served page): rungs in ladder
+    order with parents CHAINED, charter/asks/seats on the deepest rung,
+    seats parsed as `agent [role]` with admission class as data, and no
+    rung at all refused before any door is touched."""
+    html = gateway_console_html()
+    fn = _slice_function(html, "swStandupPlan")
+    js = fn + r"""
+const full = swStandupPlan({ building: "hq", floor: "hq-1", room: "ops",
+  purpose: "run ops", charter: "The charter.", asks: "First ask.\n\nSecond ask.",
+  seats: "scout\nlead-2 lead" });
+const skip = swStandupPlan({ building: "hq", room: "ops" });
+const none = swStandupPlan({ asks: "orphan ask" });
+console.log(JSON.stringify({ full, skipParent: skip.steps[1].body.parent, none }));
+"""
+    result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
+    out = json.loads(result.stdout)
+    steps = out["full"]["steps"]
+    assert [(s["path"], s["body"].get("key") or s["body"].get("agent") or "") for s in steps] == [
+        ("/api/gateway/city/rungs", "hq"),
+        ("/api/gateway/city/rungs", "hq-1"),
+        ("/api/gateway/city/rungs", "ops"),
+        ("/api/gateway/city/rungs/ops/charter", ""),
+        ("/api/gateway/city/rungs/ops/asks", ""),
+        ("/api/gateway/city/seats", "scout"),
+        ("/api/gateway/city/seats", "lead-2"),
+    ]
+    assert steps[1]["body"]["parent"] == "hq" and steps[2]["body"]["parent"] == "hq-1"
+    assert steps[4]["body"]["posts"] == [{"body": "First ask."}, {"body": "Second ask."}]
+    assert steps[5]["body"] == {"agent": "scout", "room": "ops", "role": "member", "class": "role"}
+    assert steps[6]["body"]["role"] == "lead"
+    # A skipped floor chains the room straight to the building.
+    assert out["skipParent"] == "hq"
+    # No rung named: refused before any door call exists to make.
+    assert out["none"] == {"error": "Name at least one rung (building, floor or room)."}
+
+
+def test_the_project_body_is_typed_and_uncapped_by_default() -> None:
+    html = gateway_console_html()
+    fn = _slice_function(html, "swProjectBody")
+    js = fn + r"""
+const bare = swProjectBody({ name: "city-view", room: "ops", effort: "prototype" });
+const capped = swProjectBody({ name: "ship", room: "ops", effort: "fully-featured",
+  deadline_hours: "48", token_cap: "500000" });
+const noRoom = swProjectBody({ name: "x", effort: "standard" });
+console.log(JSON.stringify({ bare, capped, noRoom }));
+"""
+    result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
+    out = json.loads(result.stdout)
+    # Uncapped by DEFAULT: no cap/deadline key at all — absence is the
+    # contract's word for it, never 0 or null.
+    assert out["bare"]["body"] == {"name": "city-view", "room": "ops", "effort": "prototype"}
+    assert out["capped"]["body"]["deadline_hours"] == 48 and out["capped"]["body"]["token_cap"] == 500000
+    assert "error" in out["noRoom"]
+
+
+def test_the_acts_ride_the_doors_and_a_refusal_stops_the_run() -> None:
+    """The 1223 red gate, functional: swStandupRun (the SHIPPED executor,
+    driven in node with a recording api stub) posts each planned step to its
+    swarm-lead door in order — delete a door call and this goes red — and a
+    refused step STOPS the run (later steps never fire) while a seat's
+    answer surfaces the key file PATH, never a key."""
+    html = gateway_console_html()
+    fns = _slice_function(html, "swStandupPlan") + "\n" + _slice_function(html, "swStandupRun") \
+        + "\n" + _slice_function(html, "swFormMsg")
+    js = (
+        r"""
+const node = () => ({ textContent: "", innerHTML: "", dataset: {}, children: [],
+  appendChild(c) { this.children.push(c); } });
+const els = { "swarm-su-progress": node(), "swarm-su-keys": node(), "swarm-su-msg": node() };
+const $ = (id) => els[id] || null;
+const document = { createElement: () => node() };
+const calls = [];
+let refuseAt = -1;
+const api = async (path, options) => {
+  calls.push({ path, body: JSON.parse(options.body) });
+  if (calls.length - 1 === refuseAt) throw new Error("No such rung is reachable from this account.");
+  return { key_path: "/data/city/seats/scout.json" };
+};
+"""
+        + fns
+        + r"""
+(async () => {
+  const plan = swStandupPlan({ room: "ops", charter: "c", seats: "scout" });
+  const ok = await swStandupRun(plan.steps);
+  const first = { ok, paths: calls.map((c) => c.path), keys: els["swarm-su-keys"].children.map((c) => c.textContent) };
+  calls.length = 0;
+  refuseAt = 0;  // the first door refuses: nothing after it may fire
+  const stopped = await swStandupRun(plan.steps);
+  console.log(JSON.stringify({ first, stopped, after: calls.length, said: els["swarm-su-msg"].textContent }));
+})();
+"""
+    )
+    result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
+    out = json.loads(result.stdout)
+    assert out["first"]["ok"] is True
+    assert out["first"]["paths"] == [
+        "/api/gateway/city/rungs",
+        "/api/gateway/city/rungs/ops/charter",
+        "/api/gateway/city/seats",
+    ]
+    # The key file PATH is shown; no credential ever rides the answer.
+    assert out["first"]["keys"] == ["scout: /data/city/seats/scout.json"]
+    # A refusal stops the run at its step and says the door's own sentence.
+    assert out["stopped"] is False and out["after"] == 1
+    assert "No such rung is reachable" in out["said"]
+    assert "0 of 3 steps landed" in out["said"]
 
 
 def test_every_rendered_string_rides_esc() -> None:
