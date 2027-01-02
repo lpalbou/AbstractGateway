@@ -1,5 +1,6 @@
-### Fixed — The disconnect watch survives a channel that answers without suspending
+### Fixed
 
+- The disconnect watch survives a channel that answers without suspending:
 The security middleware's disconnect watcher (the slot-reclamation piece of the
 429 fix) drained its channel with a loop that had no guaranteed suspension
 point. A `receive` that answers every call immediately with an end-of-body
