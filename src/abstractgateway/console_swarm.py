@@ -145,6 +145,9 @@ SWARM_JS = r"""
         const snap = await api("/api/gateway/city/snapshot");
         swarm.tree.clear(); swarm.holds.clear(); swarm.seats.clear();
         swarm.presence.clear(); swarm.runs.clear();
+        // Activity resets with everything else: a resync is a known gap, and
+        // weights that straddled it would quietly lie about what they count.
+        swarm.activity.clear();
         swarm.seq = Number(snap.seq || 0);
         swarm.root = snap.root == null ? null : String(snap.root);
         for (const r of (snap.tree || [])) swarm.tree.set(String(r.key), { rung: r.rung, parent: r.parent, baseline: r.baseline, archived: false });
@@ -176,47 +179,20 @@ SWARM_JS = r"""
       catch (err) { swConnPill("err", "No live feed"); swNote(String((err && err.message) || err)); return; }
       swarm.es = es;
       es.onopen = () => { swarm.failures = 0; swConnPill("live", "Live"); };
-      const on = (kind, fn) => es.addEventListener(kind, (ev) => {
+      const on = (kind) => es.addEventListener(kind, (ev) => {
         let env = null;
         try { env = JSON.parse(ev.data); } catch { return; }
-        if (env && Number(env.seq) > swarm.seq) swarm.seq = Number(env.seq);
-        fn(String((env && env.key) || ""), String((env && env.op) || "update"), (env && env.payload) || {});
+        swApplyFrame(kind, env);
         swScheduleRender();
       });
-      on("tree", (key, op, p) => {
-        if (op === "tombstone") {
-          // A tombstone tombs exactly its rung: it stays in the tree (its
-          // children stay live) and renders degraded.
-          const row = swarm.tree.get(key);
-          if (row) row.archived = true;
-        } else {
-          swarm.tree.set(key, { rung: p.rung, parent: p.parent, baseline: p.baseline, archived: false });
-        }
-      });
-      on("power", (key, op, p) => {
-        if (op === "tombstone") swarm.holds.delete(key);  // a hold's only tombstone is its resume
-        else swarm.holds.set(key, Object.assign({ key }, p));
-      });
-      on("seat", (key, op, p) => {
-        if (op === "tombstone") swarm.seats.delete(key);
-        else swarm.seats.set(key, Array.isArray(p.rooms) ? p.rooms : []);
-      });
-      on("presence", (key, op, p) => {
-        if (op === "tombstone") swarm.presence.delete(key);
-        else swarm.presence.set(key, p);
-      });
-      on("run", (key, op, p) => {
-        if (op === "tombstone") swarm.runs.delete(key);  // terminal state
-        else swarm.runs.set(key, { state: p.state, room: p.room });
-      });
-      on("delivery", (key, _op, p) => {
-        const row = swarm.activity.get(key) || { count: 0, at: 0 };
-        row.count += Math.max(1, Number(p.coalesced || 1));
-        row.at = Date.now();
-        swarm.activity.set(key, row);
-      });
+      on("tree"); on("power"); on("seat"); on("presence"); on("run"); on("delivery");
       es.addEventListener("resync", () => swResync());
       es.onerror = () => {
+        // A non-200 on reconnect (an expired session's 401) closes the
+        // source PERMANENTLY: onerror fires once with readyState CLOSED and
+        // never again. Re-snapshot — a failing snapshot lands on the honest
+        // "Unavailable" + retry loop, never a frozen city saying live-ish.
+        if (swarm.es && swarm.es.readyState === EventSource.CLOSED) { swResync(); return; }
         // A dropped connection: the browser reconnects itself, sending
         // Last-Event-ID (journaled frames carry id:). After three drops in
         // a row without one event, stop trusting the staling view and
@@ -225,6 +201,54 @@ SWARM_JS = r"""
         if (swarm.failures >= 3) { swarm.failures = 0; swResync(); return; }
         swConnPill("sync", "Reconnecting…");
       };
+    }
+    // The feed reducers — one named function per kind (the contract's table,
+    // v1.4), pure map mutations so the gates slice and DRIVE them, never a
+    // copy. swApplyFrame is the one envelope lane: monotonic seq, dispatch.
+    function swApplyFrame(kind, env) {
+      if (env && Number(env.seq) > swarm.seq) swarm.seq = Number(env.seq);
+      const key = String((env && env.key) || "");
+      const op = String((env && env.op) || "update");
+      const p = (env && env.payload) || {};
+      if (kind === "tree") swApplyTree(key, op, p);
+      else if (kind === "power") swApplyPower(key, op, p);
+      else if (kind === "seat") swApplySeat(key, op, p);
+      else if (kind === "presence") swApplyPresence(key, op, p);
+      else if (kind === "run") swApplyRun(key, op, p);
+      else if (kind === "delivery") swApplyDelivery(key, op, p);
+    }
+    function swApplyTree(key, op, p) {
+      if (op === "tombstone") {
+        // A tombstone tombs exactly its rung: it stays in the tree (its
+        // children stay live, the parent chain keeps composing) and renders
+        // degraded.
+        const row = swarm.tree.get(key);
+        if (row) row.archived = true;
+      } else {
+        swarm.tree.set(key, { rung: p.rung, parent: p.parent, baseline: p.baseline, archived: false });
+      }
+    }
+    function swApplyPower(key, op, p) {
+      if (op === "tombstone") swarm.holds.delete(key);  // a hold's only tombstone is its resume
+      else swarm.holds.set(key, Object.assign({ key }, p));
+    }
+    function swApplySeat(key, op, p) {
+      if (op === "tombstone") swarm.seats.delete(key);
+      else swarm.seats.set(key, Array.isArray(p.rooms) ? p.rooms : []);
+    }
+    function swApplyPresence(key, op, p) {
+      if (op === "tombstone") swarm.presence.delete(key);
+      else swarm.presence.set(key, p);
+    }
+    function swApplyRun(key, op, p) {
+      if (op === "tombstone") swarm.runs.delete(key);  // terminal state
+      else swarm.runs.set(key, { state: p.state, room: p.room });
+    }
+    function swApplyDelivery(key, _op, p) {
+      const row = swarm.activity.get(key) || { count: 0, at: 0 };
+      row.count += Math.max(1, Number(p.coalesced || 1));
+      row.at = Date.now();
+      swarm.activity.set(key, row);
     }
     function swScheduleRender() {
       if (swarm.raf) return;
