@@ -36,10 +36,12 @@ proposed 65.
 2027-01-02: 1225 planned (identifier-free refusals on every door — the
 operator's word via the build program; 54-site census; strictly behind the
 1222 lane): planned 31.
-2027-01-02: 1226 proposed (city budgets: admission-checked spend scopes at
-city/building/agent rungs, metered in tokens + run counts + subscription
-quota — from the Paperclip deep-dive via framework; filing only, the
-operator has not worded a build): proposed 66.
+2027-01-02: 1226 proposed (project effort classes: prototype | standard |
+fully-featured per project, time as the second dimension, tokens uncapped by
+default, every triggered limit LOUD — first filed as "city budgets" from the
+Paperclip deep-dive, reshaped the same day by the operator's ruling "it's
+effort we want to spend on each project"; filing only, no build worded):
+proposed 66.
 2026-11-29: 1217 proposed (on Windows the gateway binds its port exclusively; security review of the local terminal sign-in): proposed 60.
 2026-12-04: 1218 proposed (the Models tab lists a capability plugin's models that are not installed) and 1219 proposed (no host path in ledger answers; typed bodies for the music route's own 400s), both from the 0.27.0 review: proposed 62.
 2026-12-04: 1220 proposed (the watchdog's re-check waits two ticks before calling a live loop hung; measured during the 0.27.0 release): proposed 63.
@@ -184,7 +186,7 @@ Priority P1: push every registered device (0940) — the phone-first rule leaves
 
 | Item | Promotion criteria |
 | --- | --- |
-| [1226 City budgets: admission-checked spend scopes](proposed/1226_city_budgets_admission_checked_spend_scopes.md) | Normal priority, strictly behind the 1222 lane; promote only on the operator's word (filed 2027-01-02 from the Paperclip deep-dive via framework). Meters are tokens + run counts + subscription quota, never dollars-only; unknown cost is refused, not free. |
+| [1226 Project effort classes: prototype / standard / fully-featured](proposed/1226_project_effort_classes.md) | Normal priority, strictly behind the 1222 lane; promote only on the operator's word. Effort class per project shapes depth/iteration/polish; time ("finish in X hours/days") is the second dimension; tokens uncapped by default; every limit that triggers is LOUD — silent truncation is an ADR violation. Prior art: abstractflow's quick/standard/thorough effort profiles. |
 | [1217 On Windows the gateway binds its port exclusively](proposed/1217_on_windows_the_gateway_binds_its_port_exclusively.md) | P2 security hardening; promote with a Windows CI job (no Windows machine here); inferred by the 2026-11-29 security review, not reproduced. |
 | [1156 Run listing stays fast under load](proposed/1156_run_listing_stays_fast_under_load.md) | P1 investigation; the 3-hour-old process answered the listing in >60 s under swap pressure, a fresh one in 0.15 s (2026-11-08). |
 | [0989 Native stack capture](proposed/0989_native_stack_capture_crash.md) | Isolate native exit 139 coinciding with signal dumping before modifying diagnostics; existing supervisor recovered. |
