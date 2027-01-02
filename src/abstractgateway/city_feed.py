@@ -40,7 +40,7 @@ __all__ = [
     "projection_for",
 ]
 
-EVENT_KINDS = ("tree", "seat", "presence", "power", "run", "delivery", "resync")
+EVENT_KINDS = ("tree", "seat", "presence", "power", "run", "delivery", "resync", "health", "situation")
 EVENT_OPS = ("add", "update", "tombstone")
 
 _SCHEMA = """
@@ -69,6 +69,18 @@ def _as_float(value: Any) -> float:
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+
+
+def _health_mark(row: Mapping[str, Any]) -> Any:
+    """What the health wire diffs on: state and the reason-CODE set. Volatile
+    details refresh in the snapshot without journaling (v1.6 cadence law)."""
+    codes = tuple(sorted(str(r.get("code")) for r in (row.get("reasons") or [])))
+    return (row.get("scope"), row.get("state"), codes)
+
+
+def _situation_mark(row: Mapping[str, Any]) -> Any:
+    codes = tuple(sorted(str(r.get("code")) for r in (row.get("reasons") or [])))
+    return (row.get("weather"), codes)
 
 
 class CityFeedJournal:
@@ -263,6 +275,31 @@ class CityProjection:
         # constant. The live worker overwrites it from its config.
         self.presence_heartbeat_s: float = 60.0
         self._presence_journaled_at: Dict[str, float] = {}
+        # The health lane (v1.6): per-rung rows {scope, state, reasons}. A
+        # key ABSENT from the lane is UNKNOWN, never ok — `ok` is a row that
+        # says so. The wire journals on (state, reason-code-set) change only;
+        # volatile details ("mail 41s ago") refresh in the snapshot without
+        # journaling (the presence cadence precedent).
+        self.health: Dict[str, Dict[str, Any]] = {}
+        self._health_marks: Dict[str, Any] = {}
+        # The situation (v1.6): the city's weather — null until the FIRST
+        # evaluation (an unknown sky, never a fabricated `clear`). Key ""
+        # on the wire, never tombstoned; journals on (weather, code-set)
+        # change while the snapshot always serves the fresh evaluated_at.
+        self.situation: Optional[Dict[str, Any]] = None
+        self._situation_mark: Any = None
+        # The gateway host's IANA zone (v1.6) — set by the live builder;
+        # null when the platform hides it, NEVER a guessed zone.
+        self.timezone: Optional[str] = None
+        # Census freshness (v1.6): before this, a failing hall read was only
+        # LOGGED — now it is recorded, so staleness can drop hall-derived
+        # rungs to unknown and ride the weather as feed:census_stale.
+        self.census_at: Optional[float] = None
+        self.census_failures: int = 0
+        # Failed-run clocks for the weather's trailing window — counted from
+        # the live run tap since boot (the run LEDGER stays the record; the
+        # projection only counts). Process memory, never journaled.
+        self._run_failed_at: List[float] = []
         # The designated root (v1.4): named in the snapshot, never journaled
         # as its own kind (a CHANGE rides as a journaled resync instead). It
         # persists in the journal's meta table so a CHANGE ACROSS A RESTART
@@ -296,9 +333,14 @@ class CityProjection:
                     if isinstance(head, int):
                         self.activity[e["key"]] = {"head": head, "at": e["payload"].get("at")}
                     continue
+                if e["kind"] == "situation":
+                    # Never tombstoned; the payload at change time is the
+                    # rebuilt present until the first live pass refreshes it.
+                    self.situation = dict(e["payload"])
+                    continue
                 target = {
                     "tree": self.tree, "seat": self.seats, "presence": self.presence,
-                    "power": self.holds, "run": self.runs,
+                    "power": self.holds, "run": self.runs, "health": self.health,
                 }.get(e["kind"])
                 if target is None:
                     continue
@@ -312,6 +354,11 @@ class CityProjection:
         self._presence_journaled_at = {
             k: _as_float(v.get("updated_at")) for k, v in self.presence.items()
         }
+        # Same restart rule for the v1.6 lanes: the marks say what the
+        # journal last SAID, so the first pass after a restart re-journals
+        # nothing whose state and reason codes are unchanged.
+        self._health_marks = {k: _health_mark(v) for k, v in self.health.items()}
+        self._situation_mark = _situation_mark(self.situation) if self.situation else None
 
     # -- directory (tree): full-read diff; ARCHIVE NEVER EDITS POWER
 
@@ -460,7 +507,8 @@ class CityProjection:
 
     # -- runs and deliveries: single facts from the gateway's own side
 
-    def apply_run(self, run_id: str, state: str, room_key: Optional[str]) -> int:
+    def apply_run(self, run_id: str, state: str, room_key: Optional[str],
+                  *, at: Optional[float] = None) -> int:
         from .events_stream import TERMINAL_STATUSES
 
         with self._lock:
@@ -470,6 +518,12 @@ class CityProjection:
             if terminal:
                 if key in self.runs:
                     self.runs.pop(key, None)
+                    if str(state) == "failed":
+                        # The weather's trailing window counts run FAILURES
+                        # (v1.6) — recorded on the journaled tombstone, so a
+                        # re-reported terminal state never double-counts.
+                        self._run_failed_at.append(time.time() if at is None else float(at))
+                        del self._run_failed_at[:-1000]
                     return self.journal.append("run", key, "tombstone", row)
                 return 0
             old = self.runs.get(key)
@@ -529,6 +583,111 @@ class CityProjection:
                 self.activity.pop(room, None)
         return emitted
 
+    # -- the health lane and the situation (v1.6, design card 153500)
+
+    def run_failures_in(self, window_s: float, *, now: Optional[float] = None) -> int:
+        """Failed runs within the trailing window — the weather's
+        `runs:failures` input. Counted from the live run tap since boot (a
+        restart starts a new weather epoch; the run LEDGER stays the record)."""
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            cutoff = now - float(window_s)
+            self._run_failed_at = [t for t in self._run_failed_at if t >= cutoff]
+            return len(self._run_failed_at)
+
+    def note_census(self, ok: bool, *, at: Optional[float] = None) -> None:
+        """The hall read's outcome, recorded — before v1.6 a failing census
+        was only LOGGED, which made the unknown law unenforceable."""
+        with self._lock:
+            if ok:
+                self.census_at = time.time() if at is None else float(at)
+                self.census_failures = 0
+            else:
+                self.census_failures += 1
+
+    def apply_health_pass(self, *, census_fresh: bool, now: Optional[float] = None,
+                          activity_fresh_s: float = 600.0) -> int:
+        """Recompute every rung's health row from the projection's own state
+        and diff it into the lane. Phase 1 (the card's §3, as amended):
+
+        - census stale → NO rows: every hall-derived rung leaves the lane,
+          and ABSENCE IS UNKNOWN, never ok (the §0 law). Phase 1 has no
+          non-hall rung source, so the lane empties entirely.
+        - `feed:orphaned` (the problems-lane registry's one class): a served
+          rung whose NAMING parent is absent from the served tree —
+          tombstoning a parent never cascades (ADR 0059), so its children
+          stay served, orphaned. A parentless top-level rung is NOT an
+          orphan. Severity: attention_required.
+        - `working`: the rung's mail advanced within `activity_fresh_s`
+          (the v1.5 `at` clocks — one clock, no skew).
+        - `ok`: a ROW that says so (census fresh, no wired attention source
+          names this rung) — never the absence of news.
+
+        The wire journals on (state, reason-code-set) change only; volatile
+        details ("mail 41s ago") refresh in the snapshot silently."""
+        now = time.time() if now is None else float(now)
+        emitted = 0
+        with self._lock:
+            rows: Dict[str, Dict[str, Any]] = {}
+            if census_fresh:
+                for key, tree_row in self.tree.items():
+                    parent = tree_row.get("parent")
+                    if parent and parent not in self.tree:
+                        rows[key] = {
+                            "scope": "rung", "state": "attention_required",
+                            "reasons": [{"code": "feed:orphaned",
+                                         "detail": f"parent {parent!r} is not in the served tree"}],
+                        }
+                        continue
+                    at = _as_float((self.activity.get(key) or {}).get("at"))
+                    if at > 0 and now - at <= float(activity_fresh_s):
+                        rows[key] = {
+                            "scope": "rung", "state": "working",
+                            "reasons": [{"code": "activity:fresh",
+                                         "detail": f"mail {max(0, int(now - at))}s ago"}],
+                        }
+                    else:
+                        rows[key] = {"scope": "rung", "state": "ok", "reasons": []}
+            for key, row in rows.items():
+                mark = _health_mark(row)
+                old = self._health_marks.get(key)
+                self.health[key] = row  # the snapshot serves fresh details
+                if old is None:
+                    self._health_marks[key] = mark
+                    self.journal.append("health", key, "add", row)
+                    emitted += 1
+                elif old != mark:
+                    self._health_marks[key] = mark
+                    self.journal.append("health", key, "update", row)
+                    emitted += 1
+            for key in [k for k in self.health if k not in rows]:
+                self.health.pop(key, None)
+                self._health_marks.pop(key, None)
+                # Tombstone = the key LEFT the health lane → unknown, NOT ok.
+                self.journal.append("health", key, "tombstone", {})
+                emitted += 1
+        return emitted
+
+    def apply_situation(self, situation: Mapping[str, Any]) -> int:
+        """The city's weather. The snapshot always serves the fresh row
+        (evaluated_at moves every pass); the WIRE journals only when the
+        weather or the reason-code set changes — the diff law that kept
+        presence from machine-gunning (v1.5) applies verbatim here. Never
+        tombstoned: the situation is always something, even `clear`."""
+        row = {
+            "weather": str(situation.get("weather")),
+            "reasons": list(situation.get("reasons") or []),
+            "evaluated_at": situation.get("evaluated_at"),
+        }
+        with self._lock:
+            mark = _situation_mark(row)
+            first = self.situation is None and self._situation_mark is None
+            self.situation = row
+            if self._situation_mark == mark:
+                return 0
+            self._situation_mark = mark
+            return self.journal.append("situation", "", "add" if first else "update", row)
+
     # -- the snapshot: the present, seq-stamped; never history
 
     def snapshot(self) -> Dict[str, Any]:
@@ -546,6 +705,13 @@ class CityProjection:
                 # a client's staleness rule follows the live flag value.
                 "activity": [{"key": k, **v} for k, v in sorted(self.activity.items())],
                 "presence_heartbeat_s": self.presence_heartbeat_s,
+                # v1.6: the health lane (a key ABSENT here is unknown, never
+                # ok), the weather (null until the FIRST evaluation — an
+                # unknown sky, never a fabricated `clear`), and the host's
+                # IANA zone (null when the platform hides it, never guessed).
+                "health": [{"key": k, **v} for k, v in sorted(self.health.items())],
+                "situation": dict(self.situation) if self.situation else None,
+                "timezone": self.timezone,
             }
 
     # -- the designated root (v1.4): named in the snapshot, change = resync

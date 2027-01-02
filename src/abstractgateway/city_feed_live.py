@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .city_feed import CityProjection, projection_for
+from .city_health import CityHealthConfig, WeatherEvaluator, gather_gateway_facts, gateway_timezone
 
 logger = logging.getLogger("abstractgateway.city_feed")
 
@@ -62,13 +64,16 @@ class CityFeedLiveConfig:
     # window. 0 journals every bump (the pre-1.5 wire). Served in the
     # snapshot so clients key staleness off the live value.
     presence_heartbeat_s: float = 60.0
+    # v1.6: the health model's thresholds — the --city-health-* flag family.
+    health: CityHealthConfig = field(default_factory=CityHealthConfig)
 
 
 _config: Optional[CityFeedLiveConfig] = None
 
 
 def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] = None,
-              presence_heartbeat_s: float = 60.0) -> None:
+              presence_heartbeat_s: float = 60.0,
+              health: Optional[CityHealthConfig] = None) -> None:
     """Called by the CLI (`serve --city-hub-agent [--city-hub-url]`), before
     the service builds. The hub ADDRESS is configuration and arrives here as
     a parameter (the agora toolset's own rule — env carries only the
@@ -84,6 +89,7 @@ def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] =
         poll_s=max(0.5, float(poll_s)),
         hub_url=(str(hub_url).strip().rstrip("/") or None) if hub_url else None,
         presence_heartbeat_s=max(0.0, float(presence_heartbeat_s)),
+        health=health if health is not None else CityHealthConfig(),
     )
 
 
@@ -272,16 +278,29 @@ class CityFeedWorker:
     (the hub being down must not take the gateway down); the FIRST read runs
     at start() and raises — a misconfigured feed refuses loudly at boot."""
 
-    def __init__(self, *, source: HallSource, projection: CityProjection, config: CityFeedLiveConfig) -> None:
+    def __init__(self, *, source: HallSource, projection: CityProjection, config: CityFeedLiveConfig,
+                 facts_source: Optional[Callable[[], Dict[str, Any]]] = None) -> None:
         self.source = source
         self.projection = projection
         self.config = config
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._passes = 0
+        # v1.6: the weather's gateway-local inputs and thresholds. The facts
+        # source is injectable so gates drive the evaluation with named
+        # inputs instead of this process's live pools.
+        self._facts_source = facts_source or gather_gateway_facts
+        self._evaluator = WeatherEvaluator(config.health)
 
     def _pass(self) -> None:
-        data = self.source.read()
+        try:
+            data = self.source.read()
+        except Exception:
+            # The census outcome is RECORDED, not just logged (v1.6): the
+            # staleness rule and feed:census_stale key off this counter.
+            self.projection.note_census(False)
+            raise
+        self.projection.note_census(True)
         # Root first: a changed root journals the resync BEFORE this pass's
         # diffs, so a follower's re-snapshot never precedes the recomposition.
         self.projection.apply_root(data.get("root"))
@@ -293,11 +312,32 @@ class CityFeedWorker:
         # (v1.5): first sight of a room is a silent baseline (prev is None),
         # while a restart's rebuilt baselines journal the downtime gap.
         self.projection.apply_activity(data["deliveries"])
+        self._health_pass()
         self._passes += 1
         if self._passes % max(1, self.config.prune_every_passes) == 0:
             pruned = self.projection.journal.prune(hot_window=self.config.prune_hot_window)
             if pruned["pruned"]:
                 logger.info("city feed pruned %s rows (floor %s)", pruned["pruned"], pruned["floor"])
+
+    def _health_pass(self, *, now: Optional[float] = None) -> None:
+        """The v1.6 evaluation, once per census pass (the card's §4 cadence):
+        rung rows from the projection's own state, then the weather from the
+        gateway facts — both diff-law, so an unchanged city journals nothing."""
+        cfg = self.config.health
+        now = time.time() if now is None else float(now)
+        failures = self.projection.census_failures
+        stale = failures >= max(1, cfg.census_stale_fails)
+        self.projection.apply_health_pass(
+            census_fresh=not stale, now=now, activity_fresh_s=cfg.activity_fresh_s,
+        )
+        situation = self._evaluator.evaluate(
+            self._facts_source(),
+            run_failures=self.projection.run_failures_in(cfg.run_window_s, now=now),
+            census_stale=stale,
+            census_detail=(f"{failures} consecutive hall census failures" if stale else None),
+            now=now,
+        )
+        self.projection.apply_situation(situation)
 
     def start(self) -> None:
         if self._thread is not None:
@@ -312,6 +352,13 @@ class CityFeedWorker:
                 self._pass()
             except Exception:  # noqa: BLE001 - hub down must not kill the loop; next tick retries
                 logger.warning("city feed hall read failed; retrying next tick", exc_info=True)
+                # The health lanes still speak while the hall is dark: enough
+                # consecutive failures drop every hall-derived rung to
+                # unknown and put feed:census_stale on the weather (v1.6).
+                try:
+                    self._health_pass()
+                except Exception:  # noqa: BLE001 - diagnostics must not kill the loop either
+                    logger.warning("city health pass failed after census failure", exc_info=True)
 
     def stop(self) -> None:
         self._stop.set()
@@ -335,6 +382,10 @@ def build_city_feed_worker(data_dir: Path) -> Optional[CityFeedWorker]:
     # The projection SERVES the window (snapshot.presence_heartbeat_s) and
     # enforces it in apply_presence; the flag's value flows in here.
     projection.presence_heartbeat_s = cfg.presence_heartbeat_s
+    # v1.6: the host's IANA zone, read once at build — null when the
+    # platform hides it, never a guessed zone (an unconfigured projection
+    # serves null too, which composes the same).
+    projection.timezone = gateway_timezone()
     return CityFeedWorker(
         source=HallSource(cfg.agent_alias),
         projection=projection,

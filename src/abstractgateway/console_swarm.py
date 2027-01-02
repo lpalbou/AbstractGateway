@@ -41,8 +41,13 @@ SWARM_HTML = r"""
           data-af-tip="The designated root: the city-wide switch. When it is held, every rung goes dark.">
       City switch: <strong id="swarm-root">—</strong><span id="swarm-root-held" class="swarm-root-held hidden">held</span>
     </span>
+    <span id="swarm-weather" class="swarm-weather" data-weather="unknown"
+          data-af-tip="The city's weather (contract v1.6): thresholded from named gateway inputs, never worst-of-children. Unknown until the first evaluation is served.">weather: —</span>
+    <span id="swarm-tz" class="swarm-tz"
+          data-af-tip="The gateway host's IANA timezone. A dash means the platform hides it — the feed serves null, never a guessed zone.">tz —</span>
     <span id="swarm-seq" class="swarm-seq" data-af-tip="The feed sequence this view has applied">seq —</span>
   </div>
+  <p id="swarm-weather-reasons" class="swarm-weather-reasons hidden"></p>
   <p id="swarm-note" class="section-note hidden"></p>
   <div class="swarm-acts">
     <button id="swarm-act-standup" class="swarm-act-btn" type="button"
@@ -149,6 +154,24 @@ SWARM_CSS = r"""
     .swarm-badge--activity { color: var(--info); border-color: var(--info); }
     .swarm-badge--architect { color: var(--accent); border-color: var(--accent); }
     .swarm-badge--root { color: var(--accent); border-color: var(--accent); }
+    /* The health window (v1.6): blue ok, green working, orange optional,
+       red required — and UNKNOWN as its own visual (dashed, muted), because
+       a missing health row must never dress as ok. */
+    .swarm-badge--health[data-health="ok"] { color: var(--info); border-color: var(--info); }
+    .swarm-badge--health[data-health="working"] { color: var(--success); border-color: var(--success); }
+    .swarm-badge--health[data-health="attention_optional"] { color: var(--warning); border-color: var(--warning); }
+    .swarm-badge--health[data-health="attention_required"] { color: var(--error); border-color: var(--error); }
+    .swarm-badge--health[data-health="unknown"] { color: var(--text-muted); border-style: dashed; }
+    .swarm-weather { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
+      border: 1px solid var(--ui-border-2); border-radius: 999px; font-size: var(--font-size-sm);
+      color: var(--text-secondary); }
+    .swarm-weather::before { content: ""; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--text-muted); }
+    .swarm-weather[data-weather="clear"]::before { background: var(--info); }
+    .swarm-weather[data-weather="cloudy"]::before { background: var(--warning); }
+    .swarm-weather[data-weather="storm"]::before { background: var(--error); }
+    .swarm-weather-reasons { margin: 0; font-size: var(--font-size-xs); color: var(--text-secondary); }
+    .swarm-tz { font-size: var(--font-size-xs); color: var(--text-muted); font-family: var(--font-mono); }
     .swarm-seatline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
       margin: 2px 0 0; font-size: var(--font-size-sm); }
     .swarm-seat { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); }
@@ -205,6 +228,9 @@ SWARM_JS = r"""
       presence: new Map(),  // agent id -> {state, updated_at}
       runs: new Map(),      // run id -> {state, room}
       activity: new Map(),  // room key -> {count, at} (delivery weights since this view connected)
+      health: new Map(),    // v1.6: key -> {scope, state, reasons}; ABSENCE IS UNKNOWN, never ok
+      situation: null,      // v1.6: {weather, reasons, evaluated_at}; null = unknown sky
+      timezone: null,       // v1.6: the gateway host's IANA zone; null is rendered as a dash
       es: null, open: false, loading: false, raf: 0, failures: 0, retry: 0,
     };
     function swConnPill(state, text) {
@@ -251,6 +277,14 @@ SWARM_JS = r"""
           const head = Number(a.head);
           swarm.activity.set(String(a.key), { head: Number.isFinite(head) ? head : null, count: 0, at: a.at });
         }
+        // v1.6: the health lane (a key the snapshot does not name is
+        // unknown), the weather (null until the first evaluation), the zone.
+        swarm.health.clear();
+        for (const h of (snap.health || [])) {
+          swarm.health.set(String(h.key), { scope: h.scope, state: h.state, reasons: Array.isArray(h.reasons) ? h.reasons : [] });
+        }
+        swarm.situation = snap.situation || null;
+        swarm.timezone = snap.timezone == null ? null : String(snap.timezone);
         swNote("");
         swRender();
         swFeed();
@@ -282,6 +316,7 @@ SWARM_JS = r"""
         swScheduleRender();
       });
       on("tree"); on("power"); on("seat"); on("presence"); on("run"); on("delivery");
+      on("health"); on("situation");
       es.addEventListener("resync", () => swResync());
       es.onerror = () => {
         // A non-200 on reconnect (an expired session's 401) closes the
@@ -316,6 +351,8 @@ SWARM_JS = r"""
       else if (kind === "presence") swApplyPresence(key, op, p);
       else if (kind === "run") swApplyRun(key, op, p);
       else if (kind === "delivery") swApplyDelivery(key, op, p);
+      else if (kind === "health") swApplyHealth(key, op, p);
+      else if (kind === "situation") swApplySituation(p);
     }
     function swApplyTree(key, op, p) {
       if (op === "tombstone") {
@@ -343,6 +380,19 @@ SWARM_JS = r"""
     function swApplyRun(key, op, p) {
       if (op === "tombstone") swarm.runs.delete(key);  // terminal state
       else swarm.runs.set(key, { state: p.state, room: p.room });
+    }
+    function swApplyHealth(key, op, p) {
+      // A health tombstone means the key LEFT the lane — the rung renders
+      // UNKNOWN from that moment, never ok (contract v1.6 §0).
+      if (op === "tombstone") swarm.health.delete(key);
+      else swarm.health.set(key, { scope: p.scope, state: p.state, reasons: Array.isArray(p.reasons) ? p.reasons : [] });
+    }
+    function swApplySituation(p) {
+      swarm.situation = {
+        weather: String((p && p.weather) || "unknown"),
+        reasons: Array.isArray(p && p.reasons) ? p.reasons : [],
+        evaluated_at: p && p.evaluated_at,
+      };
     }
     function swApplyDelivery(key, _op, p) {
       const row = swarm.activity.get(key) || { head: null, count: 0, at: 0 };
@@ -417,6 +467,17 @@ SWARM_JS = r"""
         const why = governing ? `${governing.by || "?"}${governing.reason ? ": " + governing.reason : ""}` : "";
         badges.push(`<span class="swarm-badge swarm-badge--held" data-af-tip="${esc(why)}">${esc(own)}</span>`);
       }
+      // The health window (v1.6): render the lane's row, or UNKNOWN when the
+      // lane has none — a missing row never dresses as ok (§0's law).
+      const hrow = swarm.health.get(key) || null;
+      const hstate = hrow && hrow.state ? String(hrow.state) : "unknown";
+      const hwhy = hrow
+        ? ((hrow.reasons || []).length
+            ? hrow.reasons.map((r) => `${String((r && r.code) || "?")}${r && r.detail ? ": " + String(r.detail) : ""}`).join("; ")
+            : "ok: every wired source read clean this pass")
+        : "no health row served for this rung: unknown, never ok";
+      const hword = hstate === "attention_required" ? "attention" : hstate === "attention_optional" ? "issues" : hstate;
+      badges.push(`<span class="swarm-badge swarm-badge--health" data-health="${esc(hstate)}" data-af-tip="${esc(hwhy)}">${esc(hword)}</span>`);
       const act = swarm.activity.get(key);
       if (act && act.head != null) {
         // v1.5: the served head — positions ever minted in the room
@@ -446,6 +507,31 @@ SWARM_JS = r"""
       const rootHeld = !!(swarm.root && swarm.holds.get(swarm.root));
       const heldBadge = $("swarm-root-held");
       if (heldBadge) heldBadge.classList.toggle("hidden", !rootHeld);
+      // The weather (v1.6): a null situation is an UNKNOWN sky (the feed has
+      // not evaluated yet), never rendered as clear. A non-clear sky whose
+      // reasons list is empty is a contract violation said out loud —
+      // office's countersign rule, adopted here too.
+      const sit = swarm.situation;
+      const weather = sit && sit.weather ? String(sit.weather) : "unknown";
+      const wEl = $("swarm-weather");
+      if (wEl) {
+        wEl.dataset.weather = weather;
+        wEl.textContent = `weather: ${weather === "unknown" ? "—" : weather}`;
+      }
+      const wrEl = $("swarm-weather-reasons");
+      if (wrEl) {
+        let why = "";
+        if (sit && weather !== "clear" && weather !== "unknown") {
+          const rs = Array.isArray(sit.reasons) ? sit.reasons : [];
+          why = rs.length
+            ? rs.map((r) => `${String((r && r.code) || "?")}${r && r.detail ? " — " + String(r.detail) : ""}`).join(" · ")
+            : `the sky is ${weather} but the feed served an empty reasons list — a contract violation worth reporting`;
+        }
+        wrEl.textContent = why;
+        wrEl.classList.toggle("hidden", !why);
+      }
+      const tzEl = $("swarm-tz");
+      if (tzEl) tzEl.textContent = `tz ${swarm.timezone || "—"}`;
       // The ladder: children keyed by parent; tops are rungs whose parent is
       // absent from the tree (parentless, or the parent never projected).
       const childrenOf = new Map();

@@ -17,7 +17,12 @@ archived rungs render degraded while their children stay live; per-room mail
 activity as the room's served head (positions ever minted — contract v1.5 —
 with the since-connect weight in the tooltip; a coalesced weight alone when
 no baseline is known yet); a rung's architect seat named on its row when one
-is seated; live runs beside the tree. It draws from
+is seated; each rung's health window (contract v1.6 — blue ok, green
+working, orange/red attention with its reasons in the tooltip, and a
+distinct dashed *unknown* when no health row is served, never dressed as
+ok); the city's weather in the head strip with its reasons enumerated when
+the sky is not clear, beside the gateway's timezone (a dash when the feed
+serves null); live runs beside the tree. It draws from
 `GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
 rules — both resync shapes re-read the snapshot — and the stream follows the
 tab: leaving Swarm closes it (the view says "Paused", it never pretends to be

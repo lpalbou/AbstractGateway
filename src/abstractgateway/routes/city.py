@@ -3,9 +3,9 @@
     GET /api/gateway/city/snapshot            the present, seq-stamped (JSON)
     GET /api/gateway/city/feed?from=<seq>     the changes, as SSE
 
-Contract: the design room's v1.3 + the producer-assertion addendum. Frames
-carry the envelope `{seq, ts, kind, key, op, payload}` with `id: <seq>` and
-`event: <kind>`; the six kinds are tree, seat, presence, power, run, delivery
+Contract: docs/city-feed.md (v1.6). Frames carry the envelope
+`{seq, ts, kind, key, op, payload}` with `id: <seq>` and `event: <kind>`;
+the kinds are tree, seat, presence, power, run, delivery, health, situation
 (plus the typed `resync`). Cursor precedence is the contract's, NOT
 `me_events`': a `Last-Event-ID` header (the browser's auto-reconnect, always
 the later cursor) WINS over `?from`; neither names a cursor → the live tail.

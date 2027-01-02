@@ -147,7 +147,7 @@ console.log(JSON.stringify(swSeatsIn("ops")));
 
 
 def test_the_feed_reducers_apply_the_contracts_table() -> None:
-    """The six reducers, DRIVEN through the shipped swApplyFrame (the one
+    """Every reducer, DRIVEN through the shipped swApplyFrame (the one
     envelope lane): a tree tombstone archives IN PLACE so children stay live
     and power keeps composing through the archived ancestor (the no-cascade
     rule); reopen rides the same key; a power tombstone is the resume; seat/
@@ -160,11 +160,13 @@ def test_the_feed_reducers_apply_the_contracts_table() -> None:
         for name in [
             "swApplyFrame", "swApplyTree", "swApplyPower", "swApplySeat",
             "swApplyPresence", "swApplyRun", "swApplyDelivery", "swHeldBy",
+            "swApplyHealth", "swApplySituation",
         ]
     )
     js = (
         "const swarm = { seq: 10, root: null, tree: new Map(), holds: new Map(),"
-        " seats: new Map(), presence: new Map(), runs: new Map(), activity: new Map() };\n"
+        " seats: new Map(), presence: new Map(), runs: new Map(), activity: new Map(),"
+        " health: new Map(), situation: null, timezone: null };\n"
         "let resyncs = 0; const swResync = () => { resyncs += 1; };\n"
         + fns
         + r"""
@@ -210,11 +212,24 @@ const unseated = (swarm.tree.get("ops") || {}).architect;
 f(28, "delivery", "ops", "update", { id: "w", coalesced: 1, head: 5 });
 const after28 = swarm.activity.get("ops") || {};
 const backwards = { resyncs, head: after28.head, count: after28.count };
+// v1.6: health rows land keyed; a tombstone means the key LEFT the lane
+// (unknown from then on, never ok); the situation replaces whole.
+f(29, "health", "ops", "add", { scope: "rung", state: "attention_required",
+  reasons: [{ code: "feed:orphaned", detail: "parent 'hq' is not in the served tree" }] });
+const redRow = swarm.health.get("ops") || {};
+const red = { state: redRow.state, code: ((redRow.reasons || [])[0] || {}).code };
+f(30, "health", "ops", "tombstone", {});
+const unknownNotOk = !swarm.health.has("ops");
+f(31, "situation", "", "update", { weather: "cloudy",
+  reasons: [{ code: "feed:census_stale", detail: "3 consecutive hall census failures" }],
+  evaluated_at: 99.0 });
+const sky = { weather: (swarm.situation || {}).weather,
+  code: (((swarm.situation || {}).reasons || [])[0] || {}).code };
 const seqBefore = swarm.seq;
 f(12, "tree", "late", "add", { rung: "room", parent: null });  // an old frame
 const monotonic = swarm.seq === seqBefore;
 const lateSkipped = !swarm.tree.has("late");  // the guard GUARDS: old frames never mutate
-console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, reconciled, seated, unseated, backwards, monotonic, lateSkipped }));
+console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, reconciled, seated, unseated, backwards, red, unknownNotOk, sky, monotonic, lateSkipped }));
 """
     )
     result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
@@ -232,6 +247,11 @@ console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight
     assert out["seated"] == "architect-seat"
     assert out["unseated"] is None
     assert out["backwards"] == {"resyncs": 1, "head": 9, "count": 6}
+    # v1.6: the red row lands with its registry code; its tombstone leaves
+    # UNKNOWN (no row), never ok; the situation carries the weather + codes.
+    assert out["red"] == {"state": "attention_required", "code": "feed:orphaned"}
+    assert out["unknownNotOk"] is True
+    assert out["sky"] == {"weather": "cloudy", "code": "feed:census_stale"}
     assert out["monotonic"] is True
     assert out["lateSkipped"] is True
 
@@ -255,6 +275,11 @@ def test_a_dead_stream_never_wears_a_live_label() -> None:
     # v1.5: the snapshot loop seeds the activity baselines — without this
     # the heads only exist after the first live marker.
     assert "snap.activity" in html
+    # v1.6: the snapshot seeds the health lane, the situation and the zone,
+    # and the stream subscribes to both new kinds — without the
+    # subscription every window would silently freeze on the snapshot.
+    assert "snap.health" in html and "snap.situation" in html and "snap.timezone" in html
+    assert 'on("health"); on("situation");' in html
 
 
 def test_the_standup_plan_is_exactly_the_hand_procedures_sequence() -> None:
@@ -392,7 +417,7 @@ def test_every_rendered_string_rides_esc() -> None:
     )
     js = (
         _shipped_esc(html)
-        + "const swarm = { root: null, tree: new Map(), holds: new Map(), seats: new Map(), presence: new Map(), runs: new Map(), activity: new Map() };\n"
+        + "const swarm = { root: null, tree: new Map(), holds: new Map(), seats: new Map(), presence: new Map(), runs: new Map(), activity: new Map(), health: new Map() };\n"
         + fns
         + r"""
 const evil = '<img src=x onerror=alert(1)>';
@@ -401,6 +426,8 @@ swarm.holds.set(evil, { by: evil, reason: evil });
 swarm.seats.set(evil, [{ room: evil, role: evil }]);
 swarm.presence.set(evil, { state: evil });
 swarm.activity.set(evil, { head: 7, count: 3, at: 1 });
+// v1.6: health reason codes and details are hall/gateway-derived strings too.
+swarm.health.set(evil, { scope: "rung", state: evil, reasons: [{ code: evil, detail: evil }] });
 const out = swRungHtml(evil, new Map());
 console.log(JSON.stringify({ raw: out.includes(evil), escaped: out.includes("&lt;img") }));
 """

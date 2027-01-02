@@ -1195,6 +1195,45 @@ def main(argv: list[str] | None = None) -> None:
         "AGORA_API_KEY__<ALIAS> credential stays in the environment. "
         "Only meaningful together with --city-hub-agent or --city-lead-agent.",
     )
+    # The city health model's thresholds (contract v1.6) — one flag family,
+    # every default documented on the contract page (docs/city-feed.md).
+    # All only meaningful together with --city-hub-agent.
+    serve.add_argument(
+        "--city-health-pool-queue", type=int, default=8, metavar="N",
+        help="City weather: a worker-pool queue deeper than N is starving (pools:starved, "
+        "storm) once sustained --city-health-pool-starved-s seconds. Default: 8.",
+    )
+    serve.add_argument(
+        "--city-health-pool-starved-s", type=float, default=60.0, metavar="SECONDS",
+        help="City weather: how long a pool queue must stay past --city-health-pool-queue "
+        "before pools:starved storms. Default: 60.",
+    )
+    serve.add_argument(
+        "--city-health-run-window-s", type=float, default=600.0, metavar="SECONDS",
+        help="City weather: the trailing window for runs:failures (>=1 failed run is "
+        "cloudy). Default: 600.",
+    )
+    serve.add_argument(
+        "--city-health-run-burst", type=int, default=5, metavar="N",
+        help="City weather: N failed runs inside the window escalate runs:failures to "
+        "storm. Default: 5.",
+    )
+    serve.add_argument(
+        "--city-health-storm-cloudy-count", type=int, default=3, metavar="N",
+        help="City weather: N distinct cloudy inputs live at once storm even without a "
+        "hard input. Default: 3.",
+    )
+    serve.add_argument(
+        "--city-health-activity-fresh-s", type=float, default=600.0, metavar="SECONDS",
+        help="Rung health: a rung whose mail advanced within this window reads `working` "
+        "(activity:fresh, from the v1.5 at clocks). Default: 600.",
+    )
+    serve.add_argument(
+        "--city-health-census-stale-fails", type=int, default=3, metavar="N",
+        help="Rung health: N consecutive hall census failures make the census stale — "
+        "every hall-derived rung drops to unknown (absence is unknown, never ok) and "
+        "feed:census_stale rides the weather. Default: 3.",
+    )
     serve.add_argument(
         "--city-lead-agent",
         default=None,
@@ -1614,11 +1653,22 @@ def main(argv: list[str] | None = None) -> None:
             # module state before the service builds (the --flows-dir precedent).
             from . import city_feed_live
 
+            from .city_health import CityHealthConfig
+
             city_feed_live.configure(
                 args.city_hub_agent,
                 poll_s=float(args.city_feed_poll_s),
                 hub_url=getattr(args, "city_hub_url", None),
                 presence_heartbeat_s=float(getattr(args, "city_feed_presence_heartbeat_s", 60.0)),
+                health=CityHealthConfig(
+                    pool_queue=int(getattr(args, "city_health_pool_queue", 8)),
+                    pool_starved_s=float(getattr(args, "city_health_pool_starved_s", 60.0)),
+                    run_window_s=float(getattr(args, "city_health_run_window_s", 600.0)),
+                    run_burst=int(getattr(args, "city_health_run_burst", 5)),
+                    storm_cloudy_count=int(getattr(args, "city_health_storm_cloudy_count", 3)),
+                    activity_fresh_s=float(getattr(args, "city_health_activity_fresh_s", 600.0)),
+                    census_stale_fails=int(getattr(args, "city_health_census_stale_fails", 3)),
+                ),
             )
 
     if args.cmd == "serve" and getattr(args, "city_lead_agent", None):

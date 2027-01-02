@@ -847,3 +847,168 @@ def test_the_architect_rides_the_tree_row_and_a_seating_is_one_update(
     projection.apply_directory([_rung("hq", rung="building")])
     (unseated,) = _events(journal, after=mark)
     assert unseated["payload"]["architect"] is None
+
+
+# ----------------------------------------------- v1.6: the health model
+
+
+def test_absence_is_unknown_a_stale_census_empties_the_health_lane(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """The card's §0 law as a delete-the-rule red: `ok` is a ROW that says
+    so, and a census the feed cannot read DROPS every hall-derived rung from
+    the lane (tombstone → unknown). A lane that lingered would dress
+    blindness as ok."""
+    projection.apply_directory([_rung("hq", rung="building"), _rung("ops", parent="hq")])
+    assert projection.apply_health_pass(census_fresh=True, now=1000.0) == 2
+    assert projection.snapshot()["health"] == [
+        {"key": "hq", "scope": "rung", "state": "ok", "reasons": []},
+        {"key": "ops", "scope": "rung", "state": "ok", "reasons": []},
+    ]
+    # Unchanged state journals nothing on the next pass (the diff law).
+    mark = journal.head()
+    assert projection.apply_health_pass(census_fresh=True, now=1005.0) == 0
+    assert journal.head() == mark
+    # The census goes stale: the lane EMPTIES, each key tombstoned.
+    assert projection.apply_health_pass(census_fresh=False, now=1010.0) == 2
+    tombs = [e for e in _events(journal, after=mark) if e["kind"] == "health"]
+    assert sorted(t["key"] for t in tombs) == ["hq", "ops"]
+    assert all(t["op"] == "tombstone" for t in tombs)
+    assert projection.snapshot()["health"] == []
+
+
+def test_feed_orphaned_is_phase_1_rung_red_and_clears_by_update(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Framework's countersign amendment (the problems-lane registry's one
+    class): archive a parent and its still-served child goes
+    attention_required with feed:orphaned — the wire saying what office's
+    city view used to derive client-side. The parent's return clears the
+    row by UPDATE on the same key; a parentless top-level rung is never an
+    orphan."""
+    projection.apply_directory([_rung("hq", rung="building"), _rung("ops", parent="hq")])
+    projection.apply_health_pass(census_fresh=True, now=1000.0)
+    # The parent archives; archive never cascades, ops stays served.
+    projection.apply_directory([
+        {"key": "hq", "rung": "building", "parent": None, "path": ["hq"], "archived": True},
+        _rung("ops", parent="hq"),
+    ])
+    mark = journal.head()
+    projection.apply_health_pass(census_fresh=True, now=1005.0)
+    events = [e for e in _events(journal, after=mark) if e["kind"] == "health"]
+    # ops turns red; hq LEFT the lane with its rung (tombstone → unknown).
+    assert {(e["key"], e["op"]) for e in events} == {("ops", "update"), ("hq", "tombstone")}
+    (ops,) = [e for e in events if e["key"] == "ops"]
+    assert ops["payload"]["state"] == "attention_required"
+    assert ops["payload"]["reasons"] == [
+        {"code": "feed:orphaned", "detail": "parent 'hq' is not in the served tree"}
+    ]
+    # The parent returns: the orphan clears by UPDATE; hq re-enters the lane.
+    projection.apply_directory([_rung("hq", rung="building"), _rung("ops", parent="hq")])
+    mark = journal.head()
+    projection.apply_health_pass(census_fresh=True, now=1010.0)
+    events = [e for e in _events(journal, after=mark) if e["kind"] == "health"]
+    assert {(e["key"], e["op"]) for e in events} == {("ops", "update"), ("hq", "add")}
+    (ops,) = [e for e in events if e["key"] == "ops"]
+    assert ops["payload"] == {"scope": "rung", "state": "ok", "reasons": []}
+
+
+def test_working_rides_the_activity_clocks_and_details_never_journal(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """`working` keys off the v1.5 `at` clocks (one clock, no skew), and the
+    wire journals on (state, reason-code-set) change ONLY: the aging
+    `mail Ns ago` detail refreshes in the snapshot without an event — the
+    cadence law that ended the presence machine-gun, applied to health."""
+    projection.apply_directory([_rung("ops")])
+    projection.apply_activity({"ops": {"head": 4, "at": 990.0}})
+    projection.apply_health_pass(census_fresh=True, now=1000.0, activity_fresh_s=60.0)
+    assert projection.snapshot()["health"] == [{
+        "key": "ops", "scope": "rung", "state": "working",
+        "reasons": [{"code": "activity:fresh", "detail": "mail 10s ago"}],
+    }]
+    mark = journal.head()
+    projection.apply_health_pass(census_fresh=True, now=1030.0, activity_fresh_s=60.0)
+    assert journal.head() == mark  # same state, same code: a silent wire…
+    assert projection.snapshot()["health"][0]["reasons"][0]["detail"] == "mail 40s ago"
+    # The clock ages past the window: the state flips and THAT journals.
+    projection.apply_health_pass(census_fresh=True, now=1100.0, activity_fresh_s=60.0)
+    (flip,) = [e for e in _events(journal, after=mark) if e["kind"] == "health"]
+    assert flip["op"] == "update" and flip["payload"]["state"] == "ok"
+
+
+def test_the_situation_starts_unknown_and_journals_on_weather_or_code_change_only(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """An unevaluated sky is UNKNOWN: the snapshot serves situation null,
+    never a fabricated `clear`. Once evaluated, the wire journals on
+    (weather, reason-code-set) change only, the snapshot always carries the
+    fresh evaluated_at and details, and the situation is never tombstoned."""
+    assert projection.snapshot()["situation"] is None
+    assert projection.apply_situation({"weather": "clear", "reasons": [], "evaluated_at": 1.0}) > 0
+    mark = journal.head()
+    assert projection.apply_situation({"weather": "clear", "reasons": [], "evaluated_at": 6.0}) == 0
+    assert journal.head() == mark
+    assert projection.snapshot()["situation"]["evaluated_at"] == 6.0
+    reasons = [{"code": "runs:failures", "detail": "1 failed run(s) in 600s"}]
+    assert projection.apply_situation({"weather": "cloudy", "reasons": reasons, "evaluated_at": 11.0}) > 0
+    mark = journal.head()
+    worse = [{"code": "runs:failures", "detail": "2 failed run(s) in 600s"}]
+    assert projection.apply_situation({"weather": "cloudy", "reasons": worse, "evaluated_at": 16.0}) == 0
+    assert journal.head() == mark
+    assert projection.snapshot()["situation"]["reasons"] == worse  # fresh detail, silent wire
+    sits = [e for e in _events(journal) if e["kind"] == "situation"]
+    assert [e["op"] for e in sits] == ["add", "update"]
+    assert all(e["key"] == "" for e in sits)
+
+
+def test_v16_state_rebuilds_from_the_journal_and_a_restart_journals_nothing(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """The projection stays a fold of its own journal: health rows and the
+    situation rebuild on replay, and the rebuilt marks mean a restart's
+    first unchanged pass re-journals NOTHING (the presence restart rule)."""
+    projection.apply_directory([_rung("hq", rung="building"), _rung("ops", parent="hq")])
+    projection.apply_activity({"ops": {"head": 4, "at": 990.0}})
+    projection.apply_health_pass(census_fresh=True, now=1000.0, activity_fresh_s=60.0)
+    projection.apply_situation(
+        {"weather": "cloudy", "reasons": [{"code": "feed:census_stale", "detail": "x"}], "evaluated_at": 1000.0}
+    )
+    before = projection.snapshot()
+
+    reborn = CityProjection(journal)
+    snap = reborn.snapshot()
+    assert snap["health"] == before["health"]
+    assert snap["situation"]["weather"] == "cloudy"
+    mark = journal.head()
+    # The worker's real restart order: activity baselines re-record BEFORE
+    # the health pass (a never-journaled baseline does not replay — v1.5's
+    # "the first pass re-records every baseline" rule is what feeds this).
+    reborn.apply_activity({"ops": {"head": 4, "at": 990.0}})
+    assert reborn.apply_health_pass(census_fresh=True, now=1000.0, activity_fresh_s=60.0) == 0
+    assert reborn.apply_situation(
+        {"weather": "cloudy", "reasons": [{"code": "feed:census_stale", "detail": "y"}], "evaluated_at": 1005.0}
+    ) == 0
+    assert journal.head() == mark
+
+
+def test_run_failures_count_in_the_window_and_census_outcomes_are_recorded(
+    projection: CityProjection,
+) -> None:
+    """The weather's runs:failures input counts journaled FAILURE tombstones
+    only — a re-reported terminal never double-counts, a cancel is not a
+    failure — and the census outcome is recorded, not just logged (what
+    makes the unknown law enforceable)."""
+    projection.apply_run("r1", "running", None)
+    projection.apply_run("r1", "failed", None, at=100.0)
+    projection.apply_run("r1", "failed", None, at=101.0)  # re-reported terminal
+    projection.apply_run("r2", "running", None)
+    projection.apply_run("r2", "cancelled", None, at=102.0)
+    assert projection.run_failures_in(600.0, now=110.0) == 1
+    assert projection.run_failures_in(600.0, now=800.0) == 0  # out the window
+    assert projection.census_at is None and projection.census_failures == 0
+    projection.note_census(False)
+    projection.note_census(False)
+    assert projection.census_failures == 2
+    projection.note_census(True, at=50.0)
+    assert projection.census_failures == 0 and projection.census_at == 50.0

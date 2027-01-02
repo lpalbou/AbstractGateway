@@ -442,3 +442,69 @@ def test_a_refused_boot_leaves_no_half_dead_singleton(tmp_path: Path, monkeypatc
     finally:
         live.stop_city_feed_worker()
         live._config = before
+
+
+# ------------------------------------------------- v1.6: the health model
+
+
+def test_the_worker_serves_health_situation_and_recorded_census_freshness(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.6 end to end at the worker: a passing census serves ok rows and a
+    clear sky; a census that keeps failing is RECORDED (not just logged —
+    the pre-v1.6 hole), empties the health lane (absence = unknown, never
+    ok) and puts feed:census_stale on the weather. Delete the recording and
+    this goes red."""
+    from abstractgateway.city_health import CityHealthConfig
+
+    source = _ScriptedSource([_pass_data()])
+    worker = CityFeedWorker(
+        source=source, projection=projection,  # type: ignore[arg-type]
+        config=CityFeedLiveConfig(
+            agent_alias="t", poll_s=0.01, health=CityHealthConfig(census_stale_fails=3)
+        ),
+        facts_source=lambda: {},
+    )
+    worker._pass()
+    snap = projection.snapshot()
+    assert snap["health"] == [{"key": "hall/a", "scope": "rung", "state": "ok", "reasons": []}]
+    assert snap["situation"]["weather"] == "clear"
+    assert projection.census_at is not None and projection.census_failures == 0
+
+    class _Dead:
+        def read(self):
+            raise RuntimeError("hub gone")
+
+    worker.source = _Dead()  # type: ignore[assignment]
+    for _ in range(3):
+        try:
+            worker._pass()
+        except RuntimeError:
+            worker._health_pass()  # exactly what the loop's catch does
+    assert projection.census_failures == 3
+    snap = projection.snapshot()
+    assert snap["health"] == []  # every hall-derived rung left the lane
+    assert snap["situation"]["weather"] == "cloudy"
+    assert [r["code"] for r in snap["situation"]["reasons"]] == ["feed:census_stale"]
+
+
+def test_configure_plumbs_the_health_thresholds_and_the_builder_sets_the_zone(tmp_path: Path) -> None:
+    import abstractgateway.city_feed_live as live
+    from abstractgateway.city_health import CityHealthConfig, gateway_timezone
+
+    before = live._config
+    try:
+        configure("feed", health=CityHealthConfig(pool_queue=2, census_stale_fails=7))
+        cfg = configured()
+        assert cfg is not None
+        assert (cfg.health.pool_queue, cfg.health.census_stale_fails) == (2, 7)
+        assert cfg.health.pool_starved_s == 60.0  # untouched defaults hold
+        worker = live.build_city_feed_worker(tmp_path)
+        assert worker is not None
+        # The zone is read at build (null when the platform hides it — the
+        # projection's default — never a guess) and the evaluator runs on
+        # the configured thresholds, not a second copy.
+        assert worker.projection.timezone == gateway_timezone()
+        assert worker._evaluator.config is cfg.health
+    finally:
+        live._config = before

@@ -23386,9 +23386,12 @@ yours only: another account's mailbox or connection answers 404. Reference: [api
 
 # The city feed
 
-**Contract version: 1.5** (1.5 adds the per-room activity baselines —
-`snapshot.activity` and `head`/`at` on delivery markers — the `architect`
-field on tree rows, and the presence cadence rule with its served window
+**Contract version: 1.6** (1.6 adds the health model: the per-rung `health`
+lane and the city-wide `situation` — weather with enumerable reasons — plus
+`snapshot.timezone`, as two new event kinds and three snapshot sections.
+1.5 added the per-room activity baselines — `snapshot.activity` and
+`head`/`at` on delivery markers — the `architect` field on tree rows, and
+the presence cadence rule with its served window
 `snapshot.presence_heartbeat_s`. 1.4 added `snapshot.root` — the designated
 root's key — and the rule that a root change rides as a journaled `resync`).
 This page is the
@@ -23427,7 +23430,11 @@ describes:
   "presence": [{"key": "agent-id", "state": "idle", "updated_at": 0.0}],
   "runs":     [{"key": "run-id", "state": "running", "room": null}],
   "activity": [{"key": "room/x", "head": 7, "at": 1798890000.5}],
-  "presence_heartbeat_s": 60.0
+  "presence_heartbeat_s": 60.0,
+  "health":   [{"key": "room/x", "scope": "rung", "state": "working",
+                "reasons": [{"code": "activity:fresh", "detail": "mail 41s ago"}]}],
+  "situation": {"weather": "clear", "reasons": [], "evaluated_at": 1798890042.0},
+  "timezone": "Europe/Paris"
 }
 ```
 
@@ -23453,6 +23460,8 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
 | `presence` | the agent id | `state` (`idle`/`working`/`active`/`offline`), `updated_at` | no longer visible |
 | `run` | the run id | `state`, `room` | the run reached a terminal state |
 | `delivery` | the room | `id` (opaque), `coalesced`, `head` + `at` (v1.5) | — (markers are never tombstoned) |
+| `health` | the rung/seat key (v1.6) | `scope` (`rung`), `state`, `reasons` | the key left the health lane → **unknown, not ok** |
+| `situation` | `""` — one city (v1.6) | `weather`, `reasons`, `evaluated_at` | — (the situation is never tombstoned) |
 | `resync` | — | see below | — |
 
 ## The rules consumers rely on
@@ -23504,6 +23513,52 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   "no architect seated yet", never derived from members, roles, the
   delegate field or charter prose. A seating or unseating reaches consumers
   as ONE ordinary `tree` update on the same key.
+- **Unknown is served as unknown (v1.6).** A key ABSENT from the health lane
+  is unknown — render unknown as its own visual, distinct from every health
+  state; a missing row must never read as `ok`. The matching half: **`ok` is
+  a claim about named, wired inputs, never the absence of news** — a rung
+  reads `ok` only because a row says so, and the row's `reasons` (always
+  present, possibly empty for `ok`) say why any other state holds, in
+  source-namespaced codes (`pools:*`, `slots:*`, `runs:*`, `feed:*`,
+  `host:*`, `activity:*`; `hub:*` is reserved for the hub's attention
+  signals). When the feed's own hall census goes stale, every hall-derived
+  rung LEAVES the lane (tombstone → unknown): the feed says it cannot see
+  rather than guessing.
+- **Rung health states (v1.6).** `ok` (blue), `working` (green — the rung's
+  mail advanced within the activity window, keyed off the same v1.5 `at`
+  clocks the activity lane serves), `attention_optional` (orange),
+  `attention_required` (red). `held` (power) and archived (tree) are
+  SEPARATE axes: a held room is dark *and* has a health state. Per-rung red
+  comes from the **problems registry**: one `feed:*` code per problem
+  class, each with a fixed severity. The registry currently holds one
+  class — `feed:orphaned` (`attention_required`): a served rung whose
+  naming parent is absent from the served tree (archive never cascades, so
+  tombstoning a parent leaves its children served and orphaned; a
+  parentless top-level rung is never an orphan). Adding a class later adds
+  one code + severity row here, not a redesign. Aggregation (tinting a
+  building by its worst child) is the consumer's presentation choice — the
+  feed serves per-key truth only, same split as power composition.
+- **The situation is the city's weather (v1.6).** `clear`, `cloudy` or
+  `storm`, thresholded from named gateway inputs — never worst-of-children
+  (one red room cannot storm the city). Its `reasons` enumerate the live
+  inputs, so "why is it raining" is answered by the payload itself. A
+  `snapshot.situation` of `null` means the feed has not evaluated yet — an
+  unknown sky, never a fabricated `clear`; a non-`clear` sky always carries
+  at least one reason. Storm inputs: a starved worker pool (sustained),
+  exhausted request slots, a failed model host, a stalled event-loop
+  watchdog, or a burst of failed runs; cloudy inputs (a failed run, a stale
+  hall census, a degraded runner, model-host restart churn, rehydration
+  errors) storm only in company (several distinct at once). Every
+  threshold is a `--city-health-*` flag (below).
+- **Health cadence (v1.6).** Health rows and the situation evaluate once per
+  census pass, and the wire journals ONLY when a state, weather or
+  reason-code set changes — volatile details (`"mail 41s ago"`, queue
+  depths) refresh in the snapshot without an event, the same law that keeps
+  presence quiet. The snapshot always serves the fresh `evaluated_at`.
+- **The timezone is the gateway host's IANA zone (v1.6)** —
+  `snapshot.timezone`, for day/night rendering. It is `null` when the
+  platform does not reveal a verifiable zone: null, never a guessed zone
+  (never the browser's).
 - **Presence cadence and the liveness rule (v1.5).** The producer journals
   a `presence` event when the agent's `state` changes, when the agent
   appears or disappears, and otherwise at most once per
@@ -23558,13 +23613,30 @@ identity:
 
 ```bash
 abstractgateway serve --city-hub-agent <alias> [--city-hub-url URL] [--city-feed-poll-s 5.0] \
-  [--city-feed-presence-heartbeat-s 60]
+  [--city-feed-presence-heartbeat-s 60] [--city-health-* …]
 ```
 
 `--city-feed-presence-heartbeat-s` is the presence cadence window (the rule
 above): it bounds how often an unchanged agent's heartbeat reaches the wire,
 which keeps a large city's feed quiet between real changes. `0` journals
 every bump. The live value is served as `snapshot.presence_heartbeat_s`.
+
+The health model's thresholds are the `--city-health-*` flag family (v1.6),
+each with a documented default:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--city-health-pool-queue` | 8 | a pool queue deeper than this is starving… |
+| `--city-health-pool-starved-s` | 60 | …once sustained this long (`pools:starved`, storm) |
+| `--city-health-run-window-s` | 600 | the trailing window for `runs:failures` |
+| `--city-health-run-burst` | 5 | failures at/past this inside the window storm |
+| `--city-health-storm-cloudy-count` | 3 | distinct cloudy inputs that storm together |
+| `--city-health-activity-fresh-s` | 600 | the `working` window on the activity clocks |
+| `--city-health-census-stale-fails` | 3 | consecutive census failures before hall-derived rungs drop to unknown |
+
+Run failures are counted from the live run tap from the moment the gateway
+starts (the run ledger stays the system of record): after a restart the
+trailing window starts empty.
 
 The alias is not a secret. The hub address is configuration, so it is a flag:
 `--city-hub-url` routes the feed's alias to its hub (every other alias keeps
@@ -23584,8 +23656,9 @@ lazily at the first door access, so runs already mid-flight before that
 moment do not appear).
 
 Evidence: `src/abstractgateway/city_feed.py`, `src/abstractgateway/routes/city.py`,
-`src/abstractgateway/city_feed_live.py`; the contract's gates are
-`tests/test_gateway_city_feed.py` and `tests/test_gateway_city_feed_live.py`.
+`src/abstractgateway/city_feed_live.py`, `src/abstractgateway/city_health.py`;
+the contract's gates are `tests/test_gateway_city_feed.py`,
+`tests/test_gateway_city_feed_live.py` and `tests/test_gateway_city_health.py`.
 
 ---
 
@@ -23610,7 +23683,12 @@ archived rungs render degraded while their children stay live; per-room mail
 activity as the room's served head (positions ever minted — contract v1.5 —
 with the since-connect weight in the tooltip; a coalesced weight alone when
 no baseline is known yet); a rung's architect seat named on its row when one
-is seated; live runs beside the tree. It draws from
+is seated; each rung's health window (contract v1.6 — blue ok, green
+working, orange/red attention with its reasons in the tooltip, and a
+distinct dashed *unknown* when no health row is served, never dressed as
+ok); the city's weather in the head strip with its reasons enumerated when
+the sky is not clear, beside the gateway's timezone (a dash when the feed
+serves null); live runs beside the tree. It draws from
 `GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
 rules — both resync shapes re-read the snapshot — and the stream follows the
 tab: leaving Swarm closes it (the view says "Paused", it never pretends to be
