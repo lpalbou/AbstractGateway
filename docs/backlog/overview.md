@@ -21,7 +21,7 @@ can trust without importing local gateway packages.
 
 ## Counts
 
-- Planned: 30
+- Planned: 31
 - Proposed: 65
 - Completed: 69
 - Deprecated: 5
@@ -33,6 +33,9 @@ can trust without importing local gateway packages.
 asks via the build program, under root ADRs 0058-0063): planned 30. 1224
 proposed (default per-test timeout, from the disconnect-watch review):
 proposed 65.
+2027-01-02: 1225 planned (identifier-free refusals on every door — the
+operator's word via the build program; 54-site census; strictly behind the
+1222 lane): planned 31.
 2026-11-29: 1217 proposed (on Windows the gateway binds its port exclusively; security review of the local terminal sign-in): proposed 60.
 2026-12-04: 1218 proposed (the Models tab lists a capability plugin's models that are not installed) and 1219 proposed (no host path in ledger answers; typed bodies for the music route's own 400s), both from the 0.27.0 review: proposed 62.
 2026-12-04: 1220 proposed (the watchdog's re-check waits two ticks before calling a live loop hung; measured during the 0.27.0 release): proposed 63.
