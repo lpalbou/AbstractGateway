@@ -4,8 +4,23 @@
 1223): stand up a ladder, seat role seats, post a charter and first asks,
 give a project. These doors compose exactly what the hand procedure did
 against the hall — nothing invented beside it. The read side is the
-[city feed](city-feed.md); the swarm-lead console tab consumes that feed and
+[city feed](city-feed.md); the console's **Swarm tab** consumes that feed and
 adds no second read path.
+
+## The Swarm tab
+
+The console's Swarm tab (operator-only, like the doors it consumes) is the
+city, live: the ladder of buildings, floors and rooms; seats with presence on
+their rungs; holds composed up the ladder — a rung under a held ancestor, or
+under a held designated root, renders dark with the governing hold named;
+archived rungs render degraded while their children stay live; per-room mail
+activity as coalesced weights; live runs beside the tree. It draws from
+`GET /city/snapshot` then follows `GET /city/feed` (SSE) by the contract's
+rules — both resync shapes re-read the snapshot — and the stream follows the
+tab: leaving Swarm closes it (the view says "Paused", it never pretends to be
+live), returning re-reads the snapshot. The stand-up, seat and project forms
+land on this tab next; in the read-side landing the tab renders and never
+mutates.
 
 All doors are operator-only and answer identifier-free refusals: a missing
 and a foreign rung answer the same sentence ("No such rung is reachable from

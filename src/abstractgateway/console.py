@@ -157,15 +157,16 @@ def _console_owned_sources() -> Tuple[str, str, str, str]:
     from .console_mailboxes import MAILBOXES_CSS, MAILBOXES_JS
     from .console_push import PUSH_DEVICES_CSS, PUSH_DEVICES_JS
     from .console_triggers import TRIGGERS_CSS, TRIGGERS_JS
+    from .console_swarm import SWARM_CSS, SWARM_HTML, SWARM_JS
     from .console_ui import CONSOLE_UI_CSS, CONSOLE_UI_JS
     from .console_workspaces import ACCOUNTS_CSS, WORKSPACES_CSS, WORKSPACES_JS
     from .console_resources import RESOURCES_HTML, RESOURCES_MODAL_HTML, RESOURCES_CSS, RESOURCES_JS
 
     return (
-        _strip_html_comments(_CONSOLE_HTML_TEMPLATE.replace("<!--__RESOURCES_DASHBOARD__-->", RESOURCES_HTML).replace("<!--__RESOURCES_MODAL__-->", RESOURCES_MODAL_HTML)),
+        _strip_html_comments(_CONSOLE_HTML_TEMPLATE.replace("<!--__RESOURCES_DASHBOARD__-->", RESOURCES_HTML).replace("<!--__RESOURCES_MODAL__-->", RESOURCES_MODAL_HTML).replace("<!--__SWARM_HTML__-->", SWARM_HTML)),
         _strip_css_comments(KIT_THEME_CSS),
-        _strip_css_comments(CONSOLE_UI_CSS + CATALOG_CSS + SKILLS_MCP_CSS + TRIGGERS_CSS + MAILBOXES_CSS + PUSH_DEVICES_CSS + ACCOUNTS_CSS + WORKSPACES_CSS + RESOURCES_CSS),
-        _strip_js_line_comments(CONSOLE_UI_JS + CATALOG_JS + SKILLS_MCP_JS + TRIGGERS_JS + MAILBOXES_JS + PUSH_DEVICES_JS + WORKSPACES_JS + RESOURCES_JS),
+        _strip_css_comments(CONSOLE_UI_CSS + CATALOG_CSS + SKILLS_MCP_CSS + TRIGGERS_CSS + MAILBOXES_CSS + PUSH_DEVICES_CSS + ACCOUNTS_CSS + WORKSPACES_CSS + RESOURCES_CSS + SWARM_CSS),
+        _strip_js_line_comments(CONSOLE_UI_JS + CATALOG_JS + SKILLS_MCP_JS + TRIGGERS_JS + MAILBOXES_JS + PUSH_DEVICES_JS + WORKSPACES_JS + RESOURCES_JS + SWARM_JS),
     )
 
 
@@ -2176,6 +2177,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	        <button id="tab-button-skills" class="tab-button shell_nav_item" type="button" title="Skills agents can load, and the MCP tool servers this gateway knows"><span class="shell_nav_icon" aria-hidden="true">✦</span><span class="shell_nav_label">Skills &amp; MCP</span></button>
 	        <button id="tab-button-runtimes" class="tab-button shell_nav_item" type="button" title="Each user's data plane: runs, flows, sessions and memory"><span class="shell_nav_icon" aria-hidden="true">◎</span><span class="shell_nav_label">Runtimes</span></button>
 	        <button id="tab-button-apps" class="tab-button shell_nav_item" type="button" title="Browser apps (Flow, Code, Observer...): install, start, open"><span class="shell_nav_icon" aria-hidden="true">▣</span><span class="shell_nav_label">Apps</span></button>
+	        <button id="tab-button-swarm" class="tab-button shell_nav_item hidden" type="button" title="The city, live: buildings, floors and rooms; seats, presence, holds and runs"><span class="shell_nav_icon" aria-hidden="true">⌂</span><span class="shell_nav_label">Swarm</span></button>
 	      </div>
 	      <div class="shell_nav_group af-nav-group" role="group" aria-labelledby="nav-group-models">
 	        <div id="nav-group-models" class="shell_nav_caption af-nav-group__caption">Models</div>
@@ -2871,6 +2873,9 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      </div>
 	      <div id="tab-network" class="tab-panel">
 	        <div id="network-root" class="core-console-root"></div>
+	      </div>
+	      <div id="tab-swarm" class="tab-panel">
+	        <!--__SWARM_HTML__-->
 	      </div>
 	      <div id="tab-openai" class="tab-panel">
 	        <div id="openai-root" class="core-console-root"></div>
@@ -4279,7 +4284,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    // door (users & entities), where they run, then setup (providers,
 	    // capability defaults), then validation (sandbox). A stale persisted
 	    // "entities" value folds into "users" below.
-	    const TABS = ["users", "runtimes", "workflows", "triggers", "skills", "providers", "openai", "defaults", "sandbox", "models", "catalog", "apps", "network"];
+	    const TABS = ["users", "runtimes", "workflows", "triggers", "skills", "providers", "openai", "defaults", "sandbox", "models", "catalog", "apps", "swarm", "network"];
 	    // Retired tab ids and their new homes: a persisted value or a `#<id>` link
 	    // still lands there (entities merged into users; DESIGN-v3 §7: the Engines
 	    // tab merged into Providers).
@@ -4499,6 +4504,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      models: ["Resources", "Host resources: loaded models, memory and GPU, session caches"],
 	      catalog: ["Models", "Browse, download and delete models that fit this machine"],
 	      apps: ["Apps", "Install and open the apps that work with this gateway"],
+	      swarm: ["Swarm", "The city, live: buildings, floors and rooms; seats, presence, holds and runs"],
 	      network: ["Network", "Who can reach this gateway, and at which addresses"],
 	    };
 	    const USERS_TITLE_NON_ADMIN = ["Your account", "Your account and the entities you created."];
@@ -4528,6 +4534,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	      if (next === "skills") openSkillsMcpPage();  // console_skills_mcp.py
 	      if (next === "triggers") openTriggersPage();  // console_triggers.py
 	      mcOnTabChange(next);  // the catalog's `#catalog?...` link follows the tab (console_catalog.py)
+	      swOnTabChange(next);  // the Swarm city view's feed follows the tab (console_swarm.py)
 	    }
 	    // ---- Workflows: the registered workflow registry ----
 	    // Server truth only: /bundles gives the served set AND the versions it
@@ -13375,6 +13382,10 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
       // would render EMPTY — hide the tab itself and fold a
       // restored runtimes selection back to the first tab.
       $("tab-button-runtimes").classList.toggle("hidden", !p.admin);
+      // Swarm: the city feed's doors are operator-only in v1 (docs/city-feed.md)
+      // — for everyone else the tab would render one refused snapshot.
+      $("tab-button-swarm").classList.toggle("hidden", !p.admin);
+      if (!p.admin && state.activeTab === "swarm") setActiveTab("users");
       // Workflows stays visible to everyone — listing, exporting, opening in
       // AbstractFlow and importing into "Mine" are user-level.
       // Import is offered to everyone (DESIGN-v3 §5.1): a user's import lands in their own
@@ -18030,6 +18041,7 @@ _CONSOLE_HTML_TEMPLATE = """<!doctype html>
 	    $("topbar-resources").onclick = openResourcesFromTopbar;
 	    $("tab-button-catalog").onclick = () => { setActiveTab("catalog"); openCoreTab("catalog"); };
 	    $("tab-button-apps").onclick = () => { setActiveTab("apps"); openCoreTab("apps"); };
+	    $("tab-button-swarm").onclick = () => setActiveTab("swarm");  // swOnTabChange opens the feed (console_swarm.py)
 	    $("tab-button-network").onclick = () => { setActiveTab("network"); openCoreTab("network"); };
 	    $("tab-button-openai").onclick = () => { setActiveTab("openai"); openCoreTab("openai"); };
 	    $("models-refresh").onclick = () => { loadHostState(); startHostStatePoll(); };
