@@ -420,6 +420,14 @@ def test_the_lead_doors_are_operator_only_and_refuse_identifier_free(
             assert r.json()["detail"] == "A rung with that key already stands."
             assert "secret-wire-id" not in r.text
 
+            # The charter door's 409 is the CAS refusal, not a name collision
+            # — its sentence names the race (reviewer delta, note 1).
+            r = client.post("/api/gateway/city/rungs/hq/charter", headers=admin,
+                            json={"purpose": "p", "charter": "c"})
+            assert r.status_code == 409
+            assert "changed underneath" in r.json()["detail"]
+            assert "secret-wire-id" not in r.text
+
             r = client.post("/api/gateway/city/rungs", headers=admin,
                             json={"key": "hq", "rung": "tower"})
             assert r.status_code == 400

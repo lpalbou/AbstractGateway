@@ -23629,6 +23629,9 @@ registration already standing (the hub answers a duplicate), resumes from the
 held key file, and finishes the invite and audit row. If the registration
 stands but **no** key file is held here, the door refuses with its own
 conflict sentence rather than adopt a seat whose key it does not hold.
+Re-minting a held seat into a **different** room is a re-seat: the new room's
+invite and audit row land and the key file's `room`/`invite_token` follow;
+the earlier room's invite and audit row stay as they were.
 
 ## The effort vocabulary
 

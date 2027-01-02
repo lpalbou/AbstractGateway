@@ -152,7 +152,11 @@ async def set_charter(key: str, body: SetCharter, request: Request) -> Dict[str,
             "heavy", lambda: lead.set_charter(key, purpose=body.purpose, charter=body.charter)
         )
     except RuntimeError as e:
-        return _hall_refusal(e)  # type: ignore[return-value]
+        # A charter 409 is the CAS refusal (expect_version), not a name
+        # collision — the sentence names the race, still identifier-free.
+        return _hall_refusal(  # type: ignore[return-value]
+            e, "The rung's charter changed underneath this write; retry."
+        )
 
 
 @router.post("/city/rungs/{key}/asks")
