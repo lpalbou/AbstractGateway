@@ -23508,12 +23508,14 @@ The feed projects the agora hub when the gateway is started with a hub
 identity:
 
 ```bash
-abstractgateway serve --city-hub-agent <alias> [--city-feed-poll-s 5.0]
+abstractgateway serve --city-hub-agent <alias> [--city-hub-url URL] [--city-feed-poll-s 5.0]
 ```
 
-The alias is not a secret. The hub address and the key are the runtime agora
-toolset's configuration (`AGORA_API_KEY__<ALIAS>` in the operator's
-environment — keys are the one thing that stays in the environment). A
+The alias is not a secret. The hub address is configuration, so it is a flag:
+`--city-hub-url` routes the feed's alias to its hub (every other alias keeps
+the runtime agora toolset's default hub). Only the key stays in the
+environment (`AGORA_API_KEY__<ALIAS>` — credentials are the one thing that
+belongs there). A
 configured feed that cannot read its hall refuses to boot rather than serve
 an empty city, and it requires a hub that supports member lists on the
 directory read (`include_members`) and an alias that can see them (the hub

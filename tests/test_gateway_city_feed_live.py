@@ -288,6 +288,31 @@ def test_configure_clamps_a_busy_loop_interval() -> None:
         live._config = before
 
 
+def test_the_hub_url_flag_routes_the_alias_not_the_world(tmp_path: Path, monkeypatch) -> None:
+    """--city-hub-url reaches agora_tools as a PER-ALIAS route: the feed's
+    alias talks to its hub, every other alias keeps the toolset default
+    (bridge residents must not be silently retargeted)."""
+    import abstractgateway.city_feed_live as live
+    from abstractruntime.integrations.abstractcore.agora_tools import (
+        DEFAULT_AGORA_URL,
+        agora_base_url,
+        configure_agora_hub,
+    )
+
+    before = live._config
+    try:
+        configure("dev-city", hub_url="http://127.0.0.1:9999/")
+        cfg = configured()
+        assert cfg is not None and cfg.hub_url == "http://127.0.0.1:9999"
+        worker = live.build_city_feed_worker(tmp_path)
+        assert worker is not None
+        assert agora_base_url("dev-city") == "http://127.0.0.1:9999"
+        assert agora_base_url("some-resident") == DEFAULT_AGORA_URL
+    finally:
+        live._config = before
+        configure_agora_hub()  # reset the toolset's address table
+
+
 def test_configure_sets_what_the_worker_reads() -> None:
     import abstractgateway.city_feed_live as live
 
@@ -298,4 +323,53 @@ def test_configure_sets_what_the_worker_reads() -> None:
         assert cfg is not None
         assert (cfg.agent_alias, cfg.poll_s) == ("dev-city", 2.5)
     finally:
+        live._config = before
+
+
+def test_the_hall_worker_is_gateway_wide_and_keyed_on_the_root(tmp_path: Path, monkeypatch) -> None:
+    """start_city_feed_worker is the ONE owner (the dev-mount parasite gate):
+    unconfigured serves no worker, the singleton is idempotent, and a second
+    caller with a PLANE dir gets the root-keyed worker back — never a second
+    journal inside a user's plane."""
+    import abstractgateway.city_feed_live as live
+
+    rows = [_hub_row("hall/a")]
+    monkeypatch.setattr(live, "HallSource", lambda alias: _hall_source(rows, []))
+    before = live._config
+    try:
+        live._config = None
+        assert live.start_city_feed_worker(tmp_path / "root") is None  # no config, no feed
+        configure("test-city", poll_s=3600.0)
+        w1 = live.start_city_feed_worker(tmp_path / "root")
+        assert w1 is not None and w1._thread is not None and w1._thread.is_alive()
+        w2 = live.start_city_feed_worker(tmp_path / "plane" / "runtime")
+        assert w2 is w1
+        assert w2._thread is w1._thread  # idempotent start: one poll thread, ever
+        assert (tmp_path / "root" / "city" / "feed.sqlite3").exists()
+        assert not (tmp_path / "plane" / "runtime" / "city").exists()
+    finally:
+        live.stop_city_feed_worker()
+        live._config = before
+    assert live._worker is None  # stop resets the singleton
+
+
+def test_a_refused_boot_leaves_no_half_dead_singleton(tmp_path: Path, monkeypatch) -> None:
+    """A first hall read that fails raises (boot refusal) AND resets the
+    singleton: the next boot builds fresh instead of reusing a worker whose
+    first pass never ran."""
+    import abstractgateway.city_feed_live as live
+
+    class _DeafSource:
+        def read(self):
+            raise RuntimeError("hub unreachable")
+
+    monkeypatch.setattr(live, "HallSource", lambda alias: _DeafSource())
+    before = live._config
+    try:
+        configure("test-city", poll_s=3600.0)
+        with pytest.raises(RuntimeError, match="hub unreachable"):
+            live.start_city_feed_worker(tmp_path / "root")
+        assert live._worker is None
+    finally:
+        live.stop_city_feed_worker()
         live._config = before

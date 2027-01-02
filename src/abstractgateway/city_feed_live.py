@@ -45,6 +45,8 @@ __all__ = [
     "configure",
     "configured",
     "observe_run",
+    "start_city_feed_worker",
+    "stop_city_feed_worker",
 ]
 
 
@@ -52,6 +54,7 @@ __all__ = [
 class CityFeedLiveConfig:
     agent_alias: str
     poll_s: float = 5.0
+    hub_url: Optional[str] = None  # None = the toolset's default hub
     prune_every_passes: int = 720  # with poll_s=5: about once an hour
     prune_hot_window: int = 2000
 
@@ -59,15 +62,22 @@ class CityFeedLiveConfig:
 _config: Optional[CityFeedLiveConfig] = None
 
 
-def configure(agent_alias: str, *, poll_s: float = 5.0) -> None:
-    """Called by the CLI (`serve --city-hub-agent`), before the service builds."""
+def configure(agent_alias: str, *, poll_s: float = 5.0, hub_url: Optional[str] = None) -> None:
+    """Called by the CLI (`serve --city-hub-agent [--city-hub-url]`), before
+    the service builds. The hub ADDRESS is configuration and arrives here as
+    a parameter (the agora toolset's own rule — env carries only the
+    `AGORA_API_KEY*` credentials)."""
     global _config
     alias = str(agent_alias or "").strip()
     if not alias:
         raise ValueError("--city-hub-agent requires a non-empty agent alias")
     # Below half a second the interval is a hub-hammering busy loop, not a
     # poll; the clamp keeps a typo'd 0 from becoming one.
-    _config = CityFeedLiveConfig(agent_alias=alias, poll_s=max(0.5, float(poll_s)))
+    _config = CityFeedLiveConfig(
+        agent_alias=alias,
+        poll_s=max(0.5, float(poll_s)),
+        hub_url=(str(hub_url).strip().rstrip("/") or None) if hub_url else None,
+    )
 
 
 def configured() -> Optional[CityFeedLiveConfig]:
@@ -226,6 +236,8 @@ class CityFeedWorker:
                 logger.info("city feed pruned %s rows (floor %s)", pruned["pruned"], pruned["floor"])
 
     def start(self) -> None:
+        if self._thread is not None:
+            return  # already polling; a second start must not grow a twin thread
         self._pass(first=True)  # loud: a boot that cannot read its hall refuses
         self._thread = threading.Thread(target=self._loop, name="city-feed-hall", daemon=True)
         self._thread.start()
@@ -246,16 +258,62 @@ class CityFeedWorker:
 
 
 def build_city_feed_worker(data_dir: Path) -> Optional[CityFeedWorker]:
-    """The service's build hook: a worker when `--city-hub-agent` was given,
-    None otherwise (the doors still serve the gateway's own projection)."""
+    """A worker when `--city-hub-agent` was given, None otherwise (the doors
+    still serve the gateway's own projection)."""
     cfg = configured()
     if cfg is None:
         return None
+    if cfg.hub_url:
+        # Route THIS alias to its hub; every other alias (bridge residents)
+        # keeps the toolset default. REPLACE semantics makes this a
+        # SINGLE-OWNER call: nothing else in the serve process calls
+        # configure_agora_hub — a second caller must compose, not call.
+        from abstractruntime.integrations.abstractcore.agora_tools import configure_agora_hub
+
+        configure_agora_hub(alias_urls={cfg.agent_alias: cfg.hub_url})
     return CityFeedWorker(
         source=HallSource(cfg.agent_alias),
         projection=projection_for(Path(data_dir)),
         config=cfg,
     )
+
+
+# The hall worker is GATEWAY-WIDE, never per service (the backlog exec runner
+# and the entity mailbox workers set the precedent): in multi-user mode the
+# per-principal services are built lazily on first request, so anything a
+# service owned would never start at boot — and a worker built per principal
+# service would plant a parasitic journal inside each user's plane.
+_worker: Optional[CityFeedWorker] = None
+_worker_lock = threading.Lock()
+
+
+def start_city_feed_worker(root_data_dir: Path) -> Optional[CityFeedWorker]:
+    """One hall worker per process, keyed on the ROOT data dir — one city per
+    gateway. Idempotent. The first call runs the first hall read inline and
+    raises on a hub the feed cannot read: a boot refusal, never a quiet
+    empty city."""
+    global _worker
+    if configured() is None:
+        return None
+    with _worker_lock:
+        if _worker is None:
+            _worker = build_city_feed_worker(Path(root_data_dir))
+        if _worker is not None:
+            try:
+                _worker.start()
+            except Exception:
+                _worker = None  # a refused boot leaves no half-dead singleton behind
+                raise
+        return _worker
+
+
+def stop_city_feed_worker() -> None:
+    global _worker
+    with _worker_lock:
+        worker = _worker
+        _worker = None
+    if worker is not None:
+        worker.stop()
 
 
 def observe_run(run: Any) -> None:

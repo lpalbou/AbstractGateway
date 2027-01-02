@@ -57,9 +57,6 @@ class GatewayService:
     # only when this process has `--push-relay <URL>`; started beside the email worker.
     push_dispatcher: Optional[Any] = None
     agora_bridge: Optional[Any] = None
-    # The city feed's hall worker (backlog 1222): built only when the CLI
-    # configured `--city-hub-agent`; its first read refuses a bad boot loudly.
-    city_feed_worker: Optional[Any] = None
     entity_registry: Optional[Any] = None
     entity_chat_host: Optional[Any] = None
     entity_visit_host: Optional[Any] = None
@@ -1199,12 +1196,10 @@ def create_default_gateway_service(*, config: Optional[GatewayHostConfig] = None
         boot_warnings.append(f"#FALLBACK agora bridge disabled: {type(e).__name__}: {e}")
         agora_bridge = None
 
-    # The city feed's hall worker (backlog 1222): built only when the CLI
-    # configured `--city-hub-agent`. Its FIRST hall read runs at start() and
-    # a failure there is a boot refusal by design — no half-blind feed.
-    from .city_feed_live import build_city_feed_worker
-
-    city_feed_worker = build_city_feed_worker(cfg.data_dir)
+    # The city feed's hall worker (backlog 1222) is GATEWAY-WIDE, never built
+    # here: a per-service build would plant a journal inside every principal's
+    # plane and never start in multi-user mode (services are lazy there).
+    # start_gateway_runner owns it — see start_city_feed_worker.
 
     # Entity lifecycle (a2a 0004): the registry hosts entity homes under this
     # service's data dir; the routing installer claims the MEMORY_* seam +
@@ -1350,7 +1345,6 @@ def create_default_gateway_service(*, config: Optional[GatewayHostConfig] = None
         embeddings_client=embeddings_client,
         telegram_bridge=telegram_bridge,
         agora_bridge=agora_bridge,
-        city_feed_worker=city_feed_worker,
         entity_registry=entity_registry,
         entity_chat_host=entity_chat_host,
         entity_visit_host=entity_visit_host,
@@ -1982,6 +1976,16 @@ def start_gateway_runner() -> None:
     except Exception:  # noqa: BLE001 - the pause file is a courtesy, never a boot blocker
         logger.warning("host pause state could not be loaded", exc_info=True)
     _boot_checkpoint()
+    # The city feed's hall worker (1222) is GATEWAY-WIDE, started in BOTH
+    # modes (the backlog exec runner precedent: multi-user keeps services
+    # lazy, so a worker owned by a service never starts at boot). Keyed on
+    # the BASE data dir — one city per gateway. Its first hall read runs
+    # inline and raises: a configured feed that cannot read its hall is a
+    # boot refusal, not a quiet empty city.
+    from .city_feed_live import start_city_feed_worker
+
+    start_city_feed_worker(Path(GatewayHostConfig.from_env().data_dir))
+    _boot_checkpoint()
     if gateway_multi_user_enabled():
         # Per-principal services are created and started lazily on first
         # request; the BACKLOG EXEC RUNNER lives at the base data dir and is
@@ -2036,12 +2040,6 @@ def start_gateway_runner() -> None:
     _boot_checkpoint()
     if agora_bridge is not None:
         agora_bridge.start()
-    city_worker = getattr(svc, "city_feed_worker", None)
-    if city_worker is not None:
-        # start() runs the FIRST hall read inline and raises on a hub the
-        # feed cannot read — a configured feed that cannot see its hall is a
-        # boot refusal (1222), not a quiet empty city.
-        city_worker.start()
     _restore_kept_models_after_boot()
     _warm_start_reads_after_boot()
 
@@ -2231,6 +2229,13 @@ def stop_gateway_runner() -> None:
     except Exception:  # noqa: BLE001 - stop must always keep going
         logging.getLogger("abstractgateway.service").warning("entity email workers stop failed", exc_info=True)
     try:
+        # The city feed's hall worker (1222) is gateway-wide too.
+        from .city_feed_live import stop_city_feed_worker
+
+        stop_city_feed_worker()
+    except Exception:  # noqa: BLE001 - stop must always keep going
+        logging.getLogger("abstractgateway.service").warning("city feed hall worker stop failed", exc_info=True)
+    try:
         # Snapshot + clear the caches ATOMICALLY under the lock (adversary
         # P1-1): the old unlocked snapshot let an in-flight build land in the
         # cache AFTER the clear, surviving teardown. An in-flight build now
@@ -2311,9 +2316,6 @@ def _stop_gateway_service_instance(service: GatewayService) -> None:
         bridge3 = getattr(service, "agora_bridge", None)
         if bridge3 is not None:
             _stage("agora bridge stop", bridge3.stop)
-        city_worker = getattr(service, "city_feed_worker", None)
-        if city_worker is not None:
-            _stage("city feed hall worker stop", city_worker.stop)
         _stage("runner drain", service.runner.stop)
         # The conversations' local helpers (dev servers an agent started) outlive their turns, never
         # the gateway: they run in their own process groups, so they are stopped here.

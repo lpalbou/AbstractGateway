@@ -1176,6 +1176,15 @@ def main(argv: list[str] | None = None) -> None:
         "Only meaningful together with --city-hub-agent.",
     )
     serve.add_argument(
+        "--city-hub-url",
+        default=None,
+        metavar="URL",
+        help="The hall's hub address for the city feed's alias (default: the agora toolset's "
+        "default hub). An address is configuration, so it is a flag — only the "
+        "AGORA_API_KEY__<ALIAS> credential stays in the environment. "
+        "Only meaningful together with --city-hub-agent.",
+    )
+    serve.add_argument(
         "--backlog-root",
         default=None,
         metavar="PATH",
@@ -1584,7 +1593,11 @@ def main(argv: list[str] | None = None) -> None:
             # module state before the service builds (the --flows-dir precedent).
             from . import city_feed_live
 
-            city_feed_live.configure(args.city_hub_agent, poll_s=float(args.city_feed_poll_s))
+            city_feed_live.configure(
+                args.city_hub_agent,
+                poll_s=float(args.city_feed_poll_s),
+                hub_url=getattr(args, "city_hub_url", None),
+            )
 
     if args.cmd == "serve" and getattr(args, "tray", False) and getattr(args, "no_tray", False):
         parser.error("--tray and --no-tray contradict each other")

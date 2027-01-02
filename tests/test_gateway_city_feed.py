@@ -533,6 +533,21 @@ def test_the_city_doors_are_operator_only_and_the_snapshot_serves_the_present(
         assert [row["key"] for row in snap["tree"]] == ["hall/a"]
         assert [row["key"] for row in snap["holds"]] == ["hall/a"]
 
+        # ONE city per gateway: an admin ACCOUNT (whose own service lives in
+        # its user plane) sees the SAME city as the operator — the door keys
+        # on the root data dir, never the caller's plane (the dev-mount bug:
+        # every account got its own empty city).
+        r2 = client.post(
+            "/api/gateway/admin/users",
+            headers=admin,
+            json={"user_id": "mayor", "tenant_id": "default", "roles": ["admin"], "runtime_id": "mayor"},
+        )
+        assert r2.status_code == 200, r2.text
+        mayor = {"Authorization": f"Bearer {r2.json()['token']}"}
+        snap2 = client.get("/api/gateway/city/snapshot", headers=mayor)
+        assert snap2.status_code == 200, snap2.text
+        assert [row["key"] for row in snap2.json()["tree"]] == ["hall/a"]
+
 
 def _read_city_sse(port: int, headers: dict, *, want: int, path: str, timeout: float = 15.0) -> list:
     """Read `want` SSE frames (id?, event, data) then close. The socket

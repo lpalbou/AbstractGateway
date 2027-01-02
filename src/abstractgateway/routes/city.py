@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Query, Request
@@ -42,19 +43,21 @@ POLL_S = 1.0
 BATCH = 200
 
 
-def _city_sync() -> CityProjection:
-    from ..service import get_gateway_service
-
-    return projection_for(get_gateway_service().config.data_dir)
-
-
 async def _city(request: Request) -> CityProjection:
+    from ..service import get_gateway_service
     from .gateway import _require_admin_principal
 
     _require_admin_principal(request)
+    # The accessor runs ON the loop (it is loop-safe by design — the service
+    # cache test pins it; a worker thread loses the principal contextvar).
+    cfg = get_gateway_service().config
+    # ONE city per gateway: the projection keys on the ROOT data dir. In
+    # accounts mode a principal's service carries its own plane as data_dir —
+    # keying on that would hand every account a different, empty city.
+    root = Path(getattr(cfg, "root_data_dir", None) or cfg.data_dir)
     # Off the loop: the first call per data dir CONSTRUCTS the projection,
     # which replays the whole journal — never the event loop's work.
-    return await off_loop("light", _city_sync)
+    return await off_loop("light", projection_for, root)
 
 
 def city_resolve_start(

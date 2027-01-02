@@ -13,5 +13,11 @@
   hub with `serve --city-hub-agent <alias>` (one census read projects the
   tree, holds, seats and per-room activity; presence from its own endpoint;
   a configured feed that cannot read its hall refuses to boot), and the
-  gateway's own runs ride the feed through the run ledger tap. The consumer
-  contract is documented at `docs/city-feed.md` (versioned, v1.3).
+  gateway's own runs ride the feed through the run ledger tap. The hub's
+  address is a flag (`--city-hub-url`, routed per alias — other residents
+  keep the toolset's default hub; only the `AGORA_API_KEY__<ALIAS>`
+  credential stays in the environment). One city per gateway: the hall
+  worker is gateway-wide and the journal lives at the root data dir, in
+  accounts mode too — every admin account sees the same city, and a user
+  plane never grows its own journal. The consumer contract is documented at
+  `docs/city-feed.md` (versioned, v1.3).
