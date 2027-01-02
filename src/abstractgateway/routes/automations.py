@@ -1000,8 +1000,11 @@ def _schedule_preview(svc: Any, principal: Any, body: SchedulePreviewBody, now_i
         wait = adapter.prepare(binding, state=adapter.initial_state(binding["config"]), now=now_iso)
         if wait.get("kind") == "until":
             next_run_at = str(wait["until"])
-    fields = schedule_fields(binding, next_run_at, owner_zone)
+    # ONE clock for the whole preview: next_run_at above came from now_iso, so
+    # the sentences' year rule must read the same moment — a split clock made
+    # the sentence gain a year suffix the computation disagreed with.
     now_dt = datetime.datetime.fromisoformat(now_iso)
+    fields = schedule_fields(binding, next_run_at, owner_zone, now=now_dt)
     zone = fields["time_zone"]
     return {
         "trigger": {k: binding[k] for k in ("source_id", "source_version", "config")},

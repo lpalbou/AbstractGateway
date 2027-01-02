@@ -211,6 +211,11 @@ def test_automations_read_the_outbox_once_with_an_index(client: TestClient, monk
     from abstractgateway.service import get_gateway_service
 
     ids = _automations(12)
+    # The email worker's interval tick delivers queued notices (failing them
+    # here: no account is connected). This test asserts the PRE-delivery
+    # state, so delivery is frozen for its duration — the race was real: the
+    # worker could run between the listing read and the detail read.
+    monkeypatch.setattr(NotificationOutbox, "deliver", lambda self, *a, **kw: 0)
     outbox = NotificationOutbox(plane_for_service_config(get_gateway_service().config))
     outbox.enqueue("k1", "automation_result", "s", "t", subject_ref=f"automation:{ids[3]}")
     outbox.enqueue("k2", "automation_result", "s2", "t2", subject_ref=f"automation:{ids[3]}")
