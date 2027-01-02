@@ -327,6 +327,11 @@ app.include_router(session_passwords_router, prefix="/api")
 from .routes.me_events import router as me_events_router  # noqa: E402
 
 app.include_router(me_events_router, prefix="/api")
+# The city feed (backlog 1222): /gateway/city/snapshot (JSON) and
+# /gateway/city/feed (SSE), operator-only in v1; literal paths.
+from .routes.city import router as city_router  # noqa: E402
+
+app.include_router(city_router, prefix="/api")
 
 from .routes.session_reads import router as session_reads_router  # noqa: E402
 app.include_router(session_reads_router, prefix="/api")

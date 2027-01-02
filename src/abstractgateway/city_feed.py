@@ -1,0 +1,409 @@
+"""THE CITY FEED: one read-only stream of the city, a projection of the hall.
+
+Backlog 1222; contract: the design room's v1.3 (005500) + the producer
+assertion addendum (010500). The rules this module carries, each with a test
+that goes red if its line is deleted (tests/test_gateway_city_feed.py):
+
+- The feed is a PROJECTION — every event derives from a source row (hall
+  directory, hall holds, seats, presence, the gateway's own run ledger).
+  There is no second truth: the projection's own state rebuilds by replaying
+  its journal.
+- Keys are IDENTITY-STABLE (the rung's channel name). The ladder position
+  travels in the payload (`path`, `parent`); a move is ONE `tree` update on
+  the same key.
+- A tombstone tombs EXACTLY its rung. Archive never cascades; consumers
+  prune only rungs themselves tombstoned (v1.2 — ADR 0059's orphan text).
+- ARCHIVE NEVER EDITS POWER: projecting an archive emits one `tree`
+  tombstone and ZERO `power` events. A hold's only tombstone is `resumed`.
+- Power is ONE ENCODING PER FACT: tree rows carry the hold-free baseline,
+  `power` events carry hold rows; effective power is the CONSUMER's
+  composition (v1.3 §1).
+- Coalescing: the journal prunes intermediate states per (kind, key) but
+  never a key's LAST state; pruned `delivery` events fold their count into
+  the surviving row (`coalesced`). A resume older than the coalesce floor
+  gets the typed `resync`.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+__all__ = [
+    "CityFeedJournal",
+    "CityProjection",
+    "EVENT_KINDS",
+    "projection_for",
+]
+
+EVENT_KINDS = ("tree", "seat", "presence", "power", "run", "delivery", "resync")
+EVENT_OPS = ("add", "update", "tombstone")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    op TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_kind_key ON events(kind, key, seq);
+CREATE TABLE IF NOT EXISTS meta (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+
+
+class CityFeedJournal:
+    """The feed's durable record: feed-minted monotonic seq, replay-identical
+    within the coalesce floor. One journal per city."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._listeners: List[Callable[[], None]] = []
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        # House sqlite practice: readers and the committing writer must not
+        # exclude each other (an hours-lived SSE reader vs a prune commit).
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    # -- listeners (the SSE loop's wake flag; same idiom as UserEventStream)
+
+    def add_listener(self, fn: Callable[[], None]) -> Callable[[], None]:
+        with self._lock:
+            self._listeners.append(fn)
+
+        def _off() -> None:
+            with self._lock:
+                try:
+                    self._listeners.remove(fn)
+                except ValueError:
+                    pass
+
+        return _off
+
+    def _notify(self) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for fn in listeners:
+            try:
+                fn()
+            except Exception:
+                continue
+
+    # -- writes
+
+    def append(self, kind: str, key: str, op: str, payload: Mapping[str, Any]) -> int:
+        if kind not in EVENT_KINDS:
+            raise ValueError(f"unknown city feed kind {kind!r}")
+        if op not in EVENT_OPS:
+            # A typo'd op would journal silently and resurrect the key on
+            # replay (any non-tombstone op is a state-set there).
+            raise ValueError(f"unknown city feed op {op!r}")
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO events(ts, kind, key, op, payload) VALUES (?,?,?,?,?)",
+                    (_now_iso(), str(kind), str(key), str(op), json.dumps(dict(payload), ensure_ascii=False)),
+                )
+                seq = int(cur.lastrowid or 0)
+        self._notify()
+        return seq
+
+    # -- reads
+
+    def head(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(seq) AS head FROM events").fetchone()
+            return int(row["head"] or 0)
+
+    def coalesce_floor(self) -> int:
+        """The oldest seq from which a replay is contract-complete. A resume
+        BELOW the floor must get the typed `resync`."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE name='coalesce_floor'").fetchone()
+            return int(row["value"]) if row else 0
+
+    def read(self, *, after: int = 0, limit: int = 500) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT seq, ts, kind, key, op, payload FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+                (int(after), int(limit)),
+            ).fetchall()
+        out = []
+        for r in rows:
+            event = {"seq": int(r["seq"]), "ts": r["ts"], "kind": r["kind"], "key": r["key"], "op": r["op"]}
+            event["payload"] = json.loads(r["payload"])
+            out.append(event)
+        return out
+
+    # -- coalescing prune
+
+    def prune(self, *, hot_window: int = 2000) -> Dict[str, int]:
+        """Collapse history per (kind, key) outside the hot window: a key's
+        LAST row always survives; pruned `delivery` rows fold their count
+        into the survivor's `coalesced`. Raises the coalesce floor to the
+        highest pruned seq + 1 — resumes below it are told to re-snapshot."""
+        pruned = 0
+        with self._lock:
+            with self._connect() as conn:
+                head = int(conn.execute("SELECT MAX(seq) AS h FROM events").fetchone()["h"] or 0)
+                cutoff = head - int(hot_window)
+                if cutoff <= 0:
+                    return {"pruned": 0, "floor": self.coalesce_floor()}
+                victims = conn.execute(
+                    "SELECT e.seq, e.kind, e.key, e.op, e.payload FROM events e WHERE e.seq <= ? AND e.seq < ("
+                    "  SELECT MAX(seq) FROM events l WHERE l.kind = e.kind AND l.key = e.key)",
+                    (cutoff,),
+                ).fetchall()
+                if not victims:
+                    return {"pruned": 0, "floor": self.coalesce_floor()}
+                fold: Dict[tuple, int] = {}
+                for v in victims:
+                    if v["kind"] == "delivery":
+                        n = int(json.loads(v["payload"]).get("coalesced") or 1)
+                        fold[(v["kind"], v["key"])] = fold.get((v["kind"], v["key"]), 0) + n
+                highest = max(int(v["seq"]) for v in victims)
+                conn.executemany(
+                    "DELETE FROM events WHERE seq = ?", [(int(v["seq"]),) for v in victims]
+                )
+                pruned = len(victims)
+                for (kind, key), folded in fold.items():
+                    row = conn.execute(
+                        "SELECT seq, payload FROM events WHERE kind=? AND key=? ORDER BY seq DESC LIMIT 1",
+                        (kind, key),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    payload = json.loads(row["payload"])
+                    payload["coalesced"] = int(payload.get("coalesced") or 1) + folded
+                    conn.execute(
+                        "UPDATE events SET payload=? WHERE seq=?",
+                        (json.dumps(payload, ensure_ascii=False), int(row["seq"])),
+                    )
+                floor = max(self.coalesce_floor(), highest + 1)
+                conn.execute(
+                    "INSERT INTO meta(name, value) VALUES('coalesce_floor', ?) "
+                    "ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                    (str(floor),),
+                )
+        return {"pruned": pruned, "floor": floor}
+
+
+class CityProjection:
+    """Current city state + the diff engine. Sources push FULL reads (the
+    directory, the hold table, seats, presence) or single facts (runs,
+    deliveries); the projection emits exactly the difference as typed journal
+    events. State rebuilds from the journal, so the journal stays the one
+    durable truth the feed owns."""
+
+    def __init__(self, journal: CityFeedJournal) -> None:
+        self.journal = journal
+        self._lock = threading.Lock()
+        self.tree: Dict[str, Dict[str, Any]] = {}
+        self.seats: Dict[str, Dict[str, Any]] = {}
+        self.presence: Dict[str, Dict[str, Any]] = {}
+        self.holds: Dict[str, Dict[str, Any]] = {}
+        self.runs: Dict[str, Dict[str, Any]] = {}
+        self._replay()
+
+    # -- rebuild (the projection is a fold of its own journal)
+
+    def _replay(self) -> None:
+        after = 0
+        while True:
+            events = self.journal.read(after=after, limit=1000)
+            if not events:
+                break
+            for e in events:
+                after = e["seq"]
+                target = {
+                    "tree": self.tree, "seat": self.seats, "presence": self.presence,
+                    "power": self.holds, "run": self.runs,
+                }.get(e["kind"])
+                if target is None:
+                    continue
+                if e["op"] == "tombstone":
+                    target.pop(e["key"], None)
+                else:
+                    target[e["key"]] = dict(e["payload"])
+
+    # -- directory (tree): full-read diff; ARCHIVE NEVER EDITS POWER
+
+    def apply_directory(self, channels: List[Mapping[str, Any]]) -> int:
+        """`channels`: one row per VISIBLE rung: {key, rung, parent, path,
+        archived(bool), archived_by?, archived_at?}. A rung missing from the
+        read entirely (a private room's archive arrives as directory
+        disappearance — v1.2 §5) projects the same tombstone as an archived
+        row. Emits tree events ONLY: the producer assertion (010500) — no
+        power event is ever born here."""
+        emitted = 0
+        with self._lock:
+            seen: Dict[str, Mapping[str, Any]] = {str(ch["key"]): ch for ch in channels}
+            for key, ch in seen.items():
+                if bool(ch.get("archived")):
+                    if key in self.tree:
+                        payload = {
+                            "reason": "archived",
+                            "parent": self.tree[key].get("parent"),
+                            "by": ch.get("archived_by"),
+                            "at": ch.get("archived_at"),
+                        }
+                        self.tree.pop(key, None)
+                        self.journal.append("tree", key, "tombstone", payload)
+                        emitted += 1
+                    continue
+                row = {
+                    "rung": ch.get("rung"), "parent": ch.get("parent"),
+                    "path": ch.get("path"), "baseline": ch.get("baseline", "on"),
+                }
+                old = self.tree.get(key)
+                if old is None:
+                    self.tree[key] = row
+                    self.journal.append("tree", key, "add", row)
+                    emitted += 1
+                elif old != row:
+                    self.tree[key] = row
+                    self.journal.append("tree", key, "update", row)
+                    emitted += 1
+            for key in [k for k in self.tree if k not in seen]:
+                payload = {"reason": "archived", "parent": self.tree[key].get("parent")}
+                self.tree.pop(key, None)
+                self.journal.append("tree", key, "tombstone", payload)
+                emitted += 1
+        return emitted
+
+    # -- power: holds are their own rows; `resumed` IS the hold's tombstone
+
+    def apply_holds(self, holds: List[Mapping[str, Any]]) -> int:
+        """`holds`: {key(scope), by, since}. v1.3 §1: one encoding per fact —
+        a hold's add and its tombstone are the ONLY power events."""
+        emitted = 0
+        with self._lock:
+            seen = {str(h["key"]): h for h in holds}
+            for key, h in seen.items():
+                row = {"by": h.get("by"), "since": h.get("since")}
+                old = self.holds.get(key)
+                if old is None:
+                    self.holds[key] = row
+                    self.journal.append("power", key, "add", row)
+                    emitted += 1
+                elif old != row:
+                    self.holds[key] = row
+                    self.journal.append("power", key, "update", row)
+                    emitted += 1
+            for key in [k for k in self.holds if k not in seen]:
+                self.holds.pop(key, None)
+                self.journal.append("power", key, "tombstone", {})
+                emitted += 1
+        return emitted
+
+    # -- seats, presence: full-read diffs with the same shape
+
+    def _diff_simple(self, kind: str, state: Dict[str, Dict[str, Any]], rows: List[Mapping[str, Any]]) -> int:
+        emitted = 0
+        seen = {str(r["key"]): {k: v for k, v in r.items() if k != "key"} for r in rows}
+        for key, row in seen.items():
+            old = state.get(key)
+            if old is None:
+                state[key] = row
+                self.journal.append(kind, key, "add", row)
+                emitted += 1
+            elif old != row:
+                state[key] = row
+                self.journal.append(kind, key, "update", row)
+                emitted += 1
+        for key in [k for k in state if k not in seen]:
+            state.pop(key, None)
+            self.journal.append(kind, key, "tombstone", {})
+            emitted += 1
+        return emitted
+
+    def apply_seats(self, rows: List[Mapping[str, Any]]) -> int:
+        with self._lock:
+            return self._diff_simple("seat", self.seats, rows)
+
+    def apply_presence(self, rows: List[Mapping[str, Any]]) -> int:
+        with self._lock:
+            return self._diff_simple("presence", self.presence, rows)
+
+    # -- runs and deliveries: single facts from the gateway's own side
+
+    def apply_run(self, run_id: str, state: str, room_key: Optional[str]) -> int:
+        from .events_stream import TERMINAL_STATUSES
+
+        with self._lock:
+            key = str(run_id)
+            row = {"state": str(state), "room": room_key}
+            terminal = str(state) in TERMINAL_STATUSES
+            if terminal:
+                if key in self.runs:
+                    self.runs.pop(key, None)
+                    return self.journal.append("run", key, "tombstone", row)
+                return 0
+            old = self.runs.get(key)
+            if old == row:
+                return 0
+            op = "add" if old is None else "update"
+            self.runs[key] = row
+            return self.journal.append("run", key, op, row)
+
+    def apply_delivery(self, room_key: str, message_id: str) -> int:
+        """An opaque-id activity marker — never a body (contract §delivery)."""
+        return self.journal.append(
+            "delivery", str(room_key), "add", {"id": str(message_id), "coalesced": 1}
+        )
+
+    # -- the snapshot: the present, seq-stamped; never history
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "seq": self.journal.head(),
+                "tree": [{"key": k, **v} for k, v in sorted(self.tree.items())],
+                "holds": [{"key": k, **v} for k, v in sorted(self.holds.items())],
+                "seats": [{"key": k, **v} for k, v in sorted(self.seats.items())],
+                "presence": [{"key": k, **v} for k, v in sorted(self.presence.items())],
+                "runs": [{"key": k, **v} for k, v in sorted(self.runs.items())],
+            }
+
+    # -- the source's epoch broke (hub events_reset): tell followers, re-read
+
+    def signal_resync(self) -> int:
+        return self.journal.append("resync", "", "update", {})
+
+
+# One projection per city (per gateway data dir) — the same instance the
+# routes serve and the source adapters feed; the journal file makes it
+# durable across processes, the cache makes it one per process.
+_projections: Dict[str, CityProjection] = {}
+_projections_lock = threading.Lock()
+
+
+def projection_for(data_dir: Path) -> CityProjection:
+    key = str(Path(data_dir).resolve())
+    with _projections_lock:
+        existing = _projections.get(key)
+        if existing is not None:
+            return existing
+        projection = CityProjection(CityFeedJournal(Path(key) / "city" / "feed.sqlite3"))
+        _projections[key] = projection
+        return projection

@@ -1,0 +1,598 @@
+"""The city feed's contract gates (backlog 1222; design-room contract v1.3 +
+the producer assertion addendum).
+
+Every test here asserts EXACT emissions, so deleting the projection rule a
+test pins turns it red — the room's standard for a check that checks.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from abstractgateway.city_feed import CityFeedJournal, CityProjection
+
+
+@pytest.fixture()
+def journal(tmp_path: Path) -> CityFeedJournal:
+    return CityFeedJournal(tmp_path / "city" / "feed.sqlite3")
+
+
+@pytest.fixture()
+def projection(journal: CityFeedJournal) -> CityProjection:
+    return CityProjection(journal)
+
+
+def _events(journal: CityFeedJournal, after: int = 0):
+    return journal.read(after=after, limit=10_000)
+
+
+def _rung(key: str, parent=None, path=None, rung="room", **extra):
+    row = {"key": key, "rung": rung, "parent": parent, "path": path or [key]}
+    row.update(extra)
+    return row
+
+
+# ---------------------------------------------------------------- tree rules
+
+
+def test_the_producer_assertion_archiving_a_held_rung_emits_no_power_event(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Addendum 010500: the feed NEVER emits a power tombstone while
+    projecting an archive. Archive a HELD rung: exactly one tree tombstone,
+    ZERO power events."""
+    projection.apply_directory([_rung("hall/a"), _rung("room/x", parent="hall/a")])
+    projection.apply_holds([{"key": "room/x", "by": "operator", "since": "t1"}])
+    mark = journal.head()
+
+    projection.apply_directory([_rung("hall/a")])  # room/x archived away
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [
+        ("tree", "room/x", "tombstone")
+    ]
+    # The hold is untouched: still in state, no power event was born.
+    assert projection.holds == {"room/x": {"by": "operator", "since": "t1"}}
+
+
+def test_a_tombstone_tombs_exactly_its_rung_children_stay_live(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.2: archive does NOT cascade. The hall tombs; the child rung stays
+    in the tree and keeps its row (ADR 0059's orphan degrades visibly,
+    never pruned)."""
+    projection.apply_directory(
+        [_rung("hall/a", rung="hall"), _rung("room/x", parent="hall/a")]
+    )
+    mark = journal.head()
+
+    projection.apply_directory(
+        [
+            {**_rung("hall/a", rung="hall"), "archived": True, "archived_by": "op"},
+            _rung("room/x", parent="hall/a"),
+        ]
+    )
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [
+        ("tree", "hall/a", "tombstone")
+    ]
+    assert new[0]["payload"]["reason"] == "archived"
+    assert "room/x" in projection.tree  # the orphan is still live
+
+
+def test_a_move_is_one_update_on_the_same_stable_key(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.1 (office's catch): identity-stable keys — a reparent changes the
+    payload's ladder, never the key. One tree update; no tombstone, no add."""
+    projection.apply_directory(
+        [_rung("hall/a"), _rung("hall/b"), _rung("room/x", parent="hall/a", path=["hall/a", "room/x"])]
+    )
+    mark = journal.head()
+
+    projection.apply_directory(
+        [_rung("hall/a"), _rung("hall/b"), _rung("room/x", parent="hall/b", path=["hall/b", "room/x"])]
+    )
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [("tree", "room/x", "update")]
+    assert new[0]["payload"]["parent"] == "hall/b"
+
+
+def test_directory_disappearance_projects_the_archive_tombstone(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.2 §5: a private room's archive arrives as directory disappearance —
+    same tombstone, reason archived."""
+    projection.apply_directory([_rung("room/private")])
+    mark = journal.head()
+
+    projection.apply_directory([])
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [
+        ("tree", "room/private", "tombstone")
+    ]
+    assert new[0]["payload"]["reason"] == "archived"
+
+
+def test_a_rung_born_archived_never_enters_the_feed(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    projection.apply_directory([{**_rung("room/x"), "archived": True}])
+    assert _events(journal) == []
+    assert projection.tree == {}
+
+
+def test_a_reopened_rung_returns_as_an_add_on_the_same_key(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.1: reopen = add on the SAME key — identity survives the archive."""
+    projection.apply_directory([_rung("room/x")])
+    projection.apply_directory([])  # archived away
+    mark = journal.head()
+
+    projection.apply_directory([_rung("room/x")])  # reopened
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [("tree", "room/x", "add")]
+
+
+# --------------------------------------------------------------- power rules
+
+
+def test_holds_are_one_encoding_resumed_is_the_tombstone(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.3 §1: a hold's add and its tombstone are the ONLY power events;
+    the resume tombstone carries NO payload (resumed IS the tombstone)."""
+    projection.apply_directory([_rung("hall/a")])
+    mark = journal.head()
+
+    projection.apply_holds([{"key": "hall/a", "by": "operator", "since": "t1"}])
+    projection.apply_holds([])  # resumed
+
+    new = _events(journal, after=mark)
+    assert [(e["kind"], e["key"], e["op"]) for e in new] == [
+        ("power", "hall/a", "add"),
+        ("power", "hall/a", "tombstone"),
+    ]
+    assert new[0]["payload"] == {"by": "operator", "since": "t1"}
+    assert new[1]["payload"] == {}
+
+
+def test_tree_rows_carry_the_hold_free_baseline_untouched_by_holds(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.3 §1 (office's mock catch): the baseline never absorbs a hold, so
+    a resume can never poison it."""
+    projection.apply_directory([{**_rung("hall/a"), "baseline": "on"}])
+    projection.apply_holds([{"key": "hall/a", "by": "op", "since": "t1"}])
+    projection.apply_holds([])
+
+    assert projection.tree["hall/a"]["baseline"] == "on"
+    snap = projection.snapshot()
+    (row,) = snap["tree"]
+    assert row["baseline"] == "on"
+    assert snap["holds"] == []
+
+
+# ------------------------------------------------------------ runs, delivery
+
+
+def test_a_terminal_run_tombstones_and_an_unknown_terminal_emits_nothing(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    projection.apply_run("r1", "running", "room/x")
+    projection.apply_run("r1", "running", "room/x")  # no change, no event
+    projection.apply_run("r1", "completed", "room/x")
+    projection.apply_run("ghost", "completed", None)  # never seen: nothing
+
+    events = _events(journal)
+    assert [(e["kind"], e["key"], e["op"]) for e in events] == [
+        ("run", "r1", "add"),
+        ("run", "r1", "tombstone"),
+    ]
+    assert projection.runs == {}
+
+
+def test_deliveries_are_opaque_markers_with_a_count(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    projection.apply_delivery("room/x", "m-1")
+    (e,) = _events(journal)
+    assert e["kind"] == "delivery" and e["op"] == "add"
+    assert e["payload"] == {"id": "m-1", "coalesced": 1}
+    assert "body" not in e["payload"]
+
+
+# ---------------------------------------------------- journal: coalesce, floor
+
+
+def test_pruning_keeps_every_key_s_last_state_and_folds_delivery_counts(
+    journal: CityFeedJournal,
+) -> None:
+    """The coalescer's law: outside the hot window, intermediates go,
+    last-state survives, pruned delivery rows fold into the survivor's
+    `coalesced`."""
+    for i in range(5):
+        journal.append("delivery", "room/x", "add", {"id": f"m-{i}", "coalesced": 1})
+    journal.append("tree", "room/x", "add", {"rung": "room"})
+    journal.append("tree", "room/x", "update", {"rung": "room", "parent": "hall/a"})
+    for i in range(3):
+        journal.append("presence", "seat-1", "update", {"state": "awake", "n": i})
+
+    result = journal.prune(hot_window=0)
+    assert result["pruned"] == 7  # 4 deliveries + 1 tree add + 2 presence
+
+    remaining = journal.read(after=0, limit=100)
+    by_kind_key = {(e["kind"], e["key"]): e for e in remaining}
+    assert len(remaining) == 3
+    assert by_kind_key[("delivery", "room/x")]["payload"]["coalesced"] == 5
+    assert by_kind_key[("tree", "room/x")]["op"] == "update"
+    assert by_kind_key[("presence", "seat-1")]["payload"]["n"] == 2
+
+
+def test_the_coalesce_floor_rises_to_the_highest_pruned_seq_plus_one(
+    journal: CityFeedJournal,
+) -> None:
+    """v1.3 §2: a resume below the floor must get the typed resync — the
+    floor is the journal's honest boundary for replay-completeness."""
+    assert journal.coalesce_floor() == 0
+    for i in range(4):
+        journal.append("presence", "s", "update", {"n": i})  # seqs 1..4
+    journal.prune(hot_window=0)  # prunes 1..3, keeps 4
+    assert journal.coalesce_floor() == 4  # highest pruned (3) + 1
+
+    # Replay from at-or-above the floor is complete; below it is not claimed.
+    assert [e["seq"] for e in journal.read(after=3)] == [4]
+
+
+def test_a_tombstone_that_is_a_key_s_last_state_survives_pruning(
+    journal: CityFeedJournal,
+) -> None:
+    journal.append("tree", "room/x", "add", {"rung": "room"})
+    journal.append("tree", "room/x", "tombstone", {"reason": "archived"})
+    journal.append("presence", "pad", "update", {})  # so head moves past them
+
+    journal.prune(hot_window=0)
+    remaining = journal.read(after=0, limit=100)
+    tree_rows = [e for e in remaining if e["kind"] == "tree"]
+    assert [(e["key"], e["op"]) for e in tree_rows] == [("room/x", "tombstone")]
+
+
+def test_the_journal_refuses_an_unknown_kind(journal: CityFeedJournal) -> None:
+    with pytest.raises(ValueError):
+        journal.append("gossip", "k", "add", {})
+
+
+def test_the_journal_refuses_an_unknown_op(journal: CityFeedJournal) -> None:
+    """A typo'd op would journal silently and resurrect the key on replay."""
+    with pytest.raises(ValueError):
+        journal.append("tree", "k", "tombston", {})
+
+
+# ------------------------------------------------------------ rebuild, seats
+
+
+def test_the_projection_rebuilds_itself_from_its_own_journal(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """The journal is the one durable truth: a fresh projection over the same
+    journal reproduces the state (a restart loses nothing)."""
+    projection.apply_directory([_rung("hall/a"), _rung("room/x", parent="hall/a")])
+    projection.apply_holds([{"key": "hall/a", "by": "op", "since": "t1"}])
+    projection.apply_seats([{"key": "seat-1", "name": "gateway"}])
+    projection.apply_presence([{"key": "seat-1", "state": "awake"}])
+    projection.apply_run("r1", "running", "room/x")
+    projection.apply_directory([_rung("hall/a")])  # archive room/x
+
+    reborn = CityProjection(journal)
+    assert reborn.tree == projection.tree
+    assert reborn.holds == projection.holds
+    assert reborn.seats == projection.seats
+    assert reborn.presence == projection.presence
+    assert reborn.runs == projection.runs
+    assert reborn.snapshot() == projection.snapshot()
+
+
+def test_seat_and_presence_diffs_emit_add_update_tombstone(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    projection.apply_seats([{"key": "seat-1", "name": "gateway"}])
+    projection.apply_seats([{"key": "seat-1", "name": "gateway-2"}])
+    projection.apply_seats([])
+
+    events = [e for e in _events(journal) if e["kind"] == "seat"]
+    assert [(e["key"], e["op"]) for e in events] == [
+        ("seat-1", "add"),
+        ("seat-1", "update"),
+        ("seat-1", "tombstone"),
+    ]
+
+
+def test_the_snapshot_is_seq_stamped_and_carries_the_present(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    projection.apply_directory([_rung("hall/a")])
+    projection.apply_run("r1", "running", "hall/a")
+    snap = projection.snapshot()
+    assert snap["seq"] == journal.head()
+    assert [r["key"] for r in snap["tree"]] == ["hall/a"]
+    assert [r["key"] for r in snap["runs"]] == ["r1"]
+    assert snap["runs"][0]["state"] == "running"
+
+
+def test_a_source_epoch_break_emits_the_typed_resync(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """v1.2: the hub's events_reset is a NORMAL event — the feed tells
+    followers to re-snapshot instead of pretending continuity."""
+    seq = projection.signal_resync()
+    (e,) = _events(journal)
+    assert (e["seq"], e["kind"], e["op"]) == (seq, "resync", "update")
+
+
+# ------------------------------------------------------- cursor rule (v1.3 §2)
+
+
+def test_the_reconnect_header_wins_over_from_and_no_cursor_means_live_tail() -> None:
+    """The contract's pin, deliberately NOT me_events' rule: Last-Event-ID is
+    the browser's auto-reconnect and always the later cursor."""
+    from abstractgateway.routes.city import city_resolve_start
+
+    assert city_resolve_start(5, "9", head=20, floor=0) == (9, False)
+    assert city_resolve_start(5, None, head=20, floor=0) == (5, False)
+    assert city_resolve_start(None, None, head=20, floor=0) == (20, False)
+    # A garbage header falls back to `from`.
+    assert city_resolve_start(5, "not-a-seq", head=20, floor=0) == (5, False)
+    # `from=0` is an explicit replay-from-the-start, not the live tail.
+    assert city_resolve_start(0, None, head=20, floor=0) == (0, False)
+
+
+def test_a_cursor_past_the_coalesce_floor_needs_the_typed_resync() -> None:
+    from abstractgateway.routes.city import city_resolve_start
+
+    # floor=4: seqs 1..3 were pruned. after=3 replays completely (seq 4...);
+    # after=2 would need the pruned seq 3 — resync.
+    assert city_resolve_start(3, None, head=10, floor=4) == (3, False)
+    start, resync = city_resolve_start(2, None, head=10, floor=4)
+    assert (start, resync) == (10, True)
+
+
+# ----------------------------------------------------------- the SSE generator
+
+
+def _parse_frames(chunks: list) -> list:
+    """SSE bytes -> [{id?, event?, data?}] (comments kept as {'comment': ...})."""
+    out = []
+    for block in b"".join(chunks).split(b"\n\n"):
+        if not block:
+            continue
+        frame: dict = {}
+        for line in block.split(b"\n"):
+            text = line.decode("utf-8")
+            if text.startswith(": "):
+                frame["comment"] = text[2:]
+            elif text.startswith("id: "):
+                frame["id"] = int(text[4:])
+            elif text.startswith("event: "):
+                frame["event"] = text[7:]
+            elif text.startswith("data: "):
+                frame["data"] = __import__("json").loads(text[6:])
+        out.append(frame)
+    return out
+
+
+def test_the_feed_catches_up_then_tails_live_appends(journal: CityFeedJournal) -> None:
+    import asyncio
+
+    from abstractgateway.routes.city import city_frames
+
+    journal.append("tree", "hall/a", "add", {"rung": "hall"})
+    journal.append("power", "hall/a", "add", {"by": "op", "since": "t1"})
+
+    async def main() -> list:
+        chunks: list = []
+
+        async def never_disconnected() -> bool:
+            return False
+
+        gen = city_frames(
+            journal, after=0, heartbeat_s=30.0,
+            disconnected=never_disconnected, poll_s=0.05,
+        )
+        try:
+            while sum(c.count(b"\n\n") for c in chunks) < 3:  # comment + 2 frames
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+            journal.append("tree", "room/x", "add", {"rung": "room", "parent": "hall/a"})
+            while sum(c.count(b"\n\n") for c in chunks) < 4:
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+        finally:
+            await gen.aclose()
+        return chunks
+
+    frames = _parse_frames(asyncio.run(main()))
+    assert frames[0] == {"comment": "city feed"}
+    assert [(f["id"], f["event"]) for f in frames[1:4]] == [
+        (1, "tree"), (2, "power"), (3, "tree")
+    ]
+    # The data line carries the whole envelope, id == seq.
+    assert frames[3]["data"]["key"] == "room/x"
+    assert frames[3]["data"]["payload"] == {"rung": "room", "parent": "hall/a"}
+
+
+def test_a_stale_cursor_gets_the_resync_frame_without_an_id(journal: CityFeedJournal) -> None:
+    import asyncio
+
+    from abstractgateway.routes.city import city_frames
+
+    for i in range(4):
+        journal.append("presence", "s", "update", {"n": i})
+    journal.prune(hot_window=0)  # floor rises to 4
+
+    async def main() -> list:
+        chunks: list = []
+
+        async def never_disconnected() -> bool:
+            return False
+
+        gen = city_frames(
+            journal, after=journal.head(), heartbeat_s=30.0,
+            disconnected=never_disconnected, resync_floor=journal.coalesce_floor(),
+            poll_s=0.05,
+        )
+        try:
+            while sum(c.count(b"\n\n") for c in chunks) < 2:
+                chunks.append(await asyncio.wait_for(gen.__anext__(), timeout=10))
+        finally:
+            await gen.aclose()
+        return chunks
+
+    frames = _parse_frames(asyncio.run(main()))
+    resync = frames[1]
+    assert resync["event"] == "resync"
+    assert "id" not in resync  # the dead cursor must not be re-armed
+    assert resync["data"]["payload"]["reason"] == "cursor_past_window"
+    assert resync["data"]["payload"]["floor"] == 4
+
+
+# ------------------------------------------------------- the doors (real app)
+
+
+def test_the_city_doors_are_operator_only_and_the_snapshot_serves_the_present(
+    tmp_path, monkeypatch
+) -> None:
+    """Through the real app + auth middleware: 401 without a principal, 403
+    for a plain user (v1's 'never widens' guard), the present for the
+    operator."""
+    from test_gateway_principal_isolation_matrix import _client, _create_user
+
+    from abstractgateway.city_feed import projection_for
+
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        user = _create_user(client, "alice")
+        admin = {"Authorization": "Bearer admin-token"}
+
+        assert client.get("/api/gateway/city/snapshot").status_code == 401
+        assert client.get("/api/gateway/city/snapshot", headers=user).status_code == 403
+        assert client.get("/api/gateway/city/feed", headers=user).status_code == 403
+
+        projection = projection_for(tmp_path / "runtime")
+        projection.apply_directory([{"key": "hall/a", "rung": "hall", "parent": None, "path": ["hall/a"]}])
+        projection.apply_holds([{"key": "hall/a", "by": "operator", "since": "t1"}])
+
+        r = client.get("/api/gateway/city/snapshot", headers=admin)
+        assert r.status_code == 200, r.text
+        snap = r.json()
+        assert snap["seq"] == projection.journal.head()
+        assert [row["key"] for row in snap["tree"]] == ["hall/a"]
+        assert [row["key"] for row in snap["holds"]] == ["hall/a"]
+
+
+def _read_city_sse(port: int, headers: dict, *, want: int, path: str, timeout: float = 15.0) -> list:
+    """Read `want` SSE frames (id?, event, data) then close. The socket
+    timeout is the hang bound."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn.request("GET", path, headers=headers)
+    resp = conn.getresponse()
+    assert resp.status == 200, resp.read()
+    assert resp.getheader("content-type", "").startswith("text/event-stream")
+    out: list = []
+    cur: dict = {}
+    try:
+        while len(out) < want:
+            line = resp.fp.readline().decode("utf-8").rstrip("\n")
+            if line.startswith("id: "):
+                cur["id"] = int(line[4:])
+            elif line.startswith("event: "):
+                cur["event"] = line[7:]
+            elif line.startswith("data: "):
+                cur["data"] = __import__("json").loads(line[6:])
+            elif line == "" and cur:
+                out.append(cur)
+                cur = {}
+    finally:
+        conn.close()
+    return out
+
+
+def test_the_feed_door_honors_the_contract_cursor_rule_on_the_wire(
+    tmp_path, monkeypatch
+) -> None:
+    """Rule 6 at the real door (the red gate the resolver test alone is not):
+    catch-up from ?from, Last-Event-ID WINS over ?from, no cursor = live
+    tail, a stale cursor gets the resync frame."""
+    import threading
+
+    import uvicorn
+
+    from test_gateway_principal_isolation_matrix import _client
+
+    from abstractgateway.city_feed import projection_for
+
+    client = _client(tmp_path, monkeypatch)
+    with client:
+        admin = {"Authorization": "Bearer admin-token"}
+        projection = projection_for(tmp_path / "runtime")
+        projection.apply_directory([
+            {"key": "hall/a", "rung": "hall", "parent": None, "path": ["hall/a"]},
+            {"key": "room/x", "rung": "room", "parent": "hall/a", "path": ["hall/a", "room/x"]},
+        ])
+        projection.apply_holds([{"key": "hall/a", "by": "op", "since": "t1"}])  # seqs 1..3
+
+        from abstractgateway.app import app
+
+        import socket
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            deadline = time.time() + 10
+            while not server.started and time.time() < deadline:
+                time.sleep(0.05)
+            assert server.started
+
+            # Catch-up from ?from=0: every event, ids = seqs.
+            first = _read_city_sse(port, admin, want=3, path="/api/gateway/city/feed?from=0")
+            assert [e["id"] for e in first] == [1, 2, 3]
+            assert [e["event"] for e in first] == ["tree", "tree", "power"]
+            assert first[0]["data"]["key"] == "hall/a"
+
+            # Last-Event-ID WINS over ?from (the contract's rule, not me_events').
+            later = _read_city_sse(
+                port, {**admin, "Last-Event-ID": "2"}, want=1, path="/api/gateway/city/feed?from=0"
+            )
+            assert [e["id"] for e in later] == [3]
+
+            # No cursor: the live tail — only what happens after the connect.
+            timer = threading.Timer(
+                0.5, lambda: projection.apply_seats([{"key": "seat-1", "name": "gateway"}])
+            )
+            timer.start()
+            live = _read_city_sse(port, admin, want=1, path="/api/gateway/city/feed")
+            assert [(e["id"], e["event"]) for e in live] == [(4, "seat")]
+
+            # A stale cursor (past the coalesce floor) gets the typed resync.
+            for i in range(30):
+                projection.apply_presence([{"key": "s", "state": "awake", "n": i}])
+            projection.journal.prune(hot_window=0)
+            assert projection.journal.coalesce_floor() > 2
+            stale = _read_city_sse(port, admin, want=1, path="/api/gateway/city/feed?from=1")
+            assert stale[0]["event"] == "resync"
+            assert "id" not in stale[0]
+            assert stale[0]["data"]["payload"]["reason"] == "cursor_past_window"
+        finally:
+            server.should_exit = True
+            thread.join(10)
