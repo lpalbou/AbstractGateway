@@ -32,6 +32,17 @@ Bearer-token requests on the same boot answer in ~30 ms when the pools are
 quiet: the cost is in the slow door bodies, not the session lane
 (`/city/effort-classes` via cookie: 39 ms quiet).
 
+The burst's exact membership, from the page's own network record (a
+playwright drill logging every `/api/` request; one real sign-in, warm
+session): `session/recovery`, `admin/accounts`, `admin/users`,
+`entities/creation-defaults` (fired twice), `config/capability-defaults` all
+aborted by the page at their 60 s budget; `voice/defaults` still pending at
+96 s. Behind them on the same boot: `host/state` 55 s, `host/runner` 45 s,
+`city/snapshot` 44.7 s, `/api/health` 40 s — doors that answer in tens of
+milliseconds on a quiet gateway. The aborts also CANCEL the queued pool
+futures (starlette "No response returned"), so the aborted door's work never
+runs: every later page load pays the full burst again.
+
 ## Caveat
 
 The rig runs the swarm branch; the stalled doors are untouched by that lane,

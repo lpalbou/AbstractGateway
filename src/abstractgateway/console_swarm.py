@@ -87,7 +87,7 @@ SWARM_HTML = r"""
     </fieldset>
     <div class="swarm-form-row">
       <label>Deadline, hours (optional) <input id="swarm-pr-deadline" type="number" min="1" step="1"></label>
-      <label>Token cap (optional — <strong>tokens are uncapped by default</strong>)
+      <label>Token cap (optional — uncapped by default)
         <input id="swarm-pr-cap" type="number" min="1" step="1"></label>
     </div>
     <div class="swarm-form-foot">
