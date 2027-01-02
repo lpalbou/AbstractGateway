@@ -62,12 +62,15 @@ def test_the_city_state_reads_only_the_two_public_doors() -> None:
     assert "/api/gateway/city/rungs" in html
     assert "/api/gateway/city/seats" in html
     assert "/api/gateway/city/projects" in html
-    # ...and the page holds NO hub logic: the hub's own endpoints never
-    # appear (mint/invite/store live behind the gateway's doors — H8).
-    swarm_js = html[html.index("swStandupPlan"):]
-    assert "/agents" not in swarm_js
-    assert "/invites" not in swarm_js
-    assert "/store/" not in swarm_js
+    # ...and the swarm script holds NO hub logic: the hub's own endpoints
+    # never appear (mint/invite/store live behind the gateway's doors — H8).
+    # Scanning SWARM_JS itself scopes the pin to exactly this module — a
+    # page-offset scan skipped the read side and swept unrelated neighbors.
+    from abstractgateway.console_swarm import SWARM_JS
+
+    assert "/agents" not in SWARM_JS
+    assert "/invites" not in SWARM_JS
+    assert "/store/" not in SWARM_JS
 
 
 def test_the_composition_law_is_the_contracts() -> None:
@@ -223,6 +226,9 @@ def test_a_dead_stream_never_wears_a_live_label() -> None:
     assert "swResync()" in html[closed:closed + 120]
     # Snapshot-then-follow: the feed URL rides the view's applied seq.
     assert "/api/gateway/city/feed?from=${encodeURIComponent(swarm.seq)}" in html
+    # One run/give at a time: the in-flight guards exist (a double-click
+    # would interleave runs or post a duplicate project ask).
+    assert "swarm.suBusy" in html and "swarm.prBusy" in html
 
 
 def test_the_standup_plan_is_exactly_the_hand_procedures_sequence() -> None:
@@ -238,7 +244,8 @@ const full = swStandupPlan({ building: "hq", floor: "hq-1", room: "ops",
   seats: "scout\nlead-2 lead" });
 const skip = swStandupPlan({ building: "hq", room: "ops" });
 const none = swStandupPlan({ asks: "orphan ask" });
-console.log(JSON.stringify({ full, skipParent: skip.steps[1].body.parent, none }));
+const threeWords = swStandupPlan({ room: "ops", seats: "scout lead reviewer" });
+console.log(JSON.stringify({ full, skipParent: skip.steps[1].body.parent, none, threeWords }));
 """
     result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
     out = json.loads(result.stdout)
@@ -260,6 +267,8 @@ console.log(JSON.stringify({ full, skipParent: skip.steps[1].body.parent, none }
     assert out["skipParent"] == "hq"
     # No rung named: refused before any door call exists to make.
     assert out["none"] == {"error": "Name at least one rung (building, floor or room)."}
+    # A third word on a seat line would be dropped silently — refused loudly.
+    assert "one seat per line" in out["threeWords"]["error"]
 
 
 def test_the_project_body_is_typed_and_uncapped_by_default() -> None:
@@ -270,7 +279,14 @@ const bare = swProjectBody({ name: "city-view", room: "ops", effort: "prototype"
 const capped = swProjectBody({ name: "ship", room: "ops", effort: "fully-featured",
   deadline_hours: "48", token_cap: "500000" });
 const noRoom = swProjectBody({ name: "x", effort: "standard" });
-console.log(JSON.stringify({ bare, capped, noRoom }));
+// A non-empty INVALID limit must refuse, never silently mean "uncapped" —
+// the one field whose absence means unlimited spend.
+const badCap = swProjectBody({ name: "x", room: "ops", effort: "standard", token_cap: "-5" });
+const fracCap = swProjectBody({ name: "x", room: "ops", effort: "standard", token_cap: "0.5" });
+const badDeadline = swProjectBody({ name: "x", room: "ops", effort: "standard", deadline_hours: "0" });
+const blanks = swProjectBody({ name: "x", room: "ops", effort: "standard",
+  deadline_hours: "  ", token_cap: "" });
+console.log(JSON.stringify({ bare, capped, noRoom, badCap, fracCap, badDeadline, blanks }));
 """
     result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
     out = json.loads(result.stdout)
@@ -279,6 +295,11 @@ console.log(JSON.stringify({ bare, capped, noRoom }));
     assert out["bare"]["body"] == {"name": "city-view", "room": "ops", "effort": "prototype"}
     assert out["capped"]["body"]["deadline_hours"] == 48 and out["capped"]["body"]["token_cap"] == 500000
     assert "error" in out["noRoom"]
+    # Invalid non-empty limits refuse; blank stays absence-is-uncapped.
+    assert "whole number" in out["badCap"]["error"]
+    assert "whole number" in out["fracCap"]["error"]
+    assert "positive" in out["badDeadline"]["error"]
+    assert out["blanks"]["body"] == {"name": "x", "room": "ops", "effort": "standard"}
 
 
 def test_the_acts_ride_the_doors_and_a_refusal_stops_the_run() -> None:

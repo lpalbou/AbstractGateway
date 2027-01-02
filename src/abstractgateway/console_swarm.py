@@ -473,6 +473,8 @@ SWARM_JS = r"""
       for (const line of String(f.seats || "").split("\n")) {
         const parts = line.trim().split(/\s+/).filter(Boolean);
         if (!parts.length) continue;
+        // A third word would be dropped silently — refuse it loudly instead.
+        if (parts.length > 2) return { error: "A seat line is: agent-id [role] — one seat per line." };
         steps.push({ label: `seat ${parts[0]}`, seat: true, path: "/api/gateway/city/seats",
           body: { agent: parts[0], room: deepest, role: parts[1] || "member", class: "role" } });
       }
@@ -486,10 +488,25 @@ SWARM_JS = r"""
       if (!room) return { error: "Pick the room the project lands in." };
       if (!effort) return { error: "Pick an effort class." };
       const body = { name, room, effort };
-      const deadline = Number(f.deadline_hours);
-      if (Number.isFinite(deadline) && deadline > 0) body.deadline_hours = deadline;
-      const cap = Number(f.token_cap);
-      if (Number.isFinite(cap) && cap > 0) body.token_cap = cap;
+      // EMPTY means absence (the contract's word for uncapped / no deadline);
+      // a non-empty value that is not a valid number is REFUSED, never
+      // silently reinterpreted as unlimited spend.
+      const deadlineRaw = String(f.deadline_hours == null ? "" : f.deadline_hours).trim();
+      if (deadlineRaw) {
+        const deadline = Number(deadlineRaw);
+        if (!Number.isFinite(deadline) || deadline <= 0) {
+          return { error: "The deadline is hours, a positive number — or blank for none." };
+        }
+        body.deadline_hours = deadline;
+      }
+      const capRaw = String(f.token_cap == null ? "" : f.token_cap).trim();
+      if (capRaw) {
+        const cap = Number(capRaw);
+        if (!Number.isInteger(cap) || cap <= 0) {
+          return { error: "The token cap is a positive whole number — or blank for uncapped." };
+        }
+        body.token_cap = cap;
+      }
       // No cap key at all = the door's default: tokens UNCAPPED.
       return { body };
     }
@@ -522,9 +539,11 @@ SWARM_JS = r"""
         }
       }
       if (progress) progress.textContent = "";
+      const seatWords = steps.some((s) => s.seat)
+        ? " Seats join their room themselves with the invite token in their key file."
+        : "";
       swFormMsg("swarm-su-msg", "ok",
-        `Done — ${steps.length} step${steps.length > 1 ? "s" : ""} landed. `
-        + "Seats join their room themselves with the invite token in their key file.");
+        `Done — ${steps.length} step${steps.length > 1 ? "s" : ""} landed.${seatWords}`);
       return true;
     }
     async function swEffortLoad() {
@@ -534,8 +553,8 @@ SWARM_JS = r"""
       try {
         const out = await api("/api/gateway/city/effort-classes");
         swarm.effort = out;
-        const rows = (out.classes || []).map((c, i) =>
-          `<label class="swarm-effort-row"><input type="radio" name="swarm-effort" value="${esc(c.effort)}"${i === 1 ? " checked" : ""}>`
+        const rows = (out.classes || []).map((c) =>
+          `<label class="swarm-effort-row"><input type="radio" name="swarm-effort" value="${esc(c.effort)}"${c.effort === "standard" ? " checked" : ""}>`
           + `<span>${esc(c.effort)}</span><span class="swarm-effort-means">${esc(c.means)}</span></label>`).join("");
         box.innerHTML = `<legend>Effort class</legend>${rows}`
           + `<p class="swarm-form-note">Tokens are ${esc(String(out.tokens_default || "uncapped"))} by default; a limit that ever triggers is loud, never a silent truncation.</p>`;
@@ -546,9 +565,15 @@ SWARM_JS = r"""
     function swRoomOptions() {
       const sel = $("swarm-pr-room");
       if (!sel) return;
-      const current = sel.value;
+      // Live feed under a live form: never close an OPEN picker mid-choice,
+      // and leave the DOM alone when the room list did not change.
+      if (sel === document.activeElement) return;
       const rooms = [...swarm.tree].filter(([, r]) => r && r.rung === "room" && !r.archived)
         .map(([k]) => k).sort();
+      const want = rooms.join("\n");
+      if (sel.dataset.rooms === want) return;
+      sel.dataset.rooms = want;
+      const current = sel.value;
       sel.innerHTML = rooms.length
         ? rooms.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join("")
         : '<option value="">(no rooms yet)</option>';
@@ -566,26 +591,44 @@ SWARM_JS = r"""
       };
       standup.onsubmit = async (ev) => {
         ev.preventDefault();
-        swFormMsg("swarm-su-msg", "ok", "");
-        const plan = swStandupPlan({
-          building: $("swarm-su-building").value, floor: $("swarm-su-floor").value,
-          room: $("swarm-su-room").value, purpose: $("swarm-su-purpose").value,
-          charter: $("swarm-su-charter").value, asks: $("swarm-su-asks").value,
-          seats: $("swarm-su-seats").value,
-        });
-        if (plan.error) { swFormMsg("swarm-su-msg", "err", plan.error); return; }
-        await swStandupRun(plan.steps);
+        // One run at a time: a second click mid-run would interleave two
+        // runs on one progress line and paint the duplicate's 409 over the
+        // first run's honest progress.
+        if (swarm.suBusy) return;
+        swarm.suBusy = true;
+        const btn = standup.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+          swFormMsg("swarm-su-msg", "ok", "");
+          const plan = swStandupPlan({
+            building: $("swarm-su-building").value, floor: $("swarm-su-floor").value,
+            room: $("swarm-su-room").value, purpose: $("swarm-su-purpose").value,
+            charter: $("swarm-su-charter").value, asks: $("swarm-su-asks").value,
+            seats: $("swarm-su-seats").value,
+          });
+          if (plan.error) { swFormMsg("swarm-su-msg", "err", plan.error); return; }
+          await swStandupRun(plan.steps);
+        } finally {
+          swarm.suBusy = false;
+          if (btn) btn.disabled = false;
+        }
       };
       project.onsubmit = async (ev) => {
         ev.preventDefault();
-        swFormMsg("swarm-pr-msg", "ok", "");
-        const effort = (document.querySelector('input[name="swarm-effort"]:checked') || {}).value || "";
-        const built = swProjectBody({
-          name: $("swarm-pr-name").value, room: $("swarm-pr-room").value, effort,
-          deadline_hours: $("swarm-pr-deadline").value, token_cap: $("swarm-pr-cap").value,
-        });
-        if (built.error) { swFormMsg("swarm-pr-msg", "err", built.error); return; }
+        // One give at a time: the store row overwrites idempotently but the
+        // ask post does not — a double-click would post the ask twice.
+        if (swarm.prBusy) return;
+        swarm.prBusy = true;
+        const btn = project.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
         try {
+          swFormMsg("swarm-pr-msg", "ok", "");
+          const effort = (document.querySelector('input[name="swarm-effort"]:checked') || {}).value || "";
+          const built = swProjectBody({
+            name: $("swarm-pr-name").value, room: $("swarm-pr-room").value, effort,
+            deadline_hours: $("swarm-pr-deadline").value, token_cap: $("swarm-pr-cap").value,
+          });
+          if (built.error) { swFormMsg("swarm-pr-msg", "err", built.error); return; }
           const row = await api("/api/gateway/city/projects", { method: "POST", body: JSON.stringify(built.body) });
           const capWords = row.token_cap ? `token cap ${row.token_cap}` : "tokens uncapped";
           const deadlineWords = row.deadline_hours ? `; finish in ${row.deadline_hours} hours` : "";
@@ -593,6 +636,9 @@ SWARM_JS = r"""
             `Project ${row.name} given to ${built.body.room} — effort ${row.effort}, ${capWords}${deadlineWords}.`);
         } catch (err) {
           swFormMsg("swarm-pr-msg", "err", String((err && err.message) || err));
+        } finally {
+          swarm.prBusy = false;
+          if (btn) btn.disabled = false;
         }
       };
     }
