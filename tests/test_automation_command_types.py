@@ -29,6 +29,8 @@ def test_constants_are_the_contract_lists() -> None:
         "automation.stop_current",
         "automation.archive",
         "automation.unarchive",
+        "automation.scope_pause",
+        "automation.scope_resume",
     )
     assert set(LEGACY_COMMAND_TYPES) == {
         "pause", "resume", "cancel", "conclude", "emit_event", "update_schedule", "compact_memory", "inject_guidance",

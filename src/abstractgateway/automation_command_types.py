@@ -33,13 +33,19 @@ AUTOMATION_COMMAND_TYPES: tuple[str, ...] = (
     "automation.stop_current",
     "automation.archive",
     "automation.unarchive",
+    "automation.scope_pause",
+    "automation.scope_resume",
 )
 
 COMMAND_TYPES: tuple[str, ...] = LEGACY_COMMAND_TYPES + AUTOMATION_COMMAND_TYPES
 
 #: What `AutomationSummary.capabilities` lists for a non-legacy automation:
-#: the command suffixes plus `discuss`.
-AUTOMATION_SUMMARY_CAPABILITIES: tuple[str, ...] = tuple(t.split(".", 1)[1] for t in AUTOMATION_COMMAND_TYPES) + ("discuss",)
+#: the command suffixes plus `discuss`. The scope_* commands are excluded —
+#: they act on a SCOPE (a rung of the city ladder), not on one automation,
+#: so they are not per-automation buttons.
+AUTOMATION_SUMMARY_CAPABILITIES: tuple[str, ...] = tuple(
+    t.split(".", 1)[1] for t in AUTOMATION_COMMAND_TYPES if not t.startswith("automation.scope_")
+) + ("discuss",)
 
 
 def is_automation_command_type(value: str) -> bool:
