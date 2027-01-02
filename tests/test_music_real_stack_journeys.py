@@ -182,11 +182,13 @@ def test_every_node_field_reaches_the_pinned_backend_and_model(stack) -> None:
     assert request.prompt == "a calm song"
     assert request.lyrics == LYRICS  # section tags kept as written
     assert (request.duration_s, request.seed, request.vocal_language) == (12.0, 11, "en")
-    # The model's own options reach it by name (tempo, key, time signature, `extra`).
-    keys = ("bpm", "keyscale", "timesignature", "allow_early_end", "fade_out_s", "ar_temperature")
-    assert {k: request.extra.get(k) for k in keys} == {
-        "bpm": 92, "keyscale": "A minor", "timesignature": "4", "allow_early_end": True, "fade_out_s": 1.5,
-        "ar_temperature": 0.9,
+    # Tempo, key and time signature are TYPED request fields — abstractmusic
+    # normalizes them out of `extra` since 0.5.0 (d9eebbe); only the
+    # backend's own options ride `extra`.
+    assert (request.bpm, request.keyscale, request.timesignature) == (92, "A minor", "4")
+    extra_keys = ("allow_early_end", "fade_out_s", "ar_temperature")
+    assert {k: request.extra.get(k) for k in extra_keys} == {
+        "allow_early_end": True, "fade_out_s": 1.5, "ar_temperature": 0.9,
     }
 
 
