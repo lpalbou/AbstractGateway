@@ -302,7 +302,11 @@ SWARM_JS = r"""
     // v1.4), pure map mutations so the gates slice and DRIVE them, never a
     // copy. swApplyFrame is the one envelope lane: monotonic seq, dispatch.
     function swApplyFrame(kind, env) {
-      if (env && Number(env.seq) > swarm.seq) swarm.seq = Number(env.seq);
+      // The monotonic guard GUARDS: an old frame (a replay at or below the
+      // applied seq) must not mutate newer state, not just leave the
+      // counter alone.
+      if (!env || Number(env.seq) <= swarm.seq) return;
+      swarm.seq = Number(env.seq);
       const key = String((env && env.key) || "");
       const op = String((env && env.op) || "update");
       const p = (env && env.payload) || {};
@@ -342,12 +346,17 @@ SWARM_JS = r"""
     }
     function swApplyDelivery(key, _op, p) {
       const row = swarm.activity.get(key) || { head: null, count: 0, at: 0 };
-      row.count += Math.max(1, Number(p.coalesced || 1));
       // v1.5: the marker carries the room's head and clock — the total
       // RECONCILES to the served head (self-healing), never
-      // baseline+increment arithmetic.
+      // baseline+increment arithmetic. Heads are per-room monotonic, so a
+      // LOWER head means the source's epoch broke: re-read the snapshot
+      // instead of rendering a total that goes backwards.
       const head = Number(p && p.head);
-      if (Number.isFinite(head)) row.head = head;
+      if (Number.isFinite(head)) {
+        if (row.head != null && head < row.head) { swResync(); return; }
+        row.head = head;
+      }
+      row.count += Math.max(1, Number(p.coalesced || 1));
       row.at = (p && p.at != null) ? p.at : Date.now() / 1000;
       swarm.activity.set(key, row);
     }

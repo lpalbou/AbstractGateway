@@ -165,6 +165,7 @@ def test_the_feed_reducers_apply_the_contracts_table() -> None:
     js = (
         "const swarm = { seq: 10, root: null, tree: new Map(), holds: new Map(),"
         " seats: new Map(), presence: new Map(), runs: new Map(), activity: new Map() };\n"
+        "let resyncs = 0; const swResync = () => { resyncs += 1; };\n"
         + fns
         + r"""
 const f = (seq, kind, key, op, payload) => swApplyFrame(kind, { seq, kind, key, op, payload });
@@ -204,10 +205,16 @@ f(26, "tree", "ops", "update", { rung: "room", parent: "hq", architect: "archite
 const seated = (swarm.tree.get("ops") || {}).architect;
 f(27, "tree", "ops", "update", { rung: "room", parent: "hq" });
 const unseated = (swarm.tree.get("ops") || {}).architect;
+// v1.5: a LOWER head means the epoch broke — re-read, never render a
+// total going backwards (the row stays untouched).
+f(28, "delivery", "ops", "update", { id: "w", coalesced: 1, head: 5 });
+const after28 = swarm.activity.get("ops") || {};
+const backwards = { resyncs, head: after28.head, count: after28.count };
 const seqBefore = swarm.seq;
 f(12, "tree", "late", "add", { rung: "room", parent: null });  // an old frame
 const monotonic = swarm.seq === seqBefore;
-console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, reconciled, seated, unseated, monotonic }));
+const lateSkipped = !swarm.tree.has("late");  // the guard GUARDS: old frames never mutate
+console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight, reconciled, seated, unseated, backwards, monotonic, lateSkipped }));
 """
     )
     result = subprocess.run([require_node(), "-e", js], capture_output=True, text=True, check=True)
@@ -224,7 +231,9 @@ console.log(JSON.stringify({ afterTomb, reopened, resumed, gone, runGone, weight
     assert out["reconciled"] == {"head": 9, "count": 6, "at": 42.5}
     assert out["seated"] == "architect-seat"
     assert out["unseated"] is None
+    assert out["backwards"] == {"resyncs": 1, "head": 9, "count": 6}
     assert out["monotonic"] is True
+    assert out["lateSkipped"] is True
 
 
 def test_a_dead_stream_never_wears_a_live_label() -> None:

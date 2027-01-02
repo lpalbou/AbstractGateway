@@ -23493,9 +23493,11 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   room. A `delivery` marker carries the room's `head` and `at` after the
   advance: a consumer showing a total **reconciles to the served head**,
   never baseline-plus-increment arithmetic. Heads are per-room monotonic;
-  a head that goes backwards means the source's epoch broke — treat it as
-  the resync signal it accompanies and re-read the snapshot. Counts and a
-  clock, never content.
+  a head BELOW the one you hold means the source's epoch broke, and the
+  lower head is itself the signal — no separate resync frame accompanies
+  it: re-read the snapshot. Markers journaled before v1.5 lack `head` and
+  `at`; treat their absence as "no baseline news", never as zero. Counts
+  and a clock, never content.
 - **The architect rides the tree row (v1.5).** `architect` is the rung's
   architect seat id, or `null` — and `null` ≡ absent, there is no third
   state. Render the row's value and nothing else: `null` renders as
@@ -23509,8 +23511,10 @@ Every feed event is one envelope, sent as an SSE frame with `id:` set to its
   off the wire; the snapshot always carries the fresh `updated_at`). The
   matching CLIENT rule: silence is not staleness — a presence row that
   stopped bumping may not be inferred idle or offline until the served
-  window (`snapshot.presence_heartbeat_s`) has passed. Key any staleness
-  readout off the served value, never a constant: the window is a flag
+  window (`snapshot.presence_heartbeat_s`) has passed, **measured from when
+  you received the row**, not from its `updated_at` (the hub's clock and
+  yours may disagree). Key any staleness readout off the served value,
+  never a constant: the window is a flag
   (`--city-feed-presence-heartbeat-s`) and may differ per gateway.
 
 ## Cursors, coalescing and resync

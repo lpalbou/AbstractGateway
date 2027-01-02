@@ -156,7 +156,7 @@ def test_the_worker_pass_carries_the_root_into_the_snapshot(
         projection=projection,
         config=CityFeedLiveConfig(agent_alias="test-city"),
     )
-    worker._pass(first=True)
+    worker._pass()
     assert projection.snapshot()["root"] == "hall/a"
 
 
@@ -215,14 +215,14 @@ def test_the_first_pass_records_the_delivery_baseline_without_emitting(
         source=source, projection=projection,  # type: ignore[arg-type]
         config=CityFeedLiveConfig(agent_alias="t", poll_s=0.01),
     )
-    worker._pass(first=True)
+    worker._pass()
     deliveries = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
     assert deliveries == []
     # The baseline still SERVES (v1.5): silent for the wire, present for the
     # snapshot.
     assert projection.snapshot()["activity"] == [{"key": "hall/a", "head": 3, "at": None}]
 
-    worker._pass(first=False)
+    worker._pass()
     (d,) = [e for e in journal.read(after=0, limit=100) if e["kind"] == "delivery"]
     assert d["key"] == "hall/a"
     # seqs 4..8 folded; the marker carries the new head and clock (v1.5).
@@ -242,9 +242,9 @@ def test_the_worker_prunes_on_its_cadence(
     # v1.5 journals an unchanged state at most once per heartbeat window).
     for i in range(5):
         projection.apply_presence([{"key": "s", "state": f"awake-{i}"}])
-    worker._pass(first=True)   # pass 1: no prune
+    worker._pass()   # pass 1: no prune
     assert journal.coalesce_floor() == 0
-    worker._pass(first=False)  # pass 2: prune fires
+    worker._pass()  # pass 2: prune fires
     assert journal.coalesce_floor() > 0
 
 

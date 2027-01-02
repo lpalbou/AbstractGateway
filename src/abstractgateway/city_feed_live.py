@@ -280,7 +280,7 @@ class CityFeedWorker:
         self._thread: Optional[threading.Thread] = None
         self._passes = 0
 
-    def _pass(self, *, first: bool) -> None:
+    def _pass(self) -> None:
         data = self.source.read()
         # Root first: a changed root journals the resync BEFORE this pass's
         # diffs, so a follower's re-snapshot never precedes the recomposition.
@@ -290,9 +290,9 @@ class CityFeedWorker:
         self.projection.apply_seats(data["seats"])
         self.projection.apply_presence(data["presence"])
         # The projection owns the activity baselines and the gap logic
-        # (v1.5); the first pass records baselines silently — history is
-        # not activity.
-        self.projection.apply_activity(data["deliveries"], first=first)
+        # (v1.5): first sight of a room is a silent baseline (prev is None),
+        # while a restart's rebuilt baselines journal the downtime gap.
+        self.projection.apply_activity(data["deliveries"])
         self._passes += 1
         if self._passes % max(1, self.config.prune_every_passes) == 0:
             pruned = self.projection.journal.prune(hot_window=self.config.prune_hot_window)
@@ -302,14 +302,14 @@ class CityFeedWorker:
     def start(self) -> None:
         if self._thread is not None:
             return  # already polling; a second start must not grow a twin thread
-        self._pass(first=True)  # loud: a boot that cannot read its hall refuses
+        self._pass()  # loud: a boot that cannot read its hall refuses
         self._thread = threading.Thread(target=self._loop, name="city-feed-hall", daemon=True)
         self._thread.start()
 
     def _loop(self) -> None:
         while not self._stop.wait(self.config.poll_s):
             try:
-                self._pass(first=False)
+                self._pass()
             except Exception:  # noqa: BLE001 - hub down must not kill the loop; next tick retries
                 logger.warning("city feed hall read failed; retrying next tick", exc_info=True)
 

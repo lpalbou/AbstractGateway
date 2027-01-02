@@ -436,11 +436,18 @@ class CityProjection:
                     emitted += 1
                     continue
                 state_changed = row.get("state") != old.get("state")
-                window_passed = (
-                    fresh - self._presence_journaled_at.get(key, 0.0) >= self.presence_heartbeat_s
-                )
+                last = self._presence_journaled_at.get(key, 0.0)
+                # A clock that went BACKWARDS (hub restart, skew) is news —
+                # staying silent would hold followers on a FUTURE updated_at
+                # past the served window, a wrong staleness verdict for an
+                # alive agent. An IDENTICAL row never journals, whatever the
+                # window says (so window 0 restores the pre-1.5 wire, not a
+                # chattier one).
+                window_passed = fresh - last >= self.presence_heartbeat_s
+                regressed = fresh < last
+                changed = row != old
                 self.presence[key] = row  # the snapshot is always the present
-                if state_changed or window_passed:
+                if state_changed or (changed and (window_passed or regressed)):
                     self._presence_journaled_at[key] = fresh
                     self.journal.append("presence", key, "update", row)
                     emitted += 1
@@ -485,17 +492,19 @@ class CityProjection:
             payload["head"] = int(head)
         return self.journal.append("delivery", str(room_key), "add", payload)
 
-    def apply_activity(self, rows: Mapping[str, Mapping[str, Any]], *, first: bool) -> int:
+    def apply_activity(self, rows: Mapping[str, Mapping[str, Any]]) -> int:
         """The hall's per-room activity baselines, one full read per pass
         (v1.5): `rows` is {room: {"head": last_seq, "at": last_at|None}}.
         Owns the gap logic the live worker used to keep privately: a head
-        that ADVANCED journals one weighted marker carrying the new head and
-        clock; the FIRST pass records baselines silently (history is not
-        activity); a room absent from the read drops its baseline (its tree
-        rung is tombstoning in the same pass — the snapshot serves the
-        present); a head that went BACKWARDS (the hall's epoch broke) is
-        adopted silently — the epoch lane's resync tells consumers to
-        re-read, and the contract tells them a lower head IS that signal."""
+        that ADVANCED past what the journal knows journals one weighted
+        marker carrying the new head and clock. "First sight is a silent
+        baseline" is encoded by `prev is None` ALONE — a restart rebuilds
+        prev from the journal, so mail that arrived during downtime journals
+        its gap instead of being swallowed (the review's lying-baseline
+        hole). A room absent from the read drops its baseline (its tree rung
+        is tombstoning in the same pass — the snapshot serves the present);
+        a head that went BACKWARDS (the hall's epoch broke) is adopted
+        silently — the lower head IS the consumer's signal to re-read."""
         emitted = 0
         with self._lock:
             seen: Dict[str, Dict[str, Any]] = {}
@@ -509,7 +518,7 @@ class CityProjection:
                 prev = self.activity.get(room)
                 self.activity[room] = row
                 prev_head = prev.get("head") if prev else None
-                if isinstance(prev_head, int) and row["head"] > prev_head and not first:
+                if isinstance(prev_head, int) and row["head"] > prev_head:
                     self.journal.append(
                         "delivery", room, "add",
                         {"id": str(row["head"]), "coalesced": row["head"] - prev_head,

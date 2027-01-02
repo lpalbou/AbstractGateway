@@ -746,11 +746,11 @@ def test_activity_baselines_serve_gaps_journal_and_vanished_rooms_drop(
     the SNAPSHOT serves; an advance journals ONE weighted marker carrying
     the new head and clock; a backwards head (epoch break) is adopted
     silently; a vanished room drops its baseline."""
-    projection.apply_activity({"room/x": {"head": 3, "at": None}}, first=True)
+    projection.apply_activity({"room/x": {"head": 3, "at": None}})
     assert [e for e in _events(journal) if e["kind"] == "delivery"] == []
     assert projection.snapshot()["activity"] == [{"key": "room/x", "head": 3, "at": None}]
 
-    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}}, first=False)
+    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}})
     (d,) = [e for e in _events(journal) if e["kind"] == "delivery"]
     assert d["key"] == "room/x"
     assert d["payload"] == {"id": "8", "coalesced": 5, "head": 8, "at": 99.0}
@@ -759,12 +759,12 @@ def test_activity_baselines_serve_gaps_journal_and_vanished_rooms_drop(
 
     # Backwards (the hall's epoch broke): adopt silently — the resync lane
     # tells consumers to re-read, and a lower head IS that signal to them.
-    projection.apply_activity({"room/x": {"head": 2, "at": None}}, first=False)
+    projection.apply_activity({"room/x": {"head": 2, "at": None}})
     assert _events(journal, after=mark) == []
     assert projection.snapshot()["activity"] == [{"key": "room/x", "head": 2, "at": None}]
 
     # The room left the census (archived): its baseline leaves the present.
-    projection.apply_activity({}, first=False)
+    projection.apply_activity({})
     assert _events(journal, after=mark) == []
     assert projection.snapshot()["activity"] == []
 
@@ -775,8 +775,8 @@ def test_the_projection_rebuilds_v15_state_from_its_own_journal(
     """A restart rebuilds activity heads from delivery markers and measures
     the presence window from what the journal last SAID — the first pass
     after a restart must not re-journal every agent."""
-    projection.apply_activity({"room/x": {"head": 3, "at": None}}, first=True)
-    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}}, first=False)
+    projection.apply_activity({"room/x": {"head": 3, "at": None}})
+    projection.apply_activity({"room/x": {"head": 8, "at": 99.0}})
     projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1000.0}])
 
     reborn = CityProjection(journal)
@@ -785,6 +785,41 @@ def test_the_projection_rebuilds_v15_state_from_its_own_journal(
     reborn.apply_presence([{"key": "s", "state": "active", "updated_at": 1030.0}])
     assert _events(journal, after=mark) == []  # within the window: silent
     assert reborn.snapshot()["presence"] == [{"key": "s", "state": "active", "updated_at": 1030.0}]
+
+    # Mail that arrived during DOWNTIME journals its gap on the rebuilt
+    # baseline — first sight is a silent baseline only when the journal
+    # knows NOTHING (prev is None), never a suppression of a known delta
+    # (the review's lying-baseline hole: a suppressed gap leaves resumed
+    # cursors understated until the room's next message).
+    reborn.apply_activity({"room/x": {"head": 12, "at": 120.0}})
+    (gap,) = _events(journal, after=mark)
+    assert gap["payload"] == {"id": "12", "coalesced": 4, "head": 12, "at": 120.0}
+
+
+def test_presence_clock_regression_journals_and_identical_rows_never_do(
+    journal: CityFeedJournal, projection: CityProjection
+) -> None:
+    """Two review holes, pinned: a hub clock that went BACKWARDS journals
+    immediately (silence would hold followers on a FUTURE updated_at and a
+    wrong staleness verdict), and an IDENTICAL row never journals even at
+    window 0 (the flag's floor restores the pre-1.5 wire, not a chattier
+    one)."""
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 1000.0}])
+    mark = journal.head()
+
+    # The hub restarted; its clock regressed. News, immediately.
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 400.0}])
+    (back,) = _events(journal, after=mark)
+    assert back["payload"] == {"state": "active", "updated_at": 400.0}
+    mark = journal.head()
+
+    # Window 0 = journal every BUMP — but an identical row is not a bump.
+    projection.presence_heartbeat_s = 0.0
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 400.0}])
+    assert _events(journal, after=mark) == []
+    projection.apply_presence([{"key": "s", "state": "active", "updated_at": 401.0}])
+    (bump,) = _events(journal, after=mark)
+    assert bump["payload"]["updated_at"] == 401.0
 
 
 def test_the_architect_rides_the_tree_row_and_a_seating_is_one_update(
